@@ -23,7 +23,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
   has no file in the tree, so no run reads a draft before the merge:
   `.github/workflows/main-health-audit.yml` judges the message on the tip of `main` on
   every run and files one issue when it does not match its rows, and `CONTRIBUTING.md`
-  gives the command.
+  gives the command. `Tools/check-workflows.py` holds both steps there as its 31st rule,
+  with a self-test case for each way they can stop reporting. The self-test beside the
+  script pins the `state: ` line the issue step reads.
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
   `infra/main-health-dispatch/` last started it with `workflow_dispatch`, and files one
   issue when that is older than three hours, rather than leaving the fault in the Worker's
@@ -59,7 +61,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   green and nothing under it happens. It also reports a mapping that writes one key twice
   at the line of the repeat, because the loader keeps the last and drops the first
   without a word. `Tools/test_check_workflows.py` covers each level, the repeated keys
-  and the shipped workflows. This takes the workflow-check count from 27 to 30.
+  and the shipped workflows. This takes the workflow-check count from 27 to 31.
 - `Tools/check-workflows.py` now holds the keys under `on:` and under a job's `strategy` to
   the same rule. A misspelled event (`pull_requests:`), a filter GitHub does not read
   (`pull_request: {branch: main}`), a `workflow_dispatch` input key, a `workflow_call`
@@ -1410,7 +1412,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   which are clean today so any finding fails the job. `shellcheck` is installed in the
   job from its pinned release tarball and checked against the asset's SHA-256, so the
   runner image cannot move it
-- `Tools/check-workflows.py` plus a `Validate` step, asserting the 30 rules that fail
+- `Tools/check-workflows.py` plus a `Validate` step, asserting the 31 rules that fail
   silently on GitHub. It fails when `ci.yml`, `codeql.yml`, `dependency-review.yml` or
   `security-scan.yml` puts a `branches`/`branches-ignore` filter back on `pull_request` or
   drops the trigger (a filter only matches a listed base branch, so it skips a pull request

@@ -300,8 +300,8 @@ def main(argv=None):
     print(f"commit: {args.commit} | rows: {len(rows)} | required: {len(required)}")
     for problem in problems:
         print(f"FAIL: {problem}", file=sys.stderr)
-    print("state: complete")
     if problems:
+        print("state: complete")
         sys.exit(
             f"{len(problems)} problem(s) in the merge message on {args.commit}: "
             "the `Checks:` paragraph does not match the rows"
@@ -313,6 +313,7 @@ def main(argv=None):
         )
     else:
         print("pass: every required row is named, and no red row is left to call out")
+    print("state: complete")
 
 
 if __name__ == "__main__":

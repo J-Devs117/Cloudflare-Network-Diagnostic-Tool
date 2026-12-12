@@ -18,10 +18,13 @@ what it says:
 - a required row that concluded red is reported, since no honest sentence can excuse it;
 - no `Checks:` paragraph at all is its own problem, not eight missing rows;
 - an answer longer than the page read, one that is not JSON and one that carries a message
-  instead of a check list each end in their own line.
+  instead of a check list each end in their own line, and each says `state: incomplete`,
+  because the issue step in `main-health-audit.yml` closes its finding only on
+  `state: complete` and must not read a failed read as a message that matched.
 
-`main` is exercised once, end to end, from a saved rows file and a message file, so the
-flags the doc gives a merger are read here too.
+`main` is exercised end to end, from a saved rows file and a message file, so the flags
+the doc gives a merger are read here too, and each run is checked for the `state: ` line
+that a run reads it by.
 
     python3 Tools/test_check_merge_message.py
 
@@ -179,26 +182,31 @@ class Answers(unittest.TestCase):
     """What a check-runs answer that cannot be judged says, without judging part of it."""
 
     def answer(self, text):
-        stderr = io.StringIO()
-        with contextlib.redirect_stderr(stderr):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             with self.assertRaises(SystemExit) as exit:
                 check_merge_message.rows_from(text)
-        return exit.exception.code, stderr.getvalue()
+        return exit.exception.code, stdout.getvalue(), stderr.getvalue()
 
     def test_a_list_longer_than_the_page_is_inconclusive(self):
         data = {"total_count": 150, "check_runs": [{"name": "x", "conclusion": "success"}]}
-        code, _ = self.answer(json.dumps(data))
+        code, out, _ = self.answer(json.dumps(data))
         self.assertIn("inconclusive, not a pass", code)
         self.assertIn("only the first 1", code)
+        # The issue step closes its finding on `state: complete` alone, so a read that
+        # could not judge must say so in the line that step reads.
+        self.assertEqual(out, "state: incomplete\n")
 
     def test_an_answer_that_is_not_json(self):
-        code, _ = self.answer("{")
+        code, out, _ = self.answer("{")
         self.assertIn("the answer is not JSON", code)
+        self.assertEqual(out, "state: incomplete\n")
 
     def test_an_answer_that_carries_a_message(self):
-        code, _ = self.answer(json.dumps({"message": "Not Found"}))
+        code, out, _ = self.answer(json.dumps({"message": "Not Found"}))
         self.assertIn("instead of a check list", code)
         self.assertIn("Not Found", code)
+        self.assertEqual(out, "state: incomplete\n")
 
 
 class Command(unittest.TestCase):
@@ -244,6 +252,7 @@ class Command(unittest.TestCase):
         self.assertIn(f"commit: {COMMIT} | rows: 10 | required: 8", out)
         self.assertIn("pass: every required row is named", out)
         self.assertIn("2 red row(s) are called out as not required", out)
+        self.assertTrue(out.endswith("state: complete\n"), out)
 
     def test_a_bad_message_exits_with_its_problem(self):
         answer = {"total_count": 0, "check_runs": []}
@@ -252,11 +261,23 @@ class Command(unittest.TestCase):
             rows_file.write_text(json.dumps(answer), encoding="utf-8")
             message_file = pathlib.Path(folder) / "message.md"
             message_file.write_text("Say what it does\n", encoding="utf-8")
-            code, _out, err = self.run_main(
+            code, out, err = self.run_main(
                 [COMMIT, "--rows", str(rows_file), "--message", str(message_file)]
             )
         self.assertIn("problem(s) in the merge message", code)
         self.assertIn("no paragraph starts with `Checks:`", err)
+        # It judged, so the line says so even though it failed: the issue step reports the
+        # failure and does not take it for a read that could not answer.
+        self.assertTrue(out.endswith("state: complete\n"), out)
+
+    def test_a_rows_file_that_cannot_be_read_is_incomplete(self):
+        with tempfile.TemporaryDirectory() as folder:
+            code, out, err = self.run_main(
+                [COMMIT, "--rows", str(pathlib.Path(folder) / "missing.json")]
+            )
+        self.assertIn("cannot read the rows file", code)
+        self.assertEqual(out, "state: incomplete\n")
+        self.assertEqual(err, "")
 
 
 if __name__ == "__main__":

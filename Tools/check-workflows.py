@@ -3,7 +3,7 @@
 unpinned code, drop half of a command without saying so, discard a command's failure,
 cancel a run that is waiting for a runner, or hold a step no job reads.
 
-All 30 checks are about failures GitHub reports as nothing at all.
+All 31 checks are about failures GitHub reports as nothing at all.
 Keys: a workflow file is a set of mappings — the top level, each job, each step, the
 filter under each `on` event and a job's `strategy` — and GitHub reads a fixed set of keys
 in each. A key outside that set is not a syntax error: the file parses, the workflow
@@ -393,6 +393,22 @@ the verifier is the current one rather than the copy the tag was cut with. Every
 losing that is silent: no step at all, a step naming another workflow, one that passes no
 tag, one placed ahead of the publish, one on the tag's own copy, or a job that grants no
 `actions: write`, which the API refuses with a 403 the release never reads.
+
+Merge message: `CONTRIBUTING.md` says what a squash-merge message's `Checks:` paragraph
+must carry, and the message has no file in the tree, so no required check can fail on it.
+`main-health-audit.yml` therefore judges the message of the tip of `main` on every run,
+through `Tools/check-merge-message.py`, and files one issue when the paragraph does not
+match the rows on that commit. The judgement may not fail the job: a message on a merged
+commit cannot be rewritten, so the next merge is what repairs it, and a red audit until
+then would leave `Tools/check-audit-runs.py` reporting a stale audit inside the required
+`Validate` job, failing every pull request — including the merge that would repair the
+message. So the step keeps the script's exit and the issue step reads its log: one issue,
+replaced when the lines it quotes change, and closed by the next run that finds a message
+naming its rows. A clear needs the script's own `state: complete`, because a read that
+failed leaves the log silent and that silence is not a judgement. Both its file and close
+branches carry a drill, with inputs that are dispatch-only booleans defaulting to false,
+since a drill a schedule can take files and closes an issue every night over a message
+nothing read.
 
 Both workflow spellings GitHub accepts are read (`.yml` and `.yaml`), and every generic
 rule — timeouts, pins, line continuations — runs over all of them, so a file renamed to
@@ -5446,6 +5462,328 @@ def check_audit_wording(label, data, audit, sources=None):
             )
 
 
+# The merge-message judgement: `.github/workflows/main-health-audit.yml` reads the message
+# of the tip of `main` on every run and files one issue when its `Checks:` paragraph does
+# not match the rows on that commit. `CONTRIBUTING.md` says what that paragraph must carry,
+# and `Tools/check-merge-message.py` judges it — but the message has no file, so no
+# required check can fail on it and nothing else in this tree reads it. Every way the two
+# steps can go wrong is silent, which is what the rule below holds.
+MERGE_MESSAGE_SCRIPT = "Tools/check-merge-message.py"
+MERGE_MESSAGE_LOG = "merge-message.log"
+# The real title lives in the issue step's own env, like the pull-request issue's, and the
+# drill's title in the job's, so a drill never replaces the body of a real finding.
+MERGE_MESSAGE_TITLE = "MERGE_MESSAGE_ISSUE"
+MERGE_MESSAGE_DRILL_TITLE = "MERGE_MESSAGE_DRILL_ISSUE"
+MERGE_MESSAGE_DRILLS = ("simulate_merge_message", "simulate_merge_clear")
+# The interpreter line that judges the tip's message. `HEAD` is what makes it the message
+# the merge left, rather than a ref a later push could move under the judgement.
+MERGE_MESSAGE_INVOCATION = re.compile(
+    r"\bpython3?(?:\.\d+)?\b[^\n;&|]*"
+    + re.escape(MERGE_MESSAGE_SCRIPT)
+    + r"\b[^\n;&|]*\bHEAD\b"
+)
+# The line the issue step reads the judgement through, pinned whole like `ISSUE_LOOKUP`:
+# the script says `state: incomplete` when it could not judge, and a clear on that word
+# would close the issue over a read that failed.
+MERGE_MESSAGE_STATE = (
+    "state=$(sed -n 's/^state: \\([a-z]*\\).*/\\1/p' "
+    + MERGE_MESSAGE_LOG
+    + " | head -1)"
+)
+# The issue lookup this step carries, from the same pinned line the audits use: the only
+# part that differs is the title variable it names. The drill's issue is found by the same
+# line once the step has chosen the drill's title, so a second form cannot drift.
+MERGE_MESSAGE_LOOKUP = ISSUE_LOOKUP.replace("AUDIT_ISSUE", MERGE_MESSAGE_TITLE)
+# The header that chooses the drill's title, pinned whole and joined by `||`: one input
+# tested alone leaves the other drill's issue filed under the real title.
+MERGE_MESSAGE_DRILL_HEADER = (
+    'if [ "${{ inputs.simulate_merge_message }}" = \'true\' ] || '
+    '[ "${{ inputs.simulate_merge_clear }}" = \'true\' ]; then'
+)
+
+
+def check_merge_message(label, data):
+    """The merge message on the tip of `main` must be judged on a run, and an issue filed.
+
+    A squash-merge message is written once, at the merge, and read long afterwards. It has
+    no file in the tree, so no required check can fail on it, and the rules
+    `CONTRIBUTING.md` gives its `Checks:` paragraph were held by a reader alone. The
+    main-health audit is the run every merge lands in, so it judges the tip's own message
+    against the tip's rows, through `Tools/check-merge-message.py`, and files one issue
+    when the two disagree.
+
+    The judgement may not fail the job. A message on a merged commit cannot be rewritten,
+    so the next merge is what repairs it; a red audit until then would leave
+    `Tools/check-audit-runs.py` reporting a stale audit inside the required `Validate`
+    job, which fails every pull request waiting on that job — including the merge that
+    would repair the message. So the step keeps the script's exit and the issue step reads
+    the log instead, and the fault it reports is one issue, replaced when the lines it
+    quotes change and closed by the next run that finds a message matching its rows.
+
+    The issue step is held the way the other audits' steps are, because each of those
+    losses is silent: a step without `if: success()` files or closes an issue on a run
+    whose audit already failed, one without `GH_TOKEN` has every write refused, one without
+    `GH_REPO` files nothing after a failed checkout, and one without `set -o pipefail`
+    reads a refused `gh issue list` as `no issue open`. Its two lookups are the pinned
+    line, one per title: the closer looks the real issue up and then the drill's, so a
+    drill's issue does not outlive the drill that filed it. Its title is chosen inside a
+    guard on both drill inputs and before the lookup, because a title chosen anywhere else
+    files a reset run's issue under the drill's or replaces a real finding's body with
+    canned text. And a clear needs the script's own `state: complete`: the log's silence
+    over a read that failed is not a judgement, so the issue stays open for a run that can
+    make one.
+
+    The two drills are held to what makes them reach the branches a settled tip never
+    produces: each writes the log the issue step reads, neither fails the job, both sit
+    after the judgement, and their inputs are dispatch-only booleans defaulting to false,
+    since a drill a schedule can take files and closes an issue every night over a message
+    nothing read.
+    """
+    before = len(problems)
+    jobs = data.get("jobs")
+    if not isinstance(jobs, dict):
+        return
+    steps = [
+        step
+        for job in jobs.values()
+        if isinstance(job, dict)
+        for step in job.get("steps") or []
+        if isinstance(step, dict)
+    ]
+    readings = [
+        step
+        for step in steps
+        if MERGE_MESSAGE_INVOCATION.search(str(step.get("run") or ""))
+    ]
+    if not readings:
+        fail(
+            f"{label}: no step runs {MERGE_MESSAGE_SCRIPT} on the tip of main, so the "
+            "merge message there is held to its checks by nothing but a reader"
+        )
+        return
+    if len(readings) > 1:
+        fail(
+            f"{label}: {len(readings)} steps run {MERGE_MESSAGE_SCRIPT}, so one merge "
+            "message is judged twice and a reader cannot tell which log the issue quotes"
+        )
+        return
+    reading = readings[0]
+    run = str(reading.get("run") or "")
+    if MERGE_MESSAGE_LOG not in run:
+        fail(
+            f"{label}: the step that judges the merge message does not write "
+            f"{MERGE_MESSAGE_LOG}, the log the issue step reads, so the issue would say "
+            "the message matched whatever it says"
+        )
+    elif not re.search(r"\|[^\n]*\|\|\s*true\b", run):
+        fail(
+            f"{label}: the step that judges the merge message ends on the script's own "
+            "exit, so a message on a merged commit — which cannot be rewritten — turns "
+            "the audit red on every run until the next merge, and the audit staleness "
+            "step in `Validate` then fails every pull request waiting on it"
+        )
+    if "success" not in str(reading.get("if") or ""):
+        fail(
+            f"{label}: the step that judges the merge message has no `if: success()`, so "
+            "a run whose audit already failed files a second issue for one merge"
+        )
+    env = reading.get("env") if isinstance(reading.get("env"), dict) else {}
+    if str(env.get("GITHUB_TOKEN", "")).strip() != AUDIT_TOKEN:
+        fail(
+            f"{label}: the step that judges the merge message sets GITHUB_TOKEN to "
+            f"{env.get('GITHUB_TOKEN')!r} instead of {AUDIT_TOKEN}, so the rows are read "
+            "on whatever that value authorises, and a refused read looks like a message "
+            "naming every row"
+        )
+    for name in MERGE_MESSAGE_DRILLS:
+        if f"inputs.{name}" in str(reading.get("if") or ""):
+            fail(
+                f"{label}: the step that judges the merge message is gated on "
+                f"inputs.{name}, so asking for a drill would skip the judgement instead "
+                "of exercising the issue step beside it"
+            )
+
+    issues = [
+        step
+        for step in steps
+        if MERGE_MESSAGE_LOG in str(step.get("run") or "")
+        and "gh issue create" in str(step.get("run") or "")
+    ]
+    if not issues:
+        fail(
+            f"{label}: no step files an issue for a merge message that does not match "
+            "its rows, so the judgement is a log line nobody reads"
+        )
+        return
+    if len(issues) > 1:
+        fail(
+            f"{label}: {len(issues)} steps file the merge-message issue, so one finding "
+            "is filed twice and the two bodies can disagree"
+        )
+        return
+    step = issues[0]
+    body = str(step.get("run") or "")
+    if "success" not in str(step.get("if") or ""):
+        fail(
+            f"{label}: the step that files the merge-message issue has no "
+            "`if: success()`, so it can close the issue the same failed run just filed"
+        )
+    env = step.get("env") if isinstance(step.get("env"), dict) else {}
+    if not str(env.get(MERGE_MESSAGE_TITLE) or "").strip():
+        fail(
+            f"{label}: the step that files the merge-message issue sets no "
+            f"{MERGE_MESSAGE_TITLE}, so every run looks an empty title up and files a "
+            "new issue with an empty one"
+        )
+    if str(env.get("GH_TOKEN", "")).strip() != AUDIT_TOKEN:
+        fail(
+            f"{label}: the step that files the merge-message issue sets GH_TOKEN to "
+            f"{env.get('GH_TOKEN')!r} instead of {AUDIT_TOKEN}, so `gh` refuses the "
+            "write and the finding reaches nobody"
+        )
+    if str(env.get("GH_REPO", "")).strip() != REPO_CONTEXT:
+        fail(
+            f"{label}: the step that files the merge-message issue does not set GH_REPO "
+            "from github.repository, so a checkout that failed leaves gh with no "
+            "repository to file it in"
+        )
+    if not PIPEFAIL_SET.search(body):
+        fail(
+            f"{label}: the step that files the merge-message issue does not set "
+            "`set -o pipefail`, so its `gh issue list` lookup can fail while the step "
+            "exits 0 and leaves the issue as it was"
+        )
+    lookups = [line.strip() for line in body.splitlines() if "gh issue list" in line]
+    if lookups != [MERGE_MESSAGE_LOOKUP, MERGE_MESSAGE_LOOKUP]:
+        fail(
+            f"{label}: the step that files the merge-message issue must find the real "
+            "issue and the drill's through exactly two `gh issue list` lines — the "
+            "--limit 1000 lookup pinned whole, once per title — and its "
+            f"script has {len(lookups)} line(s) naming it instead: a dropped second "
+            "lookup leaves a drill's issue open over a message nothing read, and a "
+            "third reads a page that cannot hold the issue"
+        )
+        return
+    if "grep '^FAIL: ' " + MERGE_MESSAGE_LOG not in body:
+        fail(
+            f"{label}: the step that files the merge-message issue never reads the "
+            "`FAIL: ` lines its body quotes, so it has nothing to list and cannot tell "
+            "a mismatch from a match"
+        )
+    if MERGE_MESSAGE_STATE not in body:
+        fail(
+            f"{label}: the step that files the merge-message issue never reads the "
+            "script's `state: ` line, so a read that failed leaves the log silent and "
+            "the step closes the issue over a judgement nobody made"
+        )
+    elif 'if [ "$state" != \'complete\' ]; then' not in body:
+        fail(
+            f"{label}: the step that files the merge-message issue closes the issue "
+            "without asking for `state: complete`, so a run whose read failed closes "
+            "the finding over a message nothing judged"
+        )
+    if 'gh issue edit "$number" --body "$body"' not in body:
+        fail(
+            f"{label}: the step that files the merge-message issue leaves an open "
+            "issue's body as it was, so a later merge whose message differs is named "
+            "nowhere a reader looks"
+        )
+    if '--title "$' + MERGE_MESSAGE_TITLE + '"' not in body:
+        fail(
+            f"{label}: the step that files the merge-message issue creates it without "
+            f"{MERGE_MESSAGE_TITLE}, so the issue is filed under a literal title the "
+            "lookup above never finds"
+        )
+    if MERGE_MESSAGE_DRILL_HEADER not in body:
+        fail(
+            f"{label}: the step that files the merge-message issue does not choose "
+            f"{MERGE_MESSAGE_DRILL_TITLE} inside a guard on both drill inputs tested "
+            "for 'true' and joined by `||`, so a drilled run replaces the body of a "
+            "real finding, or one drill files in the other's issue"
+        )
+    choice = f'{MERGE_MESSAGE_TITLE}="${MERGE_MESSAGE_DRILL_TITLE}"'
+    first = body.find(choice)
+    if first < 0 or first > body.find(MERGE_MESSAGE_LOOKUP):
+        fail(
+            f"{label}: the step that files the merge-message issue does not choose "
+            f"{MERGE_MESSAGE_DRILL_TITLE} before the lookup that names the issue, so a "
+            "drill's issue is looked up by the real title and the drill files there"
+        )
+    elif body.count(choice) < 2:
+        fail(
+            f"{label}: the step that files the merge-message issue chooses "
+            f"{MERGE_MESSAGE_DRILL_TITLE} once, so a drill's issue is left open after "
+            "the drill that filed it"
+        )
+    elif body.rfind('if [ -z "$drilled" ]') < 0 or body.rfind(
+        'if [ -z "$drilled" ]'
+    ) > body.rindex(choice):
+        fail(
+            f"{label}: the step that files the merge-message issue closes its drill's "
+            "issue without a branch that keeps a drill run out, so a drilled pass "
+            "closes the finding a real run filed"
+        )
+
+    # The drills are the only way the file and close branches run on real GitHub: a settled
+    # tip's message matches, and a message that does not cannot be staged without a merge.
+    for name in MERGE_MESSAGE_DRILLS:
+        staged = [
+            item
+            for item in steps
+            if f"inputs.{name}" in str(item.get("if") or "")
+            and MERGE_MESSAGE_LOG in str(item.get("run") or "")
+        ]
+        if not staged:
+            fail(
+                f"{label}: no step stages {MERGE_MESSAGE_LOG} for inputs.{name}, so the "
+                "branch that drill exists for is only ever reached by the fault it "
+                "reports"
+            )
+            continue
+        stage = staged[0]
+        if steps.index(stage) < steps.index(reading):
+            fail(
+                f"{label}: the step staging inputs.{name} sits before the judgement, so "
+                "the audit's own log overwrites it and the drill reaches nothing"
+            )
+        if "exit 1" in str(stage.get("run") or ""):
+            fail(
+                f"{label}: the step staging inputs.{name} fails the job, so the issue "
+                "step that reads its log never runs and the drill exercises nothing"
+            )
+
+    spec = data.get("on", data.get(True, MISSING))
+    events = event_map(spec) if spec is not MISSING else None
+    dispatch = events.get("workflow_dispatch") if isinstance(events, dict) else None
+    declared = dispatch.get("inputs") if isinstance(dispatch, dict) else None
+    for name in MERGE_MESSAGE_DRILLS:
+        entry = declared.get(name) if isinstance(declared, dict) else None
+        if not isinstance(entry, dict):
+            fail(
+                f"{label}: workflow_dispatch declares no {name!r} input, so the "
+                "merge-message issue's branches are only ever reached by the fault they "
+                "report"
+            )
+            continue
+        if str(entry.get("type") or "") != "boolean":
+            fail(
+                f"{label}: the {name!r} input is {entry.get('type')!r}, not 'boolean', "
+                "so the string 'false' from a plain dispatch reads as true and drills "
+                "the issue steps instead of judging the tip"
+            )
+        if entry.get("default") is not False:
+            fail(
+                f"{label}: the {name!r} input defaults to {entry.get('default')!r} "
+                "instead of false, so a dispatch that asks for nothing drills the issue "
+                "steps instead of judging the tip"
+            )
+    if len(problems) == before:
+        print(
+            f"ok {label}: the message on the tip of main is judged on every run, and an "
+            "issue says when its `Checks:` paragraph does not match the rows"
+        )
+
+
 def dispatch_bound(path=None):
     """The bound `Tools/check-audit-runs.py` applies when it is passed no value.
 
@@ -6710,6 +7048,9 @@ def main():
         check_dispatcher_issue(
             f".github/workflows/{MAIN_HEALTH_WORKFLOW}", loaded[MAIN_HEALTH_WORKFLOW]
         )
+        check_merge_message(
+            f".github/workflows/{MAIN_HEALTH_WORKFLOW}", loaded[MAIN_HEALTH_WORKFLOW]
+        )
 
     if REVIEW_WORKFLOW not in present:
         check_pin_review(f".github/workflows/{REVIEW_WORKFLOW}", None)
@@ -6753,7 +7094,8 @@ def main():
             "verifier, the report a failed verification files, the alert register's "
             "pull-request comparison, a step that reads the base branch where there is "
             "none, the shared checks "
-            "workflow, the scheduled audits, the dispatcher issue step, the daily run "
+            "workflow, the scheduled audits, the dispatcher issue step, the merge "
+            "message on the tip of main, the daily run "
             "that judges a quiet tip of main, the weekly CodeQL cron the watch ages, "
             "the suite "
             "runner, a skip no named workflow backs or a tool nothing runs"

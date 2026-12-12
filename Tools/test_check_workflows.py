@@ -97,6 +97,16 @@ step — which parses, starts the workflow, and holds a step or a setting that i
 there, while every key GitHub reads at its own level stays quiet, and a key a mapping
 writes twice, which the loader drops without a word, reported at the line of the repeat.
 
+A merge message has no file in the tree, so a step in the main-health audit
+judges the tip's own on every run and files one issue when its `Checks:` paragraph does
+not match the rows: a dropped judgement or issue step, a judgement that ends on the
+script's exit, reads without its token or runs without `if: success()`, an issue step
+without `GH_REPO`, a lookup dropped from the pair that finds the real issue and the
+drill's, a clear that does not ask for the script's `state: complete`, a quoted `FAIL`
+line never read, an open body never rewritten, a drill staged before the judgement or one
+that fails the job, and a drill input that is not a boolean defaulting to false each
+fail, while the shipped steps pass.
+
 Both halves are asserted for every rule — a break that must fail
 and a sound workflow that must stay quiet — so a change that stops a rule firing, or
 makes it fire on a workflow GitHub would run fine, fails this test.
@@ -4890,6 +4900,219 @@ class AuditTriggerRule(unittest.TestCase):
         problems = self.failures(1, data)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("as --trigger", problems[0])
+
+
+class MergeMessageRule(unittest.TestCase):
+    """The step that judges the tip's merge message, and the issue step that files it.
+
+    A squash-merge message has no file in the tree, so no required check can fail on it:
+    the main-health audit judges the tip's own on every run and files one issue when its
+    `Checks:` paragraph does not match the rows. Each case below drops or breaks one of the
+    things that make that report rather than a red row nobody reads, or makes a drill
+    reach a branch it cannot reach on a settled tip.
+    """
+
+    LABEL = ".github/workflows/main-health-audit.yml"
+    READING = "check-merge-message.py"
+
+    def setUp(self):
+        check_workflows.problems.clear()
+
+    def shipped(self):
+        import yaml
+
+        path = pathlib.Path(__file__).resolve().parent.parent / self.LABEL
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        # PyYAML resolves the bare key `on` as the boolean True under YAML 1.1.
+        if True in data:
+            data["on"] = data.pop(True)
+        return data
+
+    def steps(self, data):
+        return next(iter(data["jobs"].values()))["steps"]
+
+    def reading(self, data):
+        return next(
+            step
+            for step in self.steps(data)
+            if self.READING in str(step.get("run") or "")
+        )
+
+    def issue(self, data):
+        return next(
+            step
+            for step in self.steps(data)
+            if check_workflows.MERGE_MESSAGE_LOG in str(step.get("run") or "")
+            and "gh issue create" in str(step.get("run") or "")
+        )
+
+    def stage(self, data, name="simulate_merge_message"):
+        return next(
+            step
+            for step in self.steps(data)
+            if f"inputs.{name}" in str(step.get("if") or "")
+            and check_workflows.MERGE_MESSAGE_LOG in str(step.get("run") or "")
+        )
+
+    def failures(self, data):
+        quiet(check_workflows.check_merge_message, self.LABEL, data)
+        return check_workflows.problems
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_the_shipped_steps_pass(self):
+        self.assertEqual(self.failures(self.shipped()), [])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_dropped_judgement_is_named(self):
+        data = self.shipped()
+        self.steps(data).remove(self.reading(data))
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("held to its checks by nothing but a reader", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_judgement_that_ends_on_the_script_exit_is_named(self):
+        # A message on a merged commit cannot be rewritten, so a red audit until the next
+        # merge is what fails `Validate` on every pull request waiting on it.
+        data = self.shipped()
+        step = self.reading(data)
+        step["run"] = step["run"].replace(" || true", "")
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("ends on the script's own exit", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_judgement_without_a_token_is_named(self):
+        data = self.shipped()
+        self.reading(data)["env"].pop("GITHUB_TOKEN")
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("sets GITHUB_TOKEN to None", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_judgement_without_a_pass_guard_is_named(self):
+        data = self.shipped()
+        self.reading(data)["if"] = "always()"
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("has no `if: success()`", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_judgement_gated_on_a_drill_is_named(self):
+        data = self.shipped()
+        self.reading(data)["if"] = "success() && inputs.simulate_merge_clear"
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("gated on inputs.simulate_merge_clear", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_dropped_issue_step_is_named(self):
+        data = self.shipped()
+        self.steps(data).remove(self.issue(data))
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("the judgement is a log line nobody reads", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_an_issue_step_without_a_pass_guard_is_named(self):
+        data = self.shipped()
+        self.issue(data)["if"] = "always()"
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("can close the issue the same failed run just filed", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_an_issue_step_without_a_repository_is_named(self):
+        data = self.shipped()
+        self.issue(data)["env"].pop("GH_REPO")
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not set GH_REPO", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_dropped_drill_lookup_is_named(self):
+        data = self.shipped()
+        step = self.issue(data)
+        step["run"] = step["run"].replace(
+            check_workflows.MERGE_MESSAGE_LOOKUP, "", 1
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("exactly two `gh issue list` lines", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_closer_that_ignores_the_state_is_named(self):
+        # A read that failed leaves the log silent, and that silence is not a match.
+        data = self.shipped()
+        step = self.issue(data)
+        step["run"] = step["run"].replace(
+            "if [ \"$state\" != 'complete' ]; then", "if false; then"
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("without asking for `state: complete`", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_step_that_quotes_no_fail_line_is_named(self):
+        data = self.shipped()
+        step = self.issue(data)
+        step["run"] = step["run"].replace(
+            "problems=$(grep '^FAIL: ' "
+            + check_workflows.MERGE_MESSAGE_LOG
+            + " || true)",
+            "problems=''",
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("never reads the `FAIL: ` lines", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_step_that_never_rewrites_the_body_is_named(self):
+        data = self.shipped()
+        step = self.issue(data)
+        step["run"] = step["run"].replace(
+            'gh issue edit "$number" --body "$body"', "true"
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("named nowhere a reader looks", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_drill_staged_before_the_judgement_is_named(self):
+        data = self.shipped()
+        steps = self.steps(data)
+        step = self.stage(data)
+        steps.remove(step)
+        steps.insert(0, step)
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("sits before the judgement", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_drill_that_fails_the_job_is_named(self):
+        data = self.shipped()
+        self.stage(data)["run"] += "\nexit 1\n"
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("fails the job", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_dropped_drill_is_named(self):
+        data = self.shipped()
+        self.steps(data).remove(self.stage(data))
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("only ever reached by the fault it reports", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_drill_input_that_defaults_true_is_named(self):
+        data = self.shipped()
+        data["on"]["workflow_dispatch"]["inputs"]["simulate_merge_message"][
+            "default"
+        ] = True
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("instead of false", problems[0])
 
 
 class DeadlineEscalationRule(unittest.TestCase):
