@@ -228,9 +228,10 @@ branch anyone pushes, so that job keeps `actions: read`: enough to notice a stal
 not enough to start one with the token of a required check. This mode is run by
 `dispatch-stale-audits.yml`, on a hand dispatch, and nothing else calls it. A stale audit
 is judged and dispatched on `--ref` (`main` by default) unless a run of it is already
-queued or working on that same ref: a second run would conclude as well, and no audit
-carries a `concurrency:` group to stop it, so both would comment on the one issue that
-records how long a fault lasted. A run on another ref is not that run — it would leave
+queued or working on that same ref: a second run would conclude as well — an audit's
+concurrency group makes the two take turns rather than stop the second — so it would
+rewrite the one issue that records how long a fault lasted, a moment after the first. A
+run on another ref is not that run — it would leave
 this one stale while the lookup read as taken — so the lookup is filtered by the ref as
 well. A refused dispatch fails the run, since that is the one outcome this mode exists to
 prevent; a request that cannot be answered is still `unknown` and passes, with nothing
@@ -1643,10 +1644,10 @@ def dispatch_url(repo, workflow):
 def open_runs(body):
     """Every run of a workflow that is waiting or working, newest first as listed.
 
-    A dispatch beside one is another run of the same audit: none of the five carries a
-    `concurrency:` group, so both conclude, and both report on the one issue — the record
-    of how long a fault lasted, doubled. The newest few are read rather than only the
-    first, because a run that queued behind one that has since finished will still
+    A dispatch beside one is another run of the same audit: the audit's concurrency group
+    makes the two take turns, and both conclude, so both rewrite the one issue — the record
+    of how long a fault lasted, written twice over. The newest few are read rather than
+    only the first, because a run that queued behind one that has since finished will still
     conclude, and every one of them is returned rather than the first: it is the whole set
     a press leaves the audit to, which is what its line has to name. A body that carries no
     run list is read as no open run: whether the audit is stale has already been answered,

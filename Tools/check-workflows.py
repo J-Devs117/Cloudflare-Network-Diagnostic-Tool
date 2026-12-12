@@ -3,7 +3,7 @@
 unpinned code, drop half of a command without saying so, discard a command's failure,
 cancel a run that is waiting for a runner, or hold a step no job reads.
 
-All 30 checks are about failures GitHub reports as nothing at all.
+All 31 checks are about failures GitHub reports as nothing at all.
 Keys: a workflow file is a set of mappings — the top level, each job, each step, the
 filter under each `on` event and a job's `strategy` — and GitHub reads a fixed set of keys
 in each. A key outside that set is not a syntax error: the file parses, the workflow
@@ -154,7 +154,11 @@ the ref — or on the tag, which `release.yml` and `verify-release.yml` used —
 shared by every run for it, and a run can be cancelled while it waits for a runner: on
 2026-12-02 every queued `ci.yml` run on `main` was replaced by the next push or dispatch
 and never started. All three must key their group on `github.run_id`, which is unique per
-run, so no other run can join it.
+run, so no other run can join it. The four scheduled audits are the other way round: each
+carries one group its runs share, because two runs that both write the one issue body are
+the fault there, and a run replaced while it waits loses nothing — every run reads
+GitHub's stored state as it stands rather than one commit. `Tools/check-workflows.py`
+holds each audit to the group its own name gives it.
 
 Copilot setup steps: Copilot coding agent reads exactly one job, named
 `copilot-setup-steps`, from `.github/workflows/copilot-setup-steps.yml`, and ignores the
@@ -369,7 +373,7 @@ dispatch POST on GitHub rather than printing a fresh line. The input has to be r
 a field in the Actions tab that changes nothing, and its default is read from the script's
 own `MAX_AGE_HOURS` rather than copied into this rule: two literals part in silence, and
 the copy would then certify a workflow the script no longer agrees with. It also carries
-the one concurrency group in this repository not keyed on `github.run_id`. Every press
+a group every press shares, one of the five here not keyed on `github.run_id`. Every press
 shares it and takes turns, because the dedupe lookup is a read and the dispatch is a
 write: two presses that overlap both see no run queued and both post, while a second press
 that waits finds the first one's runs still queued or working and skips those, though one
@@ -3889,6 +3893,51 @@ def passes_argument(script, argument):
     return False
 
 
+def check_audit_concurrency(label, data, audit):
+    """One group per audit, shared by every run of it and named after its own file.
+
+    The issue an audit keeps is one body per title: each run looks it up, composes a body
+    and writes it. Two runs that reach those steps together each find the same number and
+    each write, so the older judgement can land last on the lookup the other has already
+    overtaken, and a reader is told a fault is current when the run that replaced it found
+    none. The shared group makes them take turns instead.
+
+    The wait costs no judgement, which is why this group is shared where `ci.yml`'s must
+    not be: every run here reads GitHub's stored state as it stands rather than one commit,
+    so a run a third arrival replaces while it waits is judged by the run that replaced it.
+    `cancel-in-progress` must stay false, since a run stopped midway leaves the issue half
+    written between its reporter and its closer.
+    """
+    before = len(problems)
+    group = audit["workflow"].rsplit(".", 1)[0]
+    block = data.get("concurrency") if isinstance(data, dict) else None
+    if block is None:
+        return fail(
+            f"{label} has no concurrency group, so two runs of it can each rewrite the "
+            "issue body, the older judgement landing last"
+        )
+    if not isinstance(block, dict):
+        return fail(
+            f"{label}: concurrency must be a mapping naming {group!r} and "
+            f"cancel-in-progress false, got {block!r}"
+        )
+    if block.get("group") != group:
+        fail(
+            f"{label}: concurrency.group must be {group!r}, shared by every run of the "
+            "audit so that two runs take turns at the issue body, got "
+            f"{block.get('group')!r}"
+        )
+    if block.get("cancel-in-progress"):
+        fail(
+            f"{label}: concurrency.cancel-in-progress cancels a run midway, which leaves "
+            f"the issue half written, got {block.get('cancel-in-progress')!r}"
+        )
+    if len(problems) == before:
+        print(
+            f"ok {label}: one concurrency group, shared by every run of the audit"
+        )
+
+
 def check_scheduled_audit(label, data, audit, sources=None):
     """A scheduled audit must keep both triggers, a timeout, its token, its command and
     its issue.
@@ -6705,6 +6754,7 @@ def main():
         elif audit["workflow"] in loaded:
             check_scheduled_audit(label, loaded[audit["workflow"]], audit)
             check_audit_wording(label, loaded[audit["workflow"]], audit)
+            check_audit_concurrency(label, loaded[audit["workflow"]], audit)
 
     if MAIN_HEALTH_WORKFLOW in loaded:
         check_dispatcher_issue(

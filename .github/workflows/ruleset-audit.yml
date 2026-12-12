@@ -102,6 +102,17 @@ permissions:
   contents: read
   issues: write
 
+# One group, shared by every run a merge, the schedule or a dispatch starts: the issue below
+# is one body per title, and two runs that reach the issue steps together each look it up
+# and each write, so the older judgement can land last on the lookup the other has already
+# overtaken. The shared group makes them take turns. The wait costs no judgement — every run
+# reads the stored ruleset as it stands, not one commit — so a run a third arrival replaces
+# while it waits is judged by the run that replaced it. `cancel-in-progress` stays false,
+# since a run stopped midway would leave the issue half written.
+concurrency:
+  group: ruleset-audit
+  cancel-in-progress: false
+
 jobs:
   ruleset:
     name: Required checks match the ruleset
@@ -116,8 +127,6 @@ jobs:
       # issue that finding is reported in. So a drill files under a title of its own, chosen
       # in the step below before it looks the issue up.
       AUDIT_DRILL_ISSUE: 'Ruleset audit: a drill of the audit issue steps (nothing was judged)'
-    # No concurrency group: a dispatch and a scheduled run are not two attempts at one
-    # commit, and neither replaces the other while it waits.
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -226,7 +226,7 @@ must be in a family, named in `NOT_HERE` with the workflow that runs it, or name
 belongs to the release procedure, `version_sites.py` is a module the version tools
 import, and `validate-json.py` is a skip because `ci.yml` runs it with a path.
 
-`Tools/check-workflows.py` uses the same pinned PyYAML and asserts 30 things that fail
+`Tools/check-workflows.py` uses the same pinned PyYAML and asserts 31 things that fail
 silently on GitHub. A `branches:` filter on `pull_request` only matches a pull request whose
 base is listed, so with `main` as the one long-lived branch it still skips a pull request
 opened from a fork against its own branch; in `ci.yml`, `codeql.yml`, `dependency-review.yml`
@@ -754,8 +754,9 @@ watchdog would have failed — a stale one and one that has never succeeded — 
 first asks whether the audit already has a run
 queued or working on the ref it would start it on, and leaves that one alone, naming every
 such run's address and the ref they are on, or saying one carries none, so the log says
-which runs held it: no audit carries a `concurrency:` group, so a second run would conclude
-as well and both would comment on the one issue that records how long a fault lasted. That
+which runs held it: an audit's group makes two runs take turns rather than stop the second,
+so a run started beside one would conclude as well and rewrite the one issue that records
+how long a fault lasted, a moment after the first. That
 line carries the finding that made the audit stale as well — the age of its last success
 with the moment it is measured from, and the bound it passed — and the summary leads with
 the ref it judged, counting what the press left stale apart from the audits a run is
@@ -1137,17 +1138,30 @@ and macOS 15.8.2 arm64 is what the dispatched run measured. It comes off when
 it, so a tag whose commit fails any of the above cannot release anything. macOS is not
 part of that gate by design.
 
-A concurrency group must never become a way to cancel a run. GitHub keeps one working
-and one pending run per group and replaces the pending one when another arrives, even
-with `cancel-in-progress` false, so a shared group cancels whatever is waiting. All three
-workflows that can be triggered twice for one commit or tag — `ci.yml`, `release.yml`
-and `verify-release.yml` — key their group on `github.run_id`, which makes it unique per
-run: nothing can join it, so no run is replaced — a redundant push or dispatch, a tag's
-`workflow_call` run, a repeated publish for one tag, a second verification of it and a
-superseded pull request run each run in full rather than taking another's place.
-`Tools/check-workflows.py` fails any of the three if its group stops naming
-`github.run_id`. `.github/workflows/dispatch-stale-audits.yml` is the deliberate
-exception: its group is shared by every press, because two presses have to take turns for
+A concurrency group must never become a way to cancel a run that nothing replaces. GitHub
+keeps one working and one pending run per group and replaces the pending one when another
+arrives, even with `cancel-in-progress` false, so a shared group cancels whatever is
+waiting. All three workflows that can be triggered twice for one commit or tag —
+`ci.yml`, `release.yml` and `verify-release.yml` — key their group on `github.run_id`,
+which makes it unique per run: nothing can join it, so no run is replaced — a redundant
+push or dispatch, a tag's `workflow_call` run, a repeated publish for one tag, a second
+verification of it and a superseded pull request run each run in full rather than taking
+another's place. `Tools/check-workflows.py` fails any of the three if its group stops
+naming `github.run_id`.
+
+The four audits are the other way round, because the run they would lose is one nothing
+misses: `pin-audit.yml`, `ruleset-audit.yml`, `main-health-audit.yml` and
+`verify-release-audit.yml` each carry one group, named after the file, that every run of
+it shares. Each writes one issue body per title, and two runs that looked that issue up
+together each write it, so the older judgement can land last. The wait costs no
+judgement: a run replaced while it waits read the same stored state the run that replaced
+it reads, and one of the two would have written the same body. `cancel-in-progress` stays
+false in all four, since a run stopped midway leaves the issue half written between its
+reporter and its closer. `Tools/check-workflows.py` fails an audit whose group is missing,
+keyed on anything else, or set to cancel the run in flight.
+
+`.github/workflows/dispatch-stale-audits.yml` carries a shared group for a third reason:
+two presses have to take turns for
 the second one's dedupe lookup to see the runs the first started while they are still
 queued or working — one that concluded in the meantime is started again, so the group
 narrows the overlap rather than removing it. A press that arrives

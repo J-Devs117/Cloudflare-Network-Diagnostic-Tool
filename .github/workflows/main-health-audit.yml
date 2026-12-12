@@ -257,6 +257,17 @@ permissions:
   pull-requests: read
   issues: write
 
+# One group, shared by every run a merge, the schedule or a dispatch starts: each issue
+# below is one body per title, and two runs that reach those steps together each look one
+# up and each write, so the older judgement can land last on the lookup the other has
+# already overtaken. The shared group makes them take turns. The wait costs no judgement —
+# every run judges the tip of `main` as it stands, not one commit — so a run a third arrival
+# replaces while it waits is judged by the run that replaced it. `cancel-in-progress` stays
+# false, since a run stopped midway would leave an issue half written.
+concurrency:
+  group: main-health-audit
+  cancel-in-progress: false
+
 jobs:
   main-health:
     name: Required checks on the tip of main are not red
@@ -277,8 +288,6 @@ jobs:
       # issue of its own: under the real title a canned finding would read as a head nobody
       # fixed, and the staged clear beside it would close that false finding.
       PR_RUNS_DRILL_ISSUE: 'Main health: a drill of the pull-request issue step (nothing was read)'
-    # No concurrency group: a dispatch, a scheduled run and a push are not three attempts
-    # at one commit, and none of them should replace another while it waits.
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
