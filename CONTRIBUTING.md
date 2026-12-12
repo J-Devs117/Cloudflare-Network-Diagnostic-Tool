@@ -1319,6 +1319,14 @@ The second `Checks:` paragraph is the local run on the same commit: how many fil
 each gate that exits 0. It is not a copy of the CI rows, and it is the only place a check
 that CI cannot run is recorded.
 
+`Tools/check-merge-message.py <commit>` reads that commit's rows and says which required
+row the paragraph leaves out and which red row it does not call out as not required, so a
+message is judged by a command rather than by a reader's memory. `--message` takes a draft,
+`--rows` a saved answer, and the self-test beside the script holds what the judgement
+means. The message has no file in the tree, so no run reads a draft before the merge.
+`main-health-audit.yml` judges the message on the tip of `main` on every run, and files
+one issue when its paragraph does not match its rows.
+
 ## Version bumps
 
 `VERSION` at the repository root holds the version. The installers are copied to a

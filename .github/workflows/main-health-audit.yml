@@ -191,6 +191,21 @@ name: Main health
 # behind. The staged finding is prefixed with the sentence saying it was asked for, so the
 # body is not read as a head nobody fixed, and the staged clear says no head was read.
 #
+# A merge message is written by the merger and read long afterwards, and nothing but a
+# reader has held its `Checks:` paragraph to the rules `CONTRIBUTING.md` gives it. The
+# message leaves no file in the tree — GitHub composes it from the pull request at the
+# merge — but the one it leaves on `main` is there, and every merge lands here: so this run
+# judges the tip's own message against the tip's check rows, through
+# `Tools/check-merge-message.py`. It never fails the job. A message on a merged commit
+# cannot be rewritten, so the next merge is what repairs it, and a red audit on every run
+# until then would fail the audit staleness step in `Validate` and hold every pull request
+# waiting on it. The issue step files instead: one issue, found by its title, replaced when
+# the lines it quotes differ, and closed by the next run that finds a message matching its
+# rows. The script's last line says whether it judged at all, because a read that failed is
+# not a clear. Its file and close branches carry a drill each, `simulate_merge_message` and
+# `simulate_merge_clear`, which stage the log the step reads, run back to back and file
+# under a drill title of their own.
+#
 # The body those steps file is composed in `Tools/main-health-issue.sh` rather than in the
 # step, so `Tools/test_main_health_issue.py` can run its four branches against fake logs on
 # every `Tools/run-tests.py` — a dispatch is the only way to reach three of them on real
@@ -242,6 +257,14 @@ on:
         description: 'Drill the pull-request closer: stage a clear so it closes the drill issue'
         type: boolean
         default: false
+      simulate_merge_message:
+        description: 'Drill the merge-message issue: stage a mismatch instead of reading the tip'
+        type: boolean
+        default: false
+      simulate_merge_clear:
+        description: 'Drill the merge-message closer: stage a match so it closes the drill issue'
+        type: boolean
+        default: false
       simulate_dispatcher:
         description: 'Drill the dispatcher issue: stage a stopped timer instead of reading it'
         type: boolean
@@ -277,6 +300,10 @@ jobs:
       # issue of its own: under the real title a canned finding would read as a head nobody
       # fixed, and the staged clear beside it would close that false finding.
       PR_RUNS_DRILL_ISSUE: 'Main health: a drill of the pull-request issue step (nothing was read)'
+      # The merge-message issue is filed by a step of its own too, and its drills stage the
+      # log that step reads: under the real title a staged mismatch would read as a message
+      # nobody can fix, and the staged match beside it would close that false finding.
+      MERGE_MESSAGE_DRILL_ISSUE: 'Main health: a drill of the merge-message issue step (nothing was read)'
     # No concurrency group: a dispatch, a scheduled run and a push are not three attempts
     # at one commit, and none of them should replace another while it waits.
     steps:
@@ -767,6 +794,111 @@ jobs:
               else
                 gh issue close "$number" --comment "A drill's issue is closed by the next successful run that is not a drill: the main health audit on run $run_url read the pull requests for real, and the drill that filed this staged a finding rather than reading one. No head was read by that drill."
               fi
+            fi
+          fi
+
+      # The judgement of the tip's merge message never fails this job: a message on a merged
+      # commit cannot be rewritten, so the next merge is what repairs it, and a red audit on
+      # every run until then would fail the audit staleness step in `Validate` and hold every
+      # pull request waiting on it. The step still exits 0 when the paragraph does not
+      # match: the lines the issue step below reads are the report.
+      - name: Judge the merge message on the tip of main
+        if: success()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -o pipefail
+          python3 Tools/check-merge-message.py HEAD 2>&1 | tee merge-message.log || true
+
+      # The file and close branches below are the two outcomes a settled tip does not
+      # produce on demand: its message matches today, and a clear is what the next merge
+      # gets after one that did not. Each drill stages the log that step reads, after the
+      # judgement and with no failure, so the step runs as it does on a real pass, and the
+      # two dispatches run back to back: the first files the drill's issue, the second
+      # closes it. No message is judged by either.
+      - name: Stage a mismatch for the merge-message issue
+        if: ${{ inputs.simulate_merge_message }}
+        run: |
+          # canned merge-message mismatch: this line is staged, not read from the tip
+          printf 'commit: 0000000 | rows: 22 | required: 8\nstate: complete\nFAIL: a required row is not named in the Checks paragraph (canned); this line was asked for with workflow_dispatch, no message was read\n' > merge-message.log
+
+      - name: Stage a match for the merge-message issue
+        if: ${{ inputs.simulate_merge_clear }}
+        run: |
+          # canned merge-message match: this state is staged, not read from the tip
+          printf 'commit: 0000000 | rows: 22 | required: 8\nstate: complete\n' > merge-message.log
+
+      # One issue, found by its title, and the body replaced when the lines it quotes
+      # differ: the message on a merged commit stays as it is, so the same finding arrives
+      # on every run until the next merge, and a comment per run would bury it. A run whose
+      # message matches closes the issue, so one left behind by the merge that repaired it
+      # does not read as current. A judgement that was not made is not a clear, so the
+      # script's `state: incomplete` leaves the issue open for a run that can make one.
+      - name: File one issue for a merge message that does not match its rows
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          MERGE_MESSAGE_ISSUE: 'Main health: a merge message on main does not name the checks on its commit'
+        run: |
+          set -o errexit
+          # The lookup pipes `gh` into `head`, and a pipeline reports its last command's
+          # status: without pipefail a refused lookup reads as "no issue open", the step
+          # exits 0, and the issue is filed again on the next run.
+          set -o pipefail
+          problems=$(grep '^FAIL: ' merge-message.log || true)
+          state=$(sed -n 's/^state: \([a-z]*\).*/\1/p' merge-message.log | head -1)
+          # A drill stages the log this step reads, so it files and keeps an issue of its
+          # own: under the real title a staged mismatch would read as a message nobody can
+          # fix, and the staged match beside it would close that false finding. The choice
+          # sits before the lookup, which is what names the issue. A scheduled or pushed run
+          # carries no inputs.
+          drilled=''
+          if [ "${{ inputs.simulate_merge_message }}" = 'true' ] || [ "${{ inputs.simulate_merge_clear }}" = 'true' ]; then
+            MERGE_MESSAGE_ISSUE="$MERGE_MESSAGE_DRILL_ISSUE"
+            drilled='true'
+          fi
+          number=$(gh issue list --state open --limit 1000 --json number,title --jq ".[] | select(.title == \"$MERGE_MESSAGE_ISSUE\") | .number" | head -1)
+          run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          if [ -n "$problems" ]; then
+            list=$(printf '%s\n' "$problems" | sed 's/^FAIL: /- /')
+            # A staged mismatch judged nothing, so the sentence saying so goes first; the
+            # body is otherwise the one a real finding files, which is what the drill is
+            # for. The claim below is not replaced, only prefixed.
+            canned=''
+            if [ "$drilled" = 'true' ]; then
+              canned=$(printf 'The main health audit was drilled with simulate_merge_message on run %s. No merge message was read, so nothing here is known to be wrong: the line below is canned, and it is the shape a real finding files.\n\n ' "$run_url")
+              canned=${canned% }
+            fi
+            body=$(printf '%sThe main health audit on run %s judged the message of the tip of main against the check rows on that commit, and its `Checks:` paragraph does not match them. `CONTRIBUTING.md` says what that paragraph must carry: the commit its rows were read on, every row the ruleset requires as the ruleset spells it, and a sentence for each red row saying whether anything requires it. A message on a merged commit cannot be rewritten, so this closes when a merge lands a message that matches, and a failing run replaces this body rather than commenting on it.\n\n%s\n\nThe lines came from %s, where the message and the rows are read.' "$canned" "$run_url" "$list" "$run_url")
+            if [ -z "$number" ]; then
+              gh issue create --title "$MERGE_MESSAGE_ISSUE" --body "$body"
+            else
+              # `grep` exits nonzero over a body that carries no bullet, and that is a body
+              # to replace rather than a read to fail: `set -o errexit` would end the step
+              # there and leave the stale set in place.
+              open=$(gh issue view "$number" --json body --jq '.body' | grep '^- ' || true)
+              if [ "$open" != "$list" ]; then
+                gh issue edit "$number" --body "$body"
+              fi
+            fi
+          elif [ -n "$number" ]; then
+            if [ "$state" != 'complete' ]; then
+              echo "::notice::the merge message or its rows could not be read on this run, so no mismatch here is not a clear: the merge-message issue stays open for a run that can judge it"
+            elif [ "$drilled" = 'true' ]; then
+              gh issue close "$number" --comment "The main health audit was drilled with simulate_merge_clear on run $run_url: the match it staged was cleared, so the drill's issue closes. No merge message was read by that drill."
+            else
+              gh issue close "$number" --comment "The main health audit on run $run_url found the message of the tip of main naming every check row the ruleset requires, so this issue closes. Another merge whose message does not files a new issue."
+            fi
+          fi
+          # A drill's issue is closed by the next successful run that is not a drill, so one
+          # left behind does not read as a message nobody can fix. The lookup is the same
+          # one, by the drill title, and this is the step's second use of it.
+          if [ -z "$drilled" ]; then
+            MERGE_MESSAGE_ISSUE="$MERGE_MESSAGE_DRILL_ISSUE"
+            number=$(gh issue list --state open --limit 1000 --json number,title --jq ".[] | select(.title == \"$MERGE_MESSAGE_ISSUE\") | .number" | head -1)
+            if [ -n "$number" ]; then
+              gh issue close "$number" --comment "A drill's issue is closed by the next successful run that is not a drill: the main health audit on run $run_url judged the message of the tip of main for real, and the drill that filed this staged a mismatch rather than finding one. No message was read by that drill."
             fi
           fi
 

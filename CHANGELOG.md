@@ -14,6 +14,16 @@ entries have been removed. The first version in this repository is `1.0.0`.
 ## [Unreleased]
 
 ### Added
+- `Tools/check-merge-message.py` judges the `Checks:` paragraph of a squash-merge message
+  against the check rows on its commit: it fails when a required row is not named as the
+  ruleset spells it, or when a red row is not called out in a sentence as not required,
+  and it reports a required row that concluded red. The rows come from the same API read
+  `Tools/check-workers-builds.py` makes, a saved answer can stand in for it, and
+  `Tools/test_check_merge_message.py` pins each judgement without a network. The message
+  has no file in the tree, so no run reads a draft before the merge:
+  `.github/workflows/main-health-audit.yml` judges the message on the tip of `main` on
+  every run and files one issue when it does not match its rows, and `CONTRIBUTING.md`
+  gives the command.
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
   `infra/main-health-dispatch/` last started it with `workflow_dispatch`, and files one
   issue when that is older than three hours, rather than leaving the fault in the Worker's
