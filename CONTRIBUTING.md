@@ -1280,6 +1280,45 @@ nothing will open a pull request when a new release lands. Bump one by hand:
 3. Run the `lint` job: a sha256 that does not match the asset fails that step by name,
    rather than linting with a binary no pin names.
 
+## Merging a pull request
+
+Every pull request lands on `main` as one squash commit, and a reader meets that message
+later in `git log`, with no pull request to open beside it. Write it in five parts.
+
+- **Subject.** What the change does, in one line, ending with the pull request's number:
+  `Print both character counts in the pin tool's summary (#398)`. The merge keeps the pull
+  request's title, so the number is the only thing added.
+- **Why, then what.** Two or three paragraphs: what was wrong, naming the file and the
+  line, then what the change does about it and what now fails if the fault comes back.
+- **`Changes:`** Each file this merge touches with its `+N/−M` counts.
+- **`Checks:`** What was read, on which commit, and what a red row means. The rules below
+  keep it true.
+- **Footer.** `🤖 Generated with Codebuff`, then
+  `Co-Authored-By: Codebuff <noreply@codebuff.com>`, as the last two lines.
+
+The `Checks:` paragraph has one job: to let a reader judge the commit without opening it.
+So it names the commit its rows were read on, names every row the ruleset requires as the
+ruleset spells it, and gives each red row a sentence saying whether anything requires it.
+`The two Workers Builds: rows are failure, which this repo never requires, and they are the
+only red rows` is that sentence. A grouped phrase is not a name: `both Validate legs` leaves
+the reader to guess which two, and a third `Validate` row sits beside them. A count is not
+enough either, since it cannot show that a required row is missing from the list. Ruleset
+`27486599` names the required rows, and this file lists them under **Checks** above.
+
+Read the rows on the commit the message will be attached to. For a pull request that is the
+head; for `main` it is the merge commit, and that commit's run lists a different set. A push
+to `main` adds the audits that run only there — the pinned-action, release verification and
+ruleset audits and two rows that judge the tip of `main` — and drops `CodeQL`,
+`dependency-review` and the review apps, which read pull requests only. On #398 the head
+and its merge `1255323` held different sets, so a count taken from the head is not the
+merge's count. When you write the paragraph before the merge, name the head and say that
+the merge's own run adds the rows that only a push to `main` starts.
+
+The second `Checks:` paragraph is the local run on the same commit: how many files
+`Tools/run-tests.py` passed and how many it left elsewhere, any focused test by name, and
+each gate that exits 0. It is not a copy of the CI rows, and it is the only place a check
+that CI cannot run is recorded.
+
 ## Version bumps
 
 `VERSION` at the repository root holds the version. The installers are copied to a

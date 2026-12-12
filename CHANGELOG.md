@@ -114,6 +114,15 @@ entries have been removed. The first version in this repository is `1.0.0`.
   workflow. `Tools/test_check_workflows.py` pins both directions: the step that runs the
   file passes, and a dropped step, a comment that names the file, a workflow that is gone
   and a file the runner does not have each fail.
+- `CONTRIBUTING.md` now says how a squash-merge message is written: the subject ending in
+  `(#N)`, the why and what, the `Changes:` and `Checks:` paragraphs, and the footer. It
+  holds `Checks:` to three rules: name the commit the rows were read on, name every row
+  the ruleset requires as the ruleset spells it, and give the local run on that commit its
+  own paragraph. The two lists differ in both directions — the head of #398 carried
+  `CodeQL`, `dependency-review`, `CodeRabbit` and `cubic`, and its merge `1255323` carried
+  rows the head never got — so the 16 rows that paragraph named were the head's, while the
+  merge listed 20. Every required row was in both lists, but four were named only as
+  `both Validate legs` or `both Core checks legs`, which the rule refuses.
 - `Tools/pin-runbook.py`'s docstring said the record's character count is the app's
   `totalChars`, and that holds only while the read holds no character past `U+FFFF`. That
   count is UTF-16 code units, so the `🪵` marker in the 2026-12-10 build log takes two of
