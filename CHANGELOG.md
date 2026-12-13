@@ -75,6 +75,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
   2026-12-13 answered with that account and `main-health-dispatch`, and no script of that
   name sits in another account this login can see. The link opens the page the next four
   steps reach by hand, under the account a multi-account login has to pick first.
+- `Tools/check-worker-account.py` fails when the account id in
+  `infra/main-health-dispatch/wrangler.toml` and any id the dispatch Worker's README names
+  part ways, and when the file pins none, since a copy edited on one side only leaves a
+  deploy, a link and a reader on different accounts with nothing saying so.
+  `Tools/test_check_worker_account.py` holds the rule to the tree as it is and to seven
+  trees that drift, including the value's two spellings, a key indented under a table and
+  a run of hex one character too long. `Tools/run-tests.py` discovers both by name.
 - `infra/main-health-dispatch/wrangler.toml` now pins `account_id` to the account that
   holds the Worker, so `npx wrangler deploy`, `npx wrangler secret put` and `npx wrangler
   tail` reach it whatever account `wrangler login` picked, and a login with no access to
