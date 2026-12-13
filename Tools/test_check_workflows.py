@@ -1767,13 +1767,22 @@ class VerifyReportRule(unittest.TestCase):
         )
 
     def closing(self):
+        """What the closer must carry: the lookup and the newest-report guard."""
         return "\n".join(
             [
                 "set -o errexit",
                 "set -o pipefail",
                 check_workflows.ISSUE_LOOKUP,
+                check_workflows.ISSUE_RUN_ID,
+                'body=$(gh issue view "$1" --json body --jq \'.body\')',
+                check_workflows.ISSUE_LAST_RUN,
                 'if [ -n "$number" ]; then',
-                '  gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again"',
+                '  read_runs "$number"',
+                "  " + check_workflows.ISSUE_NEWER_REPORT,
+                "    echo newer",
+                "  else",
+                '    gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again"',
+                "  fi",
                 "fi",
             ]
         )
@@ -1979,6 +1988,33 @@ class VerifyReportRule(unittest.TestCase):
         script = self.closing().replace("set -o pipefail\n", "")
         self.assert_fails(
             self.workflow(closing=script), "does not run under `set -o pipefail`"
+        )
+
+    def test_a_closer_without_the_newest_run_read_fails(self):
+        # An older verification of the tag can finish after a newer one reported a
+        # failure, and a closer that never reads the run names closes that report away.
+        script = self.closing().replace(check_workflows.ISSUE_LAST_RUN + "\n", "")
+        self.assert_fails(
+            self.workflow(closing=script),
+            "does not read the newest run the issue's body and comments name",
+        )
+
+    def test_a_closer_without_the_run_id_fails(self):
+        # The guard compares against `$run_id`; without the id it reads an empty value and
+        # every numeric test against it fails, so the closer never closes.
+        script = self.closing().replace(check_workflows.ISSUE_RUN_ID + "\n", "")
+        self.assert_fails(
+            self.workflow(closing=script),
+            "compares the newest report with no id of its own",
+        )
+
+    def test_a_closer_without_the_comparison_fails(self):
+        script = self.closing().replace(
+            check_workflows.ISSUE_NEWER_REPORT, "if true; then"
+        )
+        self.assert_fails(
+            self.workflow(closing=script),
+            "closes the issue without comparing that run with this one",
         )
 
     def test_a_missing_tag_input_fails(self):

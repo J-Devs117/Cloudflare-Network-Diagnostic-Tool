@@ -197,7 +197,8 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   that filed it, while a comment or a second lookup beside the pinned line fails rather
   than standing in for it, and every step that can close an issue reads the newest run id
   the issue names and leaves it open when a newer run wrote there, so an older pass cannot
-  close a newer report, and the reporter refreshes
+  close a newer report, and `verify-release.yml`'s closer reads the same run id, held by
+  `check_verify_report` in the same script, and the reporter refreshes
   it by replacing the body, because a comment per run would bury the set a reader comes
   for; `Tools/check-workflows.py` names each audit's form in its
   `SCHEDULED_AUDITS` entry, fails the other one, and holds an entry that sets

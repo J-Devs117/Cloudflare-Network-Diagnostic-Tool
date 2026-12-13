@@ -326,7 +326,10 @@ closes only when that run is not newer than itself, so a pass that finishes afte
 revision reported a failure cannot take that report away. `ISSUE_LAST_RUN`,
 `ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` pin the read, the id it compares against and the
 guard, and all five `SCHEDULED_AUDITS` entries declare them with `newest`, so an audit
-added without them fails `Validate`. The rule holds every step whose script can close an
+added without them fails `Validate`. `.github/workflows/verify-release.yml`'s closer
+carries the same three lines, held by `check_verify_report` in that file's rule: an older
+verification of a tag can finish after a newer one reported a failure, and a close there
+takes that report away. The rule holds every step whose script can close an
 issue, `main-health-audit.yml`'s four included: its pass closer reads `$body` and
 `$comments`, and the three steps that compose a body of their own read it through
 `issue_body` and `issue_comments`, so the read never overwrites the body they file. The

@@ -2777,7 +2777,10 @@ def check_verify_report(label, data):
     naming the tag but neither asset; one that hashes nothing, so it cannot say where the
     digest diverged;     a lookup through `gh issue list | head -1` without pipefail, which
     files a second issue; an uncapped body GitHub refuses with a 422; and no closer, which
-    leaves the issue open over a release that verifies again.
+    leaves the issue open over a release that verifies again. A closer is also held to the
+    newest-report guard every audit's closer carries: an older verification of the same tag
+    can finish after a newer one has reported a failure on the issue, and a close there
+    takes that report away.
 
     The report names the tag, so `tag` is the one input a dispatch has to carry: an optional
     input lets a dispatch start with none, verify nothing and file an issue naming no
@@ -2983,6 +2986,29 @@ def check_verify_report(label, data):
             "one lookup pinned as `ISSUE_LOOKUP` (--limit 1000), so a full issue list "
             "leaves the report open"
         )
+
+    # A pass proves only its own checkout: an older verification of the same tag can finish
+    # after a newer one has reported a failure on the same issue, and a close there takes
+    # that report away. Every body and comment this workflow writes names the run that
+    # wrote it, and a run id only grows, so the newest id the issue names says whether
+    # anything was written since this run started. The closer carries the read, the id it
+    # compares against and the guard the audits' closers carry — `ISSUE_LAST_RUN`,
+    # `ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` — and each is pinned whole, because a closer
+    # that dropped one would close a report it never read.
+    for _, _, closing_step in closers:
+        closing_script = closing_step["run"]
+        who = (
+            f"the step {closing_step['name']!r}"
+            if closing_step.get("name")
+            else "a step that closes an issue"
+        )
+        for forms, lost in (
+            (ISSUE_LAST_RUN_FORMS, NEWEST_RUN["unread"]),
+            ((ISSUE_RUN_ID,), NEWEST_RUN["uncompared"]),
+            ((ISSUE_NEWER_REPORT,), NEWEST_RUN["unguarded"]),
+        ):
+            if not any(form in closing_script for form in forms):
+                return fail(f"{label}: {who} {lost}")
 
     # The drill is what makes the two steps above reachable on GitHub at all, since the
     # other way is a real broken release on a published tag. It is held to the shape that
