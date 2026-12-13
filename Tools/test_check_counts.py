@@ -257,6 +257,54 @@ class SharedGroupCounts(unittest.TestCase):
             self.assertEqual(check_counts.shared_groups(root), 1)
 
 
+class KeySetCounts(unittest.TestCase):
+    """A prose count of the key sets the schema audit compares is a claim like any other."""
+
+    CLAIM = (
+        ".github/workflows/key-drift-audit.yml",
+        r"so the (\w+) sets agree",
+        "key sets",
+    )
+
+    def test_the_count_is_claimed_where_it_is_written(self):
+        claims = [claim for claim in check_counts.CLAIMS if claim[2] == "key sets"]
+        self.assertEqual(len(claims), 7, claims)
+        self.assertIn(self.CLAIM, claims)
+        self.assertIn(
+            (".github/workflows/key-drift-audit.yml", r"Audit the (\w+) key sets",
+             "key sets"),
+            claims,
+        )
+        self.assertIn(
+            ("Tools/check-workflows.py", r"audits the (\w+) key sets daily", "key sets"),
+            claims,
+        )
+        self.assertIn(
+            ("docs/Architecture.md", r"keys with the (\w+) sets", "key sets"),
+            claims,
+        )
+
+    def test_a_stale_key_set_count_fails(self):
+        problems = run(
+            [self.CLAIM],
+            {"key sets": 4},
+            {
+                ".github/workflows/key-drift-audit.yml":
+                    "so the five sets agree with the schema at the pinned commit"
+            },
+        )
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("'so the five sets agree'", problems[0])
+        self.assertIn("4 key sets", problems[0])
+
+    def test_the_count_is_measured_from_the_tuple(self):
+        module = check_counts.load_module(
+            check_counts.ROOT / "Tools" / "check-workflow-keys.py"
+        )
+        measured = check_counts.measure(check_counts.ROOT)
+        self.assertEqual(measured["key sets"], len(module.THE_GROUPS))
+
+
 class Repository(unittest.TestCase):
     def test_measurements_cover_every_subject_in_the_claims(self):
         measured = check_counts.measure(check_counts.ROOT)

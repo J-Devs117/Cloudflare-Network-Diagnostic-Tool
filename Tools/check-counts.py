@@ -14,7 +14,8 @@ matches nothing fails too, so rewording cannot quietly retire the claim.
 
 Every subject is measured from the code instead of written down a second time: the
 conformance cases, version sites, required checks and scheduled audits by importing their
-modules, the shared concurrency groups by reading the workflow files, the tool
+modules, the key sets from `THE_GROUPS` in `Tools/check-workflow-keys.py`, the shared
+concurrency groups by reading the workflow files, the tool
 count from a `tools/list` request to `server/index.py`, the workflow-rule count from the
 rule functions in `Tools/check-workflows.py`, and the shell-script count from the paths on
 disk. The required checks are the tuple `Tools/check-workflows.py` recomputes the names
@@ -110,6 +111,17 @@ CLAIMS = [
         r"one of the (\w+) groups in the repository",
         "shared groups",
     ),
+    (
+        ".github/workflows/key-drift-audit.yml",
+        r"Those (\w+) sets are a copy",
+        "key sets",
+    ),
+    (".github/workflows/key-drift-audit.yml", r"takes the (\w+) sets from", "key sets"),
+    (".github/workflows/key-drift-audit.yml", r"Audit the (\w+) key sets", "key sets"),
+    (".github/workflows/key-drift-audit.yml", r"so the (\w+) sets agree", "key sets"),
+    ("CONTRIBUTING.md", r"The (\w+) key sets in", "key sets"),
+    ("Tools/check-workflows.py", r"audits the (\w+) key sets daily", "key sets"),
+    ("docs/Architecture.md", r"keys with the (\w+) sets", "key sets"),
     ("README.md", r"The (\w+) checks `ci\.yml` reports", "required checks"),
     ("CHANGELOG.md", r"reports all (\w+)", "required checks"),
     ("CONTRIBUTING.md", r"recomputes all (\w+)", "required checks"),
@@ -176,6 +188,12 @@ def shared_groups(root):
     return groups
 
 
+def key_sets(root):
+    """Count the kinds of key set the schema audit compares, from the tuple naming them."""
+    module = load_module(root / "Tools" / "check-workflow-keys.py")
+    return len(module.THE_GROUPS)
+
+
 def measure(root):
     """Count every subject from the code that defines it."""
     sites, problems = load_module(root / "Tools" / "version_sites.py").collect()
@@ -192,6 +210,7 @@ def measure(root):
         "workflow checks": len(re.findall(r"^def check_", workflows, re.MULTILINE)),
         "scheduled audits": len(rules.SCHEDULED_AUDITS),
         "shared groups": shared_groups(root),
+        "key sets": key_sets(root),
         "required checks": len(rules.REQUIRED_CONTEXTS),
         "shell scripts": len(scripts),
     }
