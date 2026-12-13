@@ -190,7 +190,11 @@ entries have been removed. The first version in this repository is `1.0.0`.
   characters, because GitHub answers with pretty-printed JSON and CR line endings: the
   exception row in Workers Logs carried several lines of one object, and the cut landed on
   indentation. `infra/main-health-dispatch/README.md` names the 401 shape, the collapse
-  and the cut in its `## Logs` section.
+  and the cut in its `## Logs` section. `Tools/test_main_health_dispatch.py` runs the
+  Worker's own `scheduled` handler under node with a stubbed `fetch` on every
+  `Tools/run-tests.py` run, and pins each part: the reply's runs of whitespace become
+  single spaces, the whitespace either side is trimmed, and the cut is 300 characters of
+  the collapsed text rather than of the raw reply.
 - `Tools/check-dispatcher.py` no longer reads a hand dispatch as the Cloudflare Worker
   starting the audit. A press of **Run workflow** and a drill create the same
   `workflow_dispatch` event the Worker's dispatch creates, and GitHub records no account on
