@@ -17,10 +17,10 @@ entries have been removed. The first version in this repository is `1.0.0`.
 - `Tools/check-counts.py` holds the prose about how many key sets
   `Tools/check-workflow-keys.py` compares to that tuple: the header twice, the step name
   and the comment a pass closes the issue with in `.github/workflows/key-drift-audit.yml`,
-  the audit's own description in `Tools/check-workflows.py`, and the lines in
-  `CONTRIBUTING.md` and `docs/Architecture.md`. A fifth set now fails the check instead of
-  leaving seven sentences, one of them inside a closed issue, claiming a count that is
-  gone.
+  the audit's own description in `Tools/check-workflows.py`, the lines in `CONTRIBUTING.md`,
+  `docs/Architecture.md` and this file, and the five comments that name the sets in
+  `Tools/check-workflow-keys.py`. A fifth set now fails the check instead of leaving
+  thirteen sentences, one of them inside a closed issue, claiming a count that is gone.
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
   `infra/main-health-dispatch/` last started it with `workflow_dispatch`, and files one
   issue when that is older than three hours, rather than leaving the fault in the Worker's

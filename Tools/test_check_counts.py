@@ -268,7 +268,7 @@ class KeySetCounts(unittest.TestCase):
 
     def test_the_count_is_claimed_where_it_is_written(self):
         claims = [claim for claim in check_counts.CLAIMS if claim[2] == "key sets"]
-        self.assertEqual(len(claims), 7, claims)
+        self.assertEqual(len(claims), 13, claims)
         self.assertIn(self.CLAIM, claims)
         self.assertIn(
             (".github/workflows/key-drift-audit.yml", r"Audit the (\w+) key sets",
@@ -283,6 +283,31 @@ class KeySetCounts(unittest.TestCase):
             ("docs/Architecture.md", r"keys with the (\w+) sets", "key sets"),
             claims,
         )
+        self.assertIn(("CHANGELOG.md", r"with the (\w+) sets", "key sets"), claims)
+
+    def test_the_rule_comments_are_claimed_and_checked(self):
+        claims = [
+            claim
+            for claim in check_counts.CLAIMS
+            if claim[0] == "Tools/check-workflow-keys.py" and claim[2] == "key sets"
+        ]
+        self.assertEqual(len(claims), 5, claims)
+        problems = run(
+            claims,
+            {"key sets": 4},
+            {
+                "Tools/check-workflow-keys.py": (
+                    "the same five sets from it\n"
+                    "# Where each of the five sets lives\n"
+                    '"""The five sets as `actions/runner`\n'
+                    '"""The five sets as `Tools/\n'
+                    "# What each of the five sets is called\n"
+                )
+            },
+        )
+        self.assertEqual(len(problems), 5, problems)
+        self.assertIn("'the same five sets'", problems[0])
+        self.assertIn("4 key sets", problems[0])
 
     def test_a_stale_key_set_count_fails(self):
         problems = run(

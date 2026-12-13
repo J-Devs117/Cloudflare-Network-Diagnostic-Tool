@@ -20,9 +20,10 @@ count from a `tools/list` request to `server/index.py`, the workflow-rule count 
 rule functions in `Tools/check-workflows.py`, and the shell-script count from the paths on
 disk. The required checks are the tuple `Tools/check-workflows.py` recomputes the names
 from, so the prose that counts them cannot go stale the way it did when the check first
-became required. Release
-notes are deliberately not claims: they describe the version they shipped, not today's
-code.
+became required. A shipped release's notes are deliberately not claims: they describe the
+version they shipped, not today's code. The Unreleased section is claimed, since it
+describes the code in the tree, and so are the comments that name the key sets inside
+`Tools/check-workflow-keys.py`.
 
 Stdlib only, and nothing here reaches the network — the tool count comes from the server's
 own `tools/list`.
@@ -122,6 +123,16 @@ CLAIMS = [
     ("CONTRIBUTING.md", r"The (\w+) key sets in", "key sets"),
     ("Tools/check-workflows.py", r"audits the (\w+) key sets daily", "key sets"),
     ("docs/Architecture.md", r"keys with the (\w+) sets", "key sets"),
+    ("CHANGELOG.md", r"with the (\w+) sets", "key sets"),
+    ("Tools/check-workflow-keys.py", r"the same (\w+) sets", "key sets"),
+    ("Tools/check-workflow-keys.py", r"Where each of the (\w+) sets lives", "key sets"),
+    (
+        "Tools/check-workflow-keys.py",
+        r"The (\w+) sets as `actions/runner`",
+        "key sets",
+    ),
+    ("Tools/check-workflow-keys.py", r"The (\w+) sets as `Tools/", "key sets"),
+    ("Tools/check-workflow-keys.py", r"What each of the (\w+) sets is called", "key sets"),
     ("README.md", r"The (\w+) checks `ci\.yml` reports", "required checks"),
     ("CHANGELOG.md", r"reports all (\w+)", "required checks"),
     ("CONTRIBUTING.md", r"recomputes all (\w+)", "required checks"),
