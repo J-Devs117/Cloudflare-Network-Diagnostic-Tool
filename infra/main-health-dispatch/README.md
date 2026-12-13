@@ -68,9 +68,11 @@ npx wrangler secret put GITHUB_DISPATCH_TOKEN
 npx wrangler secret list
 ```
 
-`wrangler.toml` sets no `account_id`, so a login that picked another account sets the
-secret on the wrong Worker. Check the account `npx wrangler whoami` names against the
-account in step 1 first, or export `CLOUDFLARE_ACCOUNT_ID` as that account id.
+`wrangler.toml` pins `account_id` to `28812e930e353da2e817e82da88582f1`, the account the
+Worker is in, so a deploy or a secret write lands there whatever account `wrangler login`
+picked. `npx wrangler whoami` then checks only that the login is the one you meant, and a
+login with no access to that account fails on the next command rather than writing to
+another one. No `CLOUDFLARE_ACCOUNT_ID` export is needed.
 
 `npx wrangler secret put` asks for the value on stdin, so the token does not enter your
 shell history, and it uploads a new version of the Worker, so the secret is live at once.

@@ -1,6 +1,10 @@
 # The timer the main health audit runs on. The workflow header in
 # `.github/workflows/main-health-audit.yml` records why the cron inside GitHub is not it.
 name = "main-health-dispatch"
+# The account this Worker lives in, read from the Workers API on 2026-12-13. A deploy or a
+# secret write lands here whatever account `wrangler login` picked, and a login with no
+# access to this account fails instead of writing to another one.
+account_id = "28812e930e353da2e817e82da88582f1"
 main = "src/index.js"
 compatibility_date = "2026-12-10"
 # The cron is the only entry point: this Worker starts runs, it does not answer requests

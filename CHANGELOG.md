@@ -75,6 +75,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
   2026-12-13 answered with that account and `main-health-dispatch`, and no script of that
   name sits in another account this login can see. The link opens the page the next four
   steps reach by hand, under the account a multi-account login has to pick first.
+- `infra/main-health-dispatch/wrangler.toml` now pins `account_id` to the account that
+  holds the Worker, so `npx wrangler deploy`, `npx wrangler secret put` and `npx wrangler
+  tail` reach it whatever account `wrangler login` picked, and a login with no access to
+  that account fails instead of writing to another one. The README's fallback steps drop
+  the paragraph that said the file sets no `account_id` and told a reader to compare
+  `npx wrangler whoami` or export `CLOUDFLARE_ACCOUNT_ID`.
 - Every audit's issue lookup now takes the author as well as the title: the pinned
   `ISSUE_LOOKUP` reads `--json number,title,author` and keeps the issue that
   `github-actions[bot]` filed, so an issue a participant files under an audit's title is
