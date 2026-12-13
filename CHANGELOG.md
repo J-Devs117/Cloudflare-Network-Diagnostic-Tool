@@ -194,7 +194,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
   Worker's own `scheduled` handler under node with a stubbed `fetch` on every
   `Tools/run-tests.py` run, and pins each part: the reply's runs of whitespace become
   single spaces, the whitespace either side is trimmed, and the cut is 300 characters of
-  the collapsed text rather than of the raw reply.
+  the collapsed text rather than of the raw reply. The same test answers a dispatch with
+  204 too, and pins the other outcome: nothing is thrown and
+  `console.log` holds exactly the `dispatched main-health-audit.yml on main at …` line,
+  with the workflow, the ref and the time of a fixed `scheduledTime` in it. That is the
+  line the README names, so a rename of the workflow, the ref or the wording fails here
+  rather than in a log nobody reads.
 - `Tools/check-dispatcher.py` no longer reads a hand dispatch as the Cloudflare Worker
   starting the audit. A press of **Run workflow** and a drill create the same
   `workflow_dispatch` event the Worker's dispatch creates, and GitHub records no account on
