@@ -30,10 +30,12 @@ The second half is the merge: every audit carries a push-to-`main` trigger, and 
 creates no run at all for a commit whose message carries the skip token, so a squash
 merge can land with none of the four asked. Pinned here: a tip of `main` that an audit
 has no run at fails and is named by its short sha, and a run at the tip passes whatever
-event created it, because a dispatch there audits the same state. Two runs do not judge
-the tip — the push that landed it, which is still creating the runs the check looks for,
-and a tag build, which a called workflow receives as its caller's push — while a later
-push does. A failure is confirmed against a second read of the tip, a tip that moved is
+event created it, because a dispatch there audits the same state. One run does not judge
+the tip — the push that landed it, which is still creating the runs the check looks for —
+while a later push does. A tag build, which a called workflow receives as its caller's
+push, is held out of both halves: it judges its own commit, so neither the tip nor any
+audit's last success on `main` is read, and a stale audit there cannot hold a release. A
+failure is confirmed against a second read of the tip, a tip that moved is
 judged again, and a second read that cannot be answered is `unknown` rather than red. An
 unreadable tip or run-list answer is `unknown` and does not fail the run, for the same
 reason the success lookup's failures do not, and `--dispatch-stale` does not judge the
@@ -4278,16 +4280,17 @@ class Merges(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn(f"has no run at the tip of main, {TIP[:7]}", err)
 
-    def test_a_tag_build_does_not_judge_the_tip(self):
+    def test_a_tag_build_judges_neither_the_tip_nor_the_ages_on_main(self):
         def request(url, token=None):
-            if "commits" in url:
-                return commits((TIP, 1.0)), None
-            if "head_sha=" in url:
-                raise AssertionError(f"a tag release must not judge main's tip: {url}")
-            return answer(), None
+            raise AssertionError(f"a tag release judges its own commit, not main: {url}")
 
         # A called workflow receives its caller's context, so `release.yml`'s tag push
-        # arrives as a push on a tag ref: the event cannot tell it apart, the ref can.
+        # arrives as a push on a tag ref: the event cannot tell it apart, the ref can. The
+        # run then reads nothing from `main`, because a stale audit there — a cron GitHub
+        # skipped, a merge that landed after the tag — says nothing about the commit being
+        # published, and the tagged checkout does not move, so a release held on it has no
+        # repair to wait for. Before this, `Validate` aged the five audits on `main` even
+        # for a tag, so a quiet `main` could stop a tag that passed its own checks.
         status, out, err = run_main(
             request=request,
             environ={"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/tags/v1.0.0"},
@@ -4295,9 +4298,11 @@ class Merges(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual(err, "")
         self.assertIn("this run is for refs/tags/v1.0.0, not main's tip", out)
+        self.assertIn("so the audits' successes and the tip of main are not judged", out)
         self.assertIn(
             "the tip of main was not judged, because this run is releasing a tag", out
         )
+        self.assertIn("5 audit(s) not judged", out)
 
     def test_a_tip_that_moves_before_the_failure_is_judged_again(self):
         newer = "d" * 40

@@ -111,6 +111,15 @@ jobs:
         run: |
           set -o pipefail
           python Tools/check-workflow-keys.py 2>&1 | tee key-audit.log
+          # The run's own record of what it compared. A pass is the schema agreement and
+          # nothing else, so it is written here, to the page a reader finds afterwards, and
+          # not left to the issue steps below: those talk to the Issues API, and one that
+          # cannot reach it must not be able to say a comparison failed that did not.
+          compared=$(grep '^ok ' key-audit.log || true)
+          {
+            printf 'The schema comparison passed on this run, so the four key sets match the schema and the record:\n\n'
+            printf '    %s\n\n' "$compared"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Open or refresh the audit issue
         if: failure()
@@ -198,8 +207,17 @@ jobs:
 
       # An issue that outlives its fault is noise nobody re-reads, so a passing run closes
       # it. The title is the one the failure step searches for, so the next failure opens
-      # the issue again instead of commenting on a closed one.
+      # the issue again instead of commenting on a closed one. `continue-on-error` is what
+      # keeps the pass the run's verdict: the schema comparison above already passed, and a
+      # `gh` call this step cannot complete — a refused lookup, a close that races someone
+      # closing the issue by hand — says nothing about that comparison. Without it the run
+      # goes red over bookkeeping, and `Tools/check-audit-runs.py` then counts no fresh
+      # success for the audit and fails `Validate` a day and a half later for a fault that
+      # is only in the Issues API. The step below says so on the run's page anyway, since a
+      # step that fails under `continue-on-error` is green to the run and quiet to a reader.
       - name: Close the audit issue when the audit passes
+        id: close
+        continue-on-error: true
         if: success()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -253,3 +271,11 @@ jobs:
               gh issue close "$number" --comment "A drill's issue is closed by a later passing run: the key audit passed on run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, and the drill that filed this asked for a failure rather than finding one."
             fi
           fi
+
+      # The closer's failure is not the audit's: the comparison passed, so the run says a
+      # pass and names what did not get written. Without this line the run page shows a
+      # green run with one step marked failed, and nothing says whether any key disagreed.
+      - name: Say when the pass could not close its issue
+        if: steps.close.outcome == 'failure'
+        run: |
+          printf '::warning::The schema comparison passed, but the step that closes the audit issue failed, so an issue it should have closed may still be open. This run is still a pass for Tools/check-audit-runs.py.\n'

@@ -187,7 +187,9 @@ jobs:
       # landed the tip is not judged, because it is still creating the runs the step looks
       # for, and neither is a tag build: a called workflow is given its caller's event and
       # ref, so `release.yml`'s tag push arrives here as a push, and only the ref says the
-      # commit being released is not main's tip. A failure is confirmed against a second
+      # commit being released is not main's tip. That run reads nothing from `main`, so a
+      # release is not held by an audit a skipped cron left stale. A failure is confirmed
+      # against a second
       # read of main, so a tip that advanced mid-check cannot fail it, and a second read
       # that cannot be answered makes the audits unknown rather than red. A merge younger than
       # five minutes is left to a later run, and the daily schedule above is that run: on a

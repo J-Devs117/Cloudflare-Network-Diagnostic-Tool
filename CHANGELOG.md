@@ -68,6 +68,22 @@ entries have been removed. The first version in this repository is `1.0.0`.
   so one read of the doc re-pins all four.
 
 ### Changed
+- `Tools/check-audit-runs.py` stops after its record checks when the run is publishing a
+  tag. `release.yml` calls `ci.yml`, so a tag's `Validate` aged the five audits on `main`
+  and failed when one last success was past the bound: a commit that passed its own checks
+  could not be published because of a cron GitHub skipped on `main`, and the tagged
+  checkout does not move, so retrying the same tag could not recover. The tip was already
+  skipped for a tag; the ages are now skipped with it, and `Validate` on `main` still
+  judges both halves on every push, pull request and scheduled run.
+  `Tools/test_check_audit_runs.py` runs a tag build with a request that fails on any call,
+  so a live read of `main` from one is caught rather than passing silently.
+- A passing key audit is the run's verdict again. The closer in
+  `.github/workflows/key-drift-audit.yml` carries `continue-on-error`, so a `gh` lookup or
+  close it cannot complete no longer turns a passing schema comparison into a failed run —
+  which `Tools/check-audit-runs.py` then counted as no fresh success and failed `Validate`
+  over a day and a half later. The audit step writes the comparison it made to the run's
+  summary, and a step beside the closer reports the failure as a warning, so the run says
+  what it could not write instead of going red over it.
 - Every audit's issue lookup now takes the author as well as the title: the pinned
   `ISSUE_LOOKUP` reads `--json number,title,author` and keeps the issue that
   `github-actions[bot]` filed, so an issue a participant files under an audit's title is

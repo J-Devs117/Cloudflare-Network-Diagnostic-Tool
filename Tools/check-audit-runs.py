@@ -146,7 +146,10 @@ push is not judged: `GITHUB_SHA` names the tip and the five runs are still being
 for it, so reading the API first would call a merge skipped for finishing second. Neither
 is a tag build, which here means `release.yml` calling `ci.yml`: a called workflow gets
 its caller's event and ref, so `release.yml`'s tag push arrives looking like a push, and
-only `GITHUB_REF` says the commit being released is not `main`'s tip. So the tip is
+only `GITHUB_REF` says the commit being released is not `main`'s tip. A tag run judges its
+own commit and nothing else, so it does not age the audits on `main` either: a cron GitHub
+skipped or a merge that landed after the tag says nothing about the commit being published,
+and a release cannot wait for a repair its tagged checkout does not carry. So the tip is
 judged from a branch head or a pull request — a dispatch on `main`, a later push, a pull
 request — which are the runs that would report a merge nothing was created for. And the
 `--dispatch-stale` mode below does not judge it either: that mode repairs a stale audit,
@@ -211,7 +214,8 @@ for the weekly scan and one for each other scheduled workflow (`macos.yml` and
 failure is being confirmed, one when that confirmation cannot read the success history it
 would excuse the audit with, one per audit the file lookup says `main` does not carry, and
 one for the repository's other scheduled runs while the nightly's `schedule` has never
-produced one. `--dispatch-stale` skips the counts, the
+produced one. A tag run spends none of them: it stops after the record checks, which read
+the tree it checked out. `--dispatch-stale` skips the counts, the
 nightly and the tip, and it reads a schedule's
 newest run to start the workflow behind it rather than to age or count it. Its own
 requests are two per audit — its last success, then the runs already on their way to the
@@ -2068,6 +2072,16 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
                 ran[(name, ref)] = None
         return ran[(name, ref)]
 
+    # The run's own context, read once: `release.yml` calls `ci.yml`, and a called workflow
+    # is handed its caller's event and ref, so a tag's push arrives looking like a push and
+    # only the ref says the commit being judged is not `main`'s. That one answer decides
+    # whether `main`'s live state is this run's business at all.
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    ref = os.environ.get("GITHUB_REF")
+    off_branch = ref is not None and not (
+        ref.startswith("refs/heads/") or event == "pull_request"
+    )
+
     # A recorded start dates the cron that landed with it, and the wait a schedule with no
     # run is given is measured from that moment, so an edit to either half alone leaves a
     # wait that certifies nothing. Read once, before either mode judges anything: both age
@@ -2086,6 +2100,30 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
     if problem:
         drifted += 1
         say(f"FAIL: {problem}", problem=True)
+
+    # A run that is not on a branch head or a pull request is publishing a tag, and it
+    # judges its own commit only. The audits' last successes and the tip are `main`'s live
+    # state: a stale audit there — a cron GitHub skipped, a merge that landed after the tag
+    # — is not a fact about the commit being published, and holding a release on it leaves
+    # no repair, since the tagged checkout does not move. So the run stops here, after the
+    # record checks, which read the tree it checked out, and says what it left unjudged.
+    # `Validate` on `main` ages both halves on every push, pull request and scheduled run,
+    # so nothing goes unwatched.
+    if off_branch and not args.dispatch_stale:
+        print(
+            f"ok this run is for {ref}, not {MAIN}'s tip: a tag release judges its own "
+            f"commit, so the audits' successes and the tip of {MAIN} are not judged"
+        )
+        print(
+            f"{len(names)} audit(s) not judged; the tip of {MAIN} was not judged, because "
+            "this run is releasing a tag"
+            + (
+                f"; {drifted} recorded start(s) no longer date the cron their file carries"
+                if drifted
+                else ""
+            )
+        )
+        return 1 if drifted else 0
 
     if args.dispatch_stale and args.max_age_hours < MAX_AGE_HOURS:
         overdue = []
@@ -2608,26 +2646,13 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
         tip = tip_of(commits_body) if problem is None else None
         if problem is None and tip is None:
             problem = "api.github.com returned something this cannot read (not a commit)"
-        # Two runs cannot judge the tip. The push that landed it is still creating the
-        # four runs this looks for, so its own run of this step would call it skipped; and
-        # a tag build — `release.yml` calling this workflow, which receives the caller's tag
-        # push as its own event, so the event cannot tell it apart — is releasing a commit
-        # that is not main's tip at all. The ref is what separates that: only a branch head
-        # or a pull request is judging `main`.
-        event = os.environ.get("GITHUB_EVENT_NAME")
-        ref = os.environ.get("GITHUB_REF")
-        off_branch = ref is not None and not (
-            ref.startswith("refs/heads/") or event == "pull_request"
-        )
+        # One run cannot judge the tip: the push that landed it is still creating the four
+        # runs this looks for, so its own run of this step would call it skipped. A tag run
+        # is not here at all, since it returned above with `main`'s live state unjudged.
         running_as_tip = event == "push" and tip is not None and (
             os.environ.get("GITHUB_SHA") == tip["sha"]
         )
-        if off_branch:
-            print(
-                f"ok this run is for {ref}, not {MAIN}'s tip: a tag release judges its own "
-                "commit, so the tip is not judged"
-            )
-        elif running_as_tip:
+        if running_as_tip:
             print(
                 f"ok {MAIN} is at {tip['sha'][:7]} and this run is that push: the audit "
                 "runs it is creating are not judged yet"
@@ -2636,7 +2661,7 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
         grace = timedelta(minutes=args.grace_minutes)
         judgements = {}
         for attempt in (1, 2):
-            if off_branch or running_as_tip:
+            if running_as_tip:
                 break
             # A merge that landed a moment ago is the case this must not call skipped:
             # GitHub writes the five audit runs shortly after the push, and this step can
@@ -2774,8 +2799,6 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             )
         elif unjudged:
             pushes = f"{unjudged} audit(s) not judged at the tip of {MAIN}"
-        elif off_branch:
-            pushes = "the tip of main was not judged, because this run is releasing a tag"
         elif running_as_tip:
             pushes = (
                 "the tip of main was not judged, because this run is the push that landed it"

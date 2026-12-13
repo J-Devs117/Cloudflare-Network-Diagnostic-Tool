@@ -820,9 +820,13 @@ tip of `main` and fails the required `Validate` job when one of the five has no 
 which is what a merge whose message carries `[skip ci]` leaves behind, since GitHub creates
 no run at all for that commit. A dispatch of the five audits at that tip closes it; the push
 that landed the tip is not judged, since it is still creating the five runs the check looks
-for, and neither is a tag build — `release.yml` calls `ci.yml`, a called workflow receives
+for, and neither is a tag build: `release.yml` calls `ci.yml`, a called workflow receives
 its caller's event, so that arrives as a push on a tag ref and only the ref says the commit
-being released is not `main`'s tip. The one audit the check does not fail is the one the tree
+being released is not `main`'s tip. Such a run judges its own commit and reads nothing from
+`main` — not the audits' last successes either, since a merge after the tag or a cron that
+GitHub skipped says nothing about the commit being published, and the tagged checkout does
+not move, so a release held on one has no repair to wait for. The one audit the check does
+not fail is the one the tree
 adds: `main` has no run of it to age and none at the tip, so the pull request adding an audit
 would fail a required check it cannot pass. One contents lookup asks whether GitHub holds
 the workflow file at the commit being judged, asked only for an audit with no success on
