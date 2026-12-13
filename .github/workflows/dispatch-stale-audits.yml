@@ -43,7 +43,8 @@ on:
 # press stopped midway would leave some of the five started and the rest stale — and a
 # press that arrives while another waits replaces it, which costs only the click that
 # would have dispatched nothing the running press is not already dispatching. This is the
-# one group in the repository not keyed on `github.run_id`, and the rule says so.
+# one of the six groups in the repository not keyed on `github.run_id`, and the rule says
+# so.
 concurrency:
   group: dispatch-stale-audits
   cancel-in-progress: false

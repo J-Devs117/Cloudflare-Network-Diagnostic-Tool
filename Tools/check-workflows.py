@@ -373,7 +373,7 @@ dispatch POST on GitHub rather than printing a fresh line. The input has to be r
 a field in the Actions tab that changes nothing, and its default is read from the script's
 own `MAX_AGE_HOURS` rather than copied into this rule: two literals part in silence, and
 the copy would then certify a workflow the script no longer agrees with. It also carries
-a group every press shares, one of the five here not keyed on `github.run_id`. Every press
+a group every press shares, one of the six here not keyed on `github.run_id`. Every press
 shares it and takes turns, because the dedupe lookup is a read and the dispatch is a
 write: two presses that overlap both see no run queued and both post, while a second press
 that waits finds the first one's runs still queued or working and skips those, though one

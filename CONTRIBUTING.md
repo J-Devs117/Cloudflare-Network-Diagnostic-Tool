@@ -689,7 +689,7 @@ workflow merged to `main` on 2026-12-04 at 03:51:30Z carried one trigger — `sc
 clock and `$GITHUB_EVENT_NAME`. Seven slots came due (03:55 through 04:25Z) and the Actions
 API returned no run for any of them, `total_count: 0` at 04:28:17Z, while the workflow read
 `state: active`; it stayed on `main` until its own run had answered the question, and was
-removed the same day, once that answer was recorded. Two things follow. The four audits'
+removed the same day, once that answer was recorded. Two things follow. The five audits'
 crons are not misconfigured: a valid `cron` on the default branch, in a repository that is
 neither a fork nor sixty days idle, is all a schedule needs, and there is nothing in those
 files to repair. And putting the file on `main` — GitHub's own remedy for a schedule it has
@@ -1149,16 +1149,16 @@ verification of it and a superseded pull request run each run in full rather tha
 another's place. `Tools/check-workflows.py` fails any of the three if its group stops
 naming `github.run_id`.
 
-The four audits are the other way round, because the run they would lose is one nothing
-misses: `pin-audit.yml`, `ruleset-audit.yml`, `main-health-audit.yml` and
-`verify-release-audit.yml` each carry one group, named after the file, that every run of
-it shares. Each writes one issue body per title, and two runs that looked that issue up
-together each write it, so the older judgement can land last. The wait costs no
-judgement: a run replaced while it waits read the same stored state the run that replaced
-it reads, and one of the two would have written the same body. `cancel-in-progress` stays
-false in all four, since a run stopped midway leaves the issue half written between its
-reporter and its closer. `Tools/check-workflows.py` fails an audit whose group is missing,
-keyed on anything else, or set to cancel the run in flight.
+The five audits are the other way round, because the run they would lose is one nothing
+misses: `pin-audit.yml`, `ruleset-audit.yml`, `main-health-audit.yml`,
+`verify-release-audit.yml` and `key-drift-audit.yml` each carry one group, named after the
+file, that every run of it shares. Each writes one issue body per title, and two runs that
+looked that issue up together each write it, so the older judgement can land last. The wait
+costs no judgement: a run replaced while it waits read the same stored state the run that
+replaced it reads, and one of the two would have written the same body. `cancel-in-progress`
+stays false in all five, since a run stopped midway leaves the issue half written between
+its reporter and its closer. `Tools/check-workflows.py` fails an audit whose group is
+missing, keyed on anything else, or set to cancel the run in flight.
 
 `.github/workflows/dispatch-stale-audits.yml` carries a shared group for a third reason:
 two presses have to take turns for
