@@ -22,8 +22,14 @@ before the request is written. What this file pins:
 - a TLS handshake failure is that request's result, not a reason to redial;
 - the deadline still bounds the header phase and an error status's body.
 
+The HTTPS rebinding case runs the real Node server as well as the loaded Python module.
+Node starts its TLS handshake when the transport connects, so a dial-time lookup that kept
+a blocked answer would put the URL's name on the wire before the peer check could refuse
+it. The Node section stubs both of its lookups from one table — public to the pre-flight,
+loopback to the dial — and asserts the refused listener receives nothing.
+
 Nothing here reaches the network: the fixture is a loopback HTTP server, and resolution is
-stubbed in the loaded module, so every name answers from this file alone.
+stubbed in each runtime, so every name answers from this file alone.
 
 Usage: python3 Tools/test_doh_peer_check.py
 """
@@ -31,14 +37,18 @@ Usage: python3 Tools/test_doh_peer_check.py
 import importlib.util
 import json
 import os
+import shutil
 import socket
 import ssl
+import subprocess
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 SERVER = Path(__file__).resolve().parent.parent / "server" / "index.py"
+NODE_SERVER = Path(__file__).resolve().parent.parent / "server" / "index.js"
 # Pre-flight answers are public and the connection-time answers are the fixture's loopback.
 PEER_NAME = "peer.test"
 MIXED_NAME = "mixed.test"
@@ -46,6 +56,36 @@ FALLBACK_NAME = "fallback.test"
 TLS_PEER_NAME = "tls-peer.test"
 PRIVATE_NAME = "private.test"
 UNRESOLVED_NAME = "unresolved.test"
+
+# The Node server is driven over stdio with this preload: its pre-flight lookup answers
+# public and its dial-time lookup answers loopback, the pair a rebinding name is made of.
+NODE_TLS_STUB = """\
+'use strict';
+const dns = require('node:dns');
+const HOST = '%s';
+
+// The request's pre-flight read: public, so the name is dialed rather than refused.
+dns.promises.lookup = async (hostname, options) => {
+  if (hostname !== HOST) throw new Error(`unexpected host ${hostname}`);
+  const answer = { address: '192.0.2.9', family: 4 };
+  return options && options.all ? [answer] : answer;
+};
+
+// The transport's own dial: loopback, which is exactly what a rebinding name answers.
+dns.lookup = (hostname, options, callback) => {
+  if (typeof options === 'function') {
+    callback = options;
+    options = {};
+  }
+  if (hostname !== HOST) {
+    const error = new Error(`unexpected host ${hostname}`);
+    error.code = 'ENOTFOUND';
+    return process.nextTick(callback, error);
+  }
+  const answers = [{ address: '127.0.0.1', family: 4 }];
+  return process.nextTick(callback, null, options && options.all ? answers : answers[0].address, 4);
+};
+""" % TLS_PEER_NAME
 
 failures = []
 
@@ -161,6 +201,44 @@ class ByteRecorder:
         # only matters when the dial never reached this listener at all.
         self.thread.join(5)
         self.server.close()
+
+
+def listen_once():
+    """A loopback listener for the Node case, read after the child exits.
+
+    The child is done before the queue is read, so no thread and no shared state are
+    needed: a refused dial leaves nothing queued, and a dial that wrote a ClientHello
+    leaves that byte stream waiting to be accepted.
+    """
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    listener.settimeout(0.5)
+    return listener, listener.getsockname()[1]
+
+
+def drain_once(listener):
+    """Accept the child's queued connection, if any, and read every byte it sent."""
+    received = b""
+    accepted = 0
+    try:
+        connection, _ = listener.accept()
+    except OSError:
+        return accepted, received
+    accepted += 1
+    connection.settimeout(1)
+    try:
+        while True:
+            chunk = connection.recv(4096)
+            if not chunk:
+                break
+            received += chunk
+    except OSError:
+        pass
+    finally:
+        connection.close()
+    return accepted, received
 
 
 class Resolution:
@@ -302,6 +380,64 @@ def check_tls_rebinding(module):
     )
     expect(listener.accepted == 1, "the dial connects before the peer is judged", f"{listener.accepted} connections")
     expect(listener.received == b"", "the refused TLS peer receives no ClientHello", repr(listener.received[:16]))
+
+
+def check_node_tls_rebinding(module):
+    """The Node transport must not write a ClientHello to the address it refuses."""
+    node = shutil.which("node")
+    if node is None:
+        expect(False, "node is on PATH for the Node TLS rebinding case", "node was not found")
+        return
+    listener, port = listen_once()
+    done = None
+    try:
+        with tempfile.TemporaryDirectory() as temporary:
+            workdir = Path(temporary)
+            (workdir / "node-dns-stub.cjs").write_text(NODE_TLS_STUB, encoding="utf-8")
+            env = {**os.environ}
+            # The real origin switch would excuse the blocked peer; this case needs it off.
+            env.pop("CNDT_DOH_TEST_ORIGIN", None)
+            stub = (workdir / "node-dns-stub.cjs").as_posix()
+            env["NODE_OPTIONS"] = " ".join(filter(None, (env.get("NODE_OPTIONS"), f'--require "{stub}"')))
+            request = {
+                "jsonrpc": "2.0",
+                "id": "node-tls-rebind",
+                "method": "tools/call",
+                "params": {"name": "doh_test", "arguments": {"url": f"https://{TLS_PEER_NAME}:{port}/host"}},
+            }
+            try:
+                done = subprocess.run(
+                    [node, str(NODE_SERVER)],
+                    input=json.dumps(request) + "\n",
+                    capture_output=True,
+                    encoding="utf-8",
+                    text=True,
+                    env=env,
+                    timeout=30,
+                )
+            except subprocess.TimeoutExpired:
+                pass
+        accepted, received = drain_once(listener)
+    finally:
+        listener.close()
+    answers = []
+    for line in (done.stdout if done else "").splitlines():
+        try:
+            answers.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    answer = next((response for response in answers if response.get("id") == "node-tls-rebind"), None)
+    error = (answer or {}).get("error") or {}
+    expect(
+        error.get("code") == -32602 and error.get("message") == module.DOH_BLOCKED_MESSAGE,
+        "the Node server refuses a name that rebinds to a blocked address",
+        (repr(answer) if answer else "no answer") + (f"; stderr: {done.stderr[:120]!r}" if done and done.stderr else ""),
+    )
+    expect(
+        received == b"",
+        "the refused Node TLS peer receives no ClientHello",
+        f"{len(received)} bytes: {received[:16]!r} (accepted {accepted})",
+    )
 
 
 def check_mixed_answer(module, port, fixture):
@@ -476,6 +612,7 @@ def main():
     try:
         check_peer_check(module, port, fixture)
         check_tls_rebinding(module)
+        check_node_tls_rebinding(module)
         check_mixed_answer(module, port, fixture)
         check_transport_fallback(module, port, fixture)
         check_private_name(module, port)
@@ -491,7 +628,7 @@ def main():
     if failures:
         print(f"{len(failures)} peer-check check(s) failed", flush=True)
         return 1
-    print("DoH peer check: the address that connects is judged, after the transport's own fallback")
+    print("DoH peer check: the address that connects is judged on both servers")
     return 0
 
 

@@ -190,8 +190,8 @@ entries have been removed. The first version in this repository is `1.0.0`.
   address: a ClientHello carrying the URL's name left the process before the connected
   peer was judged. The dial-time `dns.lookup` now removes every blocked address, and the
   peer check on the connected socket remains the backstop. `Tools/test_doh_peer_check.py`
-  drives the same rebinding pair over HTTPS and asserts the refused listener receives no
-  bytes at all.
+  drives the same rebinding pair over HTTPS through the loaded Python module and the real
+  Node server over stdio, and asserts the refused listener receives no bytes at all.
 - Both servers now answer the two values a DoH body can carry that JSON does not define
   the same way: `NaN` (and `Infinity`) is read as raw text, as `JSON.parse` refuses it,
   and an overflow such as `1e999` is written as `null`, as `JSON.stringify` writes it.
