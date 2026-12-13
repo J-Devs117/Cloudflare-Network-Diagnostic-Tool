@@ -185,6 +185,25 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- `server/index.js` filtered DNS answers at dial time, so a name whose first answer was
+  public and whose second was loopback could still start a TLS handshake at the refused
+  address: a ClientHello carrying the URL's name left the process before the connected
+  peer was judged. The dial-time `dns.lookup` now removes every blocked address, and the
+  peer check on the connected socket remains the backstop. `Tools/test_doh_peer_check.py`
+  drives the same rebinding pair over HTTPS and asserts the refused listener receives no
+  bytes at all.
+- Both servers now answer the two values a DoH body can carry that JSON does not define
+  the same way: `NaN` (and `Infinity`) is read as raw text, as `JSON.parse` refuses it,
+  and an overflow such as `1e999` is written as `null`, as `JSON.stringify` writes it.
+  Python's `json.loads` accepted both and echoed a non-finite float no JSON client can
+  read. `Tools/test_parity.py` serves both bodies from its fixture and pins each answer,
+  and pins a Parse error for a request line carrying `NaN`.
+- `.github/workflows/verify-release.yml` refuses a `tag` input that is not
+  `vMAJOR.MINOR.PATCH` before `gh release download`: a dispatch input is text a person
+  can type, and `gh` reads a leading `-` as an option, so `--repo=other/repo` would
+  download and verify another repository's release. Both jobs carry the guard.
+- `.github/workflows/copilot-setup-steps.yml` installs PyYAML from the committed wheels
+  with `--no-index`, as `ci.yml` does, instead of fetching the pin from an index.
 - `Tools/check-dispatcher.py` no longer reads a hand dispatch as the Cloudflare Worker
   starting the audit. A press of **Run workflow** and a drill create the same
   `workflow_dispatch` event the Worker's dispatch creates, and GitHub records no account on

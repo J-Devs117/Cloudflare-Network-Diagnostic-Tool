@@ -176,15 +176,34 @@ const socketPeer = (socket) => {
   return address.startsWith('::ffff:') ? address.slice(7) : address;
 };
 
-// One request, judged on the address it actually reached. The transport resolves and
-// connects as it always does — `autoSelectFamily` tries every answer, so a dual-stack name
-// whose first answer has no route still reaches the next — and the peer is checked on the
-// connected socket before the request is written (Node emits `socket` and flushes the
-// request after it, and a TLS handshake starts from the same place), so a name that answers
-// with a different address a moment later (DNS rebinding) cannot reach a private target.
-// Node keeps the URL's name for the Host header and the certificate check. The signal
-// covers connect, status line, headers and body, and a redirect is never followed, so the
-// 3xx comes back as the result.
+// The addresses a name may be dialed at: the resolver's answers with every blocked one
+// removed, so a refused address is never connected to at all. The transport still connects
+// as it always does — `autoSelectFamily` tries each answer left, so a dual-stack name whose
+// first answer has no route still reaches the next — and the peer is checked again on the
+// connected socket before the request is written, so a name that answers differently a
+// moment later (DNS rebinding) cannot reach a private target. Without the filter the TLS
+// handshake had already started when the peer check ran, so a refused address still
+// received a ClientHello carrying the URL's name.
+const dohLookup = (fixture) => (hostname, options, callback) => {
+  dns.lookup(hostname, { ...options, all: true }, (error, answers) => {
+    if (error) return callback(error);
+    const usable = fixture ? answers : answers.filter((answer) => !isBlockedDohAddress(answer.address));
+    if (!usable.length) {
+      const blocked = new BlockedDoHTarget(DOH_BLOCKED_MESSAGE);
+      // Named so the catch below can tell a refused answer from a resolver failure.
+      blocked.code = 'EBLOCKED_DOH_TARGET';
+      return callback(blocked);
+    }
+    // `autoSelectFamily` asks for every answer; a lookup that asked for one gets the first.
+    if (options?.all) return callback(null, usable);
+    return callback(null, usable[0].address, usable[0].family);
+  });
+};
+
+// One request, judged on the address it is allowed to reach and again on the address it
+// reached. Node keeps the URL's name for the Host header and the certificate check. The
+// signal covers connect, status line, headers and body, and a redirect is never followed,
+// so the 3xx comes back as the result.
 const requestDoh = (url, fixture, signal) => new Promise((resolve, reject) => {
   const transport = url.protocol === 'https:' ? https : http;
   const hostname = url.hostname.replace(/^\[|\]$/g, '');
@@ -198,6 +217,9 @@ const requestDoh = (url, fixture, signal) => new Promise((resolve, reject) => {
     // A fresh connection: a socket the agent pooled for this origin could otherwise carry
     // the request to an address this call did not choose.
     agent: false,
+    // The dial may only use an answer this check allows; the socket check below remains the
+    // backstop for a name that answers differently a moment later.
+    lookup: dohLookup(fixture),
     // Node 18.13 and later, the two versions CI runs: the transport tries every resolved
     // address itself, rather than this code walking a list and deciding when to retry.
     autoSelectFamily: true,
@@ -206,8 +228,7 @@ const requestDoh = (url, fixture, signal) => new Promise((resolve, reject) => {
     socket.once('connect', () => {
       const peer = socketPeer(socket);
       if (!fixture && peer && isBlockedDohAddress(peer)) {
-        // Refuse the address that answered, before Node flushes the request or starts a
-        // TLS handshake: this is the check the request is guaranteed by.
+        // Refuse the address that answered, before Node flushes the request to it.
         socket.destroy();
         reject(new BlockedDoHTarget(DOH_BLOCKED_MESSAGE));
       }
@@ -397,7 +418,7 @@ class DiagnosticServer {
       const ok = response.statusCode >= 200 && response.statusCode < 300;
       return { tool: 'doh_test', url: input, status: ok ? 'ok' : 'error', statusCode: response.statusCode, response: parseDohBody(body), timestamp: timestamp() };
     } catch (error) {
-      if (error instanceof BlockedDoHTarget) throw error;
+      if (error instanceof BlockedDoHTarget || error?.code === 'EBLOCKED_DOH_TARGET') throw new BlockedDoHTarget(DOH_BLOCKED_MESSAGE);
       if (error?.code === 'ENOTFOUND' || (typeof error?.code === 'string' && error.code.startsWith('EAI_'))) {
         // The connection-time lookup failed: the shared message, not the resolver's wording.
         return { tool: 'doh_test', url: input, status: 'error', error: DNS_NO_ANSWER, timestamp: timestamp() };

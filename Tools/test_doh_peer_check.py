@@ -11,7 +11,8 @@ before the request is written. What this file pins:
 - a name whose pre-flight answer is public and whose connection-time answer is the
   fixture's loopback is refused on the peer, with nothing written to the fixture (DNS
   rebinding cannot reach a private target, because no address is trusted until it is the
-  one connected to);
+  one connected to), and the same name over HTTPS is refused before the handshake, so the
+  refused address receives no ClientHello carrying the URL's name;
 - a name with a public answer among its answers is dialed rather than refused up front;
   only when every answer is blocked is the name refused before anything connects;
 - a name whose first answer cannot be dialed still reaches the next one, without this code
@@ -42,6 +43,7 @@ SERVER = Path(__file__).resolve().parent.parent / "server" / "index.py"
 PEER_NAME = "peer.test"
 MIXED_NAME = "mixed.test"
 FALLBACK_NAME = "fallback.test"
+TLS_PEER_NAME = "tls-peer.test"
 PRIVATE_NAME = "private.test"
 UNRESOLVED_NAME = "unresolved.test"
 
@@ -113,6 +115,54 @@ def start_fixture():
     return server
 
 
+class ByteRecorder:
+    """Accept one TCP connection on loopback and keep every byte it receives.
+
+    A plain listener is the point: it completes no handshake, so whatever a TLS client
+    writes is recorded as bytes. A refused TLS peer must write none at all, which is a
+    ClientHello that never reached the address the peer check blocked.
+    """
+
+    def __init__(self):
+        self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.server.bind(("127.0.0.1", 0))
+        self.server.listen(1)
+        self.server.settimeout(5)
+        self.port = self.server.getsockname()[1]
+        self.received = b""
+        self.accepted = 0
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+
+    def _serve(self):
+        try:
+            connection, _ = self.server.accept()
+        except OSError:
+            return
+        self.accepted += 1
+        try:
+            connection.settimeout(2)
+            while True:
+                chunk = connection.recv(4096)
+                if not chunk:
+                    break
+                self.received += chunk
+        except OSError:
+            pass
+        finally:
+            connection.close()
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exception):
+        # The refused dial closes its socket, so the read loop ends on its own; the bound
+        # only matters when the dial never reached this listener at all.
+        self.thread.join(5)
+        self.server.close()
+
+
 class Resolution:
     """Answers this file's names: the pre-flight lookup, then the transport's own.
 
@@ -134,6 +184,9 @@ class Resolution:
             # Nothing listens on `::1`, so only the transport's own fallback reaches the
             # second answer.
             FALLBACK_NAME: [[("192.0.2.9", socket.AF_INET)], [("::1", socket.AF_INET6), ("127.0.0.1", socket.AF_INET)]],
+            # The same rebinding pair for HTTPS: public to the pre-flight, loopback to the
+            # dial, so only the peer check can keep the TLS handshake off that address.
+            TLS_PEER_NAME: [[("192.0.2.9", socket.AF_INET)], [("127.0.0.1", socket.AF_INET)]],
             # Nothing but blocked answers: refused before anything is dialed.
             PRIVATE_NAME: [[("127.0.0.1", socket.AF_INET)]],
             # No answer at all.
@@ -230,6 +283,25 @@ def check_peer_check(module, port, fixture):
         f"{len(resolution.calls)} lookups",
     )
     expect(fixture.hits[before:] == [], "nothing is written to the address the check refused", repr(fixture.hits[before:]))
+
+
+def check_tls_rebinding(module):
+    """A TLS dial that rebinds is refused before the handshake is written."""
+    with ByteRecorder() as listener, Resolution(listener.port) as resolution:
+        _elapsed, error, result = timed(module, f"https://{TLS_PEER_NAME}:{listener.port}/host")
+    expect(
+        isinstance(error, ValueError) and str(error) == module.DOH_BLOCKED_MESSAGE,
+        "a name that connects to a blocked address is refused over TLS",
+        repr(error) if error else json.dumps(result)[:200],
+    )
+    expect(result is None, "a refused TLS peer is an exception, not a tool result", json.dumps(result)[:200])
+    expect(
+        resolution.calls == [TLS_PEER_NAME, TLS_PEER_NAME],
+        "the TLS dial looks the name up as the plain one does",
+        f"{len(resolution.calls)} lookups",
+    )
+    expect(listener.accepted == 1, "the dial connects before the peer is judged", f"{listener.accepted} connections")
+    expect(listener.received == b"", "the refused TLS peer receives no ClientHello", repr(listener.received[:16]))
 
 
 def check_mixed_answer(module, port, fixture):
@@ -403,6 +475,7 @@ def main():
     port = fixture.server_address[1]
     try:
         check_peer_check(module, port, fixture)
+        check_tls_rebinding(module)
         check_mixed_answer(module, port, fixture)
         check_transport_fallback(module, port, fixture)
         check_private_name(module, port)

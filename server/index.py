@@ -507,19 +507,47 @@ def json_bracket_depth(text):
     return deepest
 
 
+def reject_json_constant(name):
+    """Refuse `NaN` and `Infinity`, the literals JSON does not have.
+
+    Node's `JSON.parse` rejects both, so a request line or a body carrying one is a parse
+    error there. Raising here gives the same answer, instead of a float Python writes
+    back as a bare `NaN`, which no JSON client can read.
+    """
+    raise ValueError(f"{name} is not valid JSON")
+
+
+def finite_json(value):
+    """Non-finite floats as `None`, the value `JSON.stringify` writes for them.
+
+    Python parses `1e999` as `inf` where Node parses it as `Infinity` and serialises that
+    as `null`. A caller-supplied export or a remote DoH body can carry either, and the
+    frame this server writes must stay JSON a client can parse (docs/Modules.md).
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, list):
+        return [finite_json(item) for item in value]
+    if isinstance(value, dict):
+        return {key: finite_json(item) for key, item in value.items()}
+    return value
+
+
 def parse_doh_body(text):
     """The decoded body as JSON, or `{"raw": …}` when it is not JSON we will parse.
 
     A body nested deeper than `MAX_DOH_JSON_DEPTH` is not parsed: `json.loads` would
     recurse per level, and an endpoint chooses the body. The `RecursionError` arm is a
     belt for a future cap: without it, lowering the guess would revive the crash this
-    limit exists to prevent.
+    limit exists to prevent. A body carrying `NaN`, `Infinity` or an overflow such as
+    `1e999` is not JSON Node would answer the same way for, so it goes through
+    `finite_json` and `reject_json_constant` first.
     """
     if json_bracket_depth(text) > MAX_DOH_JSON_DEPTH:
         return {"raw": text[:MAX_RAW_CHARS]}
     try:
-        return json.loads(text)
-    except (json.JSONDecodeError, RecursionError):
+        return finite_json(json.loads(text, parse_constant=reject_json_constant))
+    except (json.JSONDecodeError, RecursionError, ValueError):
         return {"raw": text[:MAX_RAW_CHARS]}
 
 
@@ -953,8 +981,11 @@ class DiagnosticServer:
             if not line:
                 continue
             try:
-                message = json.loads(line)
-            except (json.JSONDecodeError, RecursionError):
+                # `NaN` and `Infinity` are not JSON, so the Node server answers Parse error
+                # for a line carrying one; the constant check raises the same way, and
+                # `finite_json` turns an overflow (`1e999`) into the `null` Node writes.
+                message = finite_json(json.loads(line, parse_constant=reject_json_constant))
+            except (json.JSONDecodeError, RecursionError, ValueError):
                 # A deeply nested request is unparseable rather than fatal: json.loads
                 # recurses per level, and the Node server answers such a line too.
                 response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
