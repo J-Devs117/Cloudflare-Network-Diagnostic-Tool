@@ -68,6 +68,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
   so one read of the doc re-pins all four.
 
 ### Changed
+- `infra/main-health-dispatch/README.md` now names the account that holds the Worker as
+  fact, with its id and a link to that Worker's settings page, where step 1 carried a
+  `**[unconfirmed: …]**` marker before: nothing in the tree tied the id to this script, so
+  the step asked the reader to check the address bar. A read of the Workers API on
+  2026-12-13 answered with that account and `main-health-dispatch`, and no script of that
+  name sits in another account this login can see. The link opens the page the next four
+  steps reach by hand, under the account a multi-account login has to pick first.
 - Every audit's issue lookup now takes the author as well as the title: the pinned
   `ISSUE_LOOKUP` reads `--json number,title,author` and keeps the issue that
   `github-actions[bot]` filed, so an issue a participant files under an audit's title is

@@ -33,12 +33,16 @@ it an expiry you will renew, because an expired token makes every dispatch fail.
 ### Set the secret in the dashboard
 
 The dashboard is the second way to set the same secret. It does not need the CLI or an
-account API token on your machine.
+account API token on your machine. The Worker is in the account **Hyrated117@gmail.com's
+Account**, id `28812e930e353da2e817e82da88582f1`. A read of the Workers API on 2026-12-13
+named that account and this script, and no other account this login can see holds a script
+with this name. This link opens the Worker's settings page with that account selected:
 
-1. Open the Cloudflare dashboard and select the account that holds **main-health-dispatch**.
-   **[unconfirmed: that this Worker is in account `28812e930e353da2e817e82da88582f1`, the
-   account `docs/Workers-Builds.md` ties to `cloudflarediagnostictool-v1`]** Confirm the
-   account id in the address bar is the one you want before the next step.
+<https://dash.cloudflare.com/28812e930e353da2e817e82da88582f1/workers/services/view/main-health-dispatch/production/settings>
+
+1. Open the Cloudflare dashboard and select the account **Hyrated117@gmail.com's Account**.
+   A login with more than one account picks the account in the address bar, so check the id
+   there is `28812e930e353da2e817e82da88582f1` before the next step.
 2. Go to **Workers & Pages**.
 3. Open the Worker **main-health-dispatch**.
 4. Open **Settings**.
