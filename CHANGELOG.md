@@ -15,7 +15,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 ### Added
 - `Tools/check-merge-message.py` judges the `Checks:` paragraph of a squash-merge message
-  against the check rows on its commit: it fails when a required row is not named as the
+  against the check rows on its commit: it fails when the paragraph names neither the
+  commit the rows were read on nor the head with a sentence saying the merge's own run
+  adds the rows only a push to `main` starts, when a required row is not named as the
   ruleset spells it, or when a red row is not called out in a sentence as not required,
   and it reports a required row that concluded red. The rows come from the same API read
   `Tools/check-workers-builds.py` makes, a saved answer can stand in for it, and
