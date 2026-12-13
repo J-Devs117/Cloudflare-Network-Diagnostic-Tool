@@ -16,6 +16,11 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set([PROTOCOL_VERSION]);
 const TRACE_TIMEOUT_MS = 20000;
 const MAX_DOH_BYTES = 65536;
 const MAX_RAW_CHARS = 4096;
+// One request line, in UTF-8 bytes. A client that never sends a newline would otherwise
+// grow the line buffer until the process runs out of memory.
+const MAX_REQUEST_LINE = 1 << 20;
+// One message, and the same string in server/index.py, for a line past that cap.
+const REQUEST_LINE_MESSAGE = 'request line exceeded 1 MiB limit';
 // Depth either server will parse. Past it a body is answered as raw text instead, so a
 // deeply nested document cannot exhaust the parser's stack (both servers cap it, so the
 // same body gets the same answer).
@@ -553,14 +558,52 @@ class DiagnosticServer {
     // own: a multi-byte character split across two chunks became two U+FFFD. The
     // stream's decoder carries the partial character to the next chunk.
     if (typeof input.setEncoding === 'function') input.setEncoding('utf8');
-    let buffer = '';
+    // One line at a time, bounded. The loop used to append every chunk before looking
+    // for a newline, so a client that never sent one could grow the buffer without
+    // limit. A line over the cap is answered once and dropped up to its newline, so the
+    // next request still starts at a line boundary.
+    let pending = '';
+    let discarding = false;
     for await (const chunk of input) {
-      buffer += chunk;
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() ?? '';
-      for (const line of lines) await this.handleLine(line, output);
+      let start = 0;
+      while (start < chunk.length) {
+        const newline = chunk.indexOf('\n', start);
+        if (discarding) {
+          if (newline === -1) {
+            start = chunk.length;
+            break;
+          }
+          discarding = false;
+          start = newline + 1;
+          continue;
+        }
+        pending += chunk.slice(start, newline === -1 ? chunk.length : newline);
+        if (newline === -1) {
+          // One unit is held back for a `\r` that may sit before the newline.
+          if (pending.length > MAX_REQUEST_LINE + 1) {
+            await this.refuseOversizedLine(output);
+            pending = '';
+            discarding = true;
+          }
+          start = chunk.length;
+          break;
+        }
+        if (pending.endsWith('\r')) pending = pending.slice(0, -1);
+        if (Buffer.byteLength(pending, 'utf8') > MAX_REQUEST_LINE) await this.refuseOversizedLine(output);
+        else await this.handleLine(pending, output);
+        pending = '';
+        start = newline + 1;
+      }
     }
-    if (buffer.trim()) await this.handleLine(buffer, output);
+    if (!discarding && pending.length) {
+      if (Buffer.byteLength(pending, 'utf8') > MAX_REQUEST_LINE) await this.refuseOversizedLine(output);
+      else await this.handleLine(pending, output);
+    }
+  }
+
+  async refuseOversizedLine(output) {
+    // One answer for one line. There is no id to echo: the line was never parsed.
+    output.write(`${JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32600, message: REQUEST_LINE_MESSAGE } })}\n`);
   }
 
   async handleLine(line, output) {

@@ -24,6 +24,11 @@ SUPPORTED_PROTOCOL_VERSIONS = (PROTOCOL_VERSION,)
 MAX_DOH_BYTES = 65536
 # Non-JSON bodies are kept only this far, so a remote endpoint cannot stuff the result.
 MAX_RAW_CHARS = 4096
+# One request line, in UTF-8 bytes. `for line in sys.stdin` grows its buffer until a
+# newline arrives, so one client could make the process hold a line of any size.
+MAX_REQUEST_LINE = 1 << 20
+# One message, and the same string in server/index.js, for a line past that cap.
+REQUEST_LINE_MESSAGE = "request line exceeded 1 MiB limit"
 # Depth either server will parse. Past it a body is answered as raw text instead, so a
 # deeply nested document cannot exhaust the parser's stack (both servers cap it, so the
 # same body gets the same answer).
@@ -640,6 +645,38 @@ def js_json(value):
     raise TypeError(f"cannot render {type(value).__name__} as JSON")
 
 
+REQUEST_LINE_TOO_LONG = object()
+
+
+def read_request_line(stream, limit=MAX_REQUEST_LINE):
+    """One request line, bounded by `limit` UTF-8 bytes, or `REQUEST_LINE_TOO_LONG`.
+
+    `for line in stream` reads until a newline, so a client that never sends one could
+    make the process hold a line of any size. `readline` asks for at most `limit + 2`
+    characters — enough for a line of `limit` bytes plus CRLF — and a line that fills the
+    bound without a newline is drained, so the next request still starts at a line
+    boundary. `None` at EOF.
+    """
+    raw = stream.readline(limit + 2)
+    if raw == "":
+        return None
+    if raw.endswith("\n"):
+        content = raw[:-1]
+        if content.endswith("\r"):
+            content = content[:-1]
+    elif len(raw) == limit + 2:
+        # The bound filled without a newline: this line is over the cap, whatever it
+        # holds. Read the rest and drop it so the next read starts on a fresh line.
+        while True:
+            rest = stream.readline(limit + 2)
+            if rest == "" or rest.endswith("\n"):
+                break
+        return REQUEST_LINE_TOO_LONG
+    else:
+        content = raw
+    return REQUEST_LINE_TOO_LONG if len(content.encode("utf-8")) > limit else content
+
+
 class DiagnosticServer:
     """MCP-style JSON-RPC stdio server with network diagnostic tools."""
 
@@ -976,21 +1013,30 @@ class DiagnosticServer:
         reconfigure = getattr(sys.stdin, "reconfigure", None)
         if reconfigure is not None:
             reconfigure(encoding="utf-8", errors="replace")
-        for raw_line in sys.stdin:
-            line = raw_line.strip()
-            if not line:
-                continue
-            try:
-                # `NaN` and `Infinity` are not JSON, so the Node server answers Parse error
-                # for a line carrying one; the constant check raises the same way, and
-                # `finite_json` turns an overflow (`1e999`) into the `null` Node writes.
-                message = finite_json(json.loads(line, parse_constant=reject_json_constant))
-            except (json.JSONDecodeError, RecursionError, ValueError):
-                # A deeply nested request is unparseable rather than fatal: json.loads
-                # recurses per level, and the Node server answers such a line too.
-                response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+        while True:
+            line = read_request_line(sys.stdin)
+            if line is None:
+                break
+            if line is REQUEST_LINE_TOO_LONG:
+                # One answer for one line; the rest was drained, so the next request
+                # still starts at a line boundary. There is no id: it was never parsed.
+                response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": REQUEST_LINE_MESSAGE}}
             else:
-                response = self.process_message(message)
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    # `NaN` and `Infinity` are not JSON, so the Node server answers Parse
+                    # error for a line carrying one; the constant check raises the same
+                    # way, and `finite_json` turns an overflow (`1e999`) into the `null`
+                    # Node writes.
+                    message = finite_json(json.loads(line, parse_constant=reject_json_constant))
+                except (json.JSONDecodeError, RecursionError, ValueError):
+                    # A deeply nested request is unparseable rather than fatal: json.loads
+                    # recurses per level, and the Node server answers such a line too.
+                    response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+                else:
+                    response = self.process_message(message)
             if response is not None:
                 sys.stdout.write(json.dumps(response, separators=(",", ":")) + "\n")
                 sys.stdout.flush()

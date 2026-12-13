@@ -68,6 +68,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
   so one read of the doc re-pins all four.
 
 ### Changed
+- Both servers cap one request line at 1 MiB of UTF-8 bytes. Python's
+  `for line in sys.stdin` and Node's growing buffer read until a newline arrived, so one
+  client could make either process hold a line of any size. A longer line now gets one
+  `-32600` error and is dropped up to its newline, and the next request is still answered.
+  `Tools/test_request_line.py` pins a line of exactly the cap, one byte past it, and a
+  multi-byte line whose byte count is past the cap while its character count is not, on
+  both servers. The performance guide no longer says there is no cap.
 - Every audit's issue lookup now takes the author as well as the title: the pinned
   `ISSUE_LOOKUP` reads `--json number,title,author` and keeps the issue that
   `github-actions[bot]` filed, so an issue a participant files under an audit's title is
