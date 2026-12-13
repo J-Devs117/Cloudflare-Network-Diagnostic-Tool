@@ -14,7 +14,7 @@ matches nothing fails too, so rewording cannot quietly retire the claim.
 
 Every subject is measured from the code instead of written down a second time: the
 conformance cases, version sites, required checks and scheduled audits by importing their
-modules, the tool
+modules, the shared concurrency groups by reading the workflow files, the tool
 count from a `tools/list` request to `server/index.py`, the workflow-rule count from the
 rule functions in `Tools/check-workflows.py`, and the shell-script count from the paths on
 disk. The required checks are the tuple `Tools/check-workflows.py` recomputes the names
@@ -104,6 +104,12 @@ CLAIMS = [
         r"(five) (?:are started|started)",
         "scheduled audits",
     ),
+    ("Tools/check-workflows.py", r"one of the (\w+) here not keyed", "shared groups"),
+    (
+        ".github/workflows/dispatch-stale-audits.yml",
+        r"one of the (\w+) groups in the repository",
+        "shared groups",
+    ),
     ("README.md", r"The (\w+) checks `ci\.yml` reports", "required checks"),
     ("CHANGELOG.md", r"reports all (\w+)", "required checks"),
     ("CONTRIBUTING.md", r"recomputes all (\w+)", "required checks"),
@@ -144,6 +150,32 @@ def tool_count(root):
     raise LookupError(f"server/index.py answered no tools/list (exit {run.returncode})")
 
 
+def shared_groups(root):
+    """Count the workflow concurrency groups that do not name `github.run_id`.
+
+    A group that names `github.run_id` is unique to one run, so nothing queues behind it.
+    Every other group is shared by the runs of its workflow, and the prose counts those:
+    the audits' own groups and the dispatcher's. The files are read rather than imported,
+    since a workflow is YAML and this check stays stdlib-only.
+    """
+    groups = 0
+    for path in sorted((root / ".github" / "workflows").glob("*.yml")):
+        concurrency = None
+        for line in path.read_text(encoding="utf-8").splitlines():
+            text = line.strip()
+            if not text or text.startswith("#"):
+                continue
+            indent = len(line) - len(line.lstrip())
+            if concurrency is not None and indent <= concurrency:
+                concurrency = None
+            if text == "concurrency:":
+                concurrency = indent
+            elif concurrency is not None and text.startswith("group:"):
+                if "github.run_id" not in text.split(":", 1)[1]:
+                    groups += 1
+    return groups
+
+
 def measure(root):
     """Count every subject from the code that defines it."""
     sites, problems = load_module(root / "Tools" / "version_sites.py").collect()
@@ -159,6 +191,7 @@ def measure(root):
         "tools": tool_count(root),
         "workflow checks": len(re.findall(r"^def check_", workflows, re.MULTILINE)),
         "scheduled audits": len(rules.SCHEDULED_AUDITS),
+        "shared groups": shared_groups(root),
         "required checks": len(rules.REQUIRED_CONTEXTS),
         "shell scripts": len(scripts),
     }

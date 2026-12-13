@@ -17,6 +17,7 @@ contents are passed in.
 
 import importlib.util
 import pathlib
+import tempfile
 import unittest
 
 TOOL = pathlib.Path(__file__).resolve().parent / "check-counts.py"
@@ -210,6 +211,50 @@ class RuleCounts(unittest.TestCase):
         problems = run([claim], {"workflow checks": 8}, {"CHANGELOG.md": text})
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("8 workflow checks", problems[0])
+
+
+class SharedGroupCounts(unittest.TestCase):
+    """A prose count of the shared concurrency groups is a claim like any other."""
+
+    def test_the_workflow_rule_count_is_a_claim(self):
+        self.assertIn(
+            (
+                "Tools/check-workflows.py",
+                r"one of the (\w+) here not keyed",
+                "shared groups",
+            ),
+            check_counts.CLAIMS,
+        )
+
+    def test_a_stale_shared_group_count_fails(self):
+        claims = [("a.md", r"one of the (\w+) here not keyed", "shared groups")]
+        problems = run(
+            claims,
+            {"shared groups": 6},
+            {"a.md": "one of the five here not keyed on `github.run_id`"},
+        )
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("'one of the five here not keyed'", problems[0])
+        self.assertIn("6 shared groups", problems[0])
+
+    def test_a_group_a_run_keys_on_is_not_counted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            workflows = root / ".github" / "workflows"
+            workflows.mkdir(parents=True)
+            (workflows / "a.yml").write_text(
+                "concurrency:\n"
+                "  group: a-${{ github.run_id }}\n"
+                "  cancel-in-progress: true\n"
+                "jobs:\n"
+                "  b:\n"
+                "    concurrency:\n"
+                "      group: b\n"
+                "    steps:\n"
+                "      - run: echo 'group: not a concurrency block'\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(check_counts.shared_groups(root), 1)
 
 
 class Repository(unittest.TestCase):

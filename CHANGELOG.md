@@ -66,6 +66,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
   a live read. An outline that moved alone is refused like a record that did, on the
   state's own line. `Tools/pin-runbook.py` writes the file and the digest with the copies,
   so one read of the doc re-pins all four.
+- `Tools/check-counts.py` now measures a sixth subject: the concurrency groups that do not
+  name `github.run_id`. A group that names it is unique to one run, so nothing waits behind
+  it, and every other group is shared by the runs of its workflow. The count is read from
+  the workflow files, and the two sentences that state it — the rule in
+  `Tools/check-workflows.py` and the header of `dispatch-stale-audits.yml` — are claims
+  against it, so a new audit with a shared group fails there instead of leaving the prose
+  stale. `Tools/test_check_counts.py` pins the claim and the count's reading.
 
 ### Changed
 - Every audit's issue lookup now takes the author as well as the title: the pinned
