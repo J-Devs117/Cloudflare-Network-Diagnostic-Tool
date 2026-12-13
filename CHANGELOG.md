@@ -185,6 +185,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- A failed dispatch in `infra/main-health-dispatch/` now prints GitHub's answer as one line.
+  `src/index.js` collapses the whitespace in the reply before it cuts the text to 300
+  characters, because GitHub answers with pretty-printed JSON and CR line endings: the
+  exception row in Workers Logs carried several lines of one object, and the cut landed on
+  indentation. `infra/main-health-dispatch/README.md` names the 401 shape, the collapse
+  and the cut in its `## Logs` section.
 - `Tools/check-dispatcher.py` no longer reads a hand dispatch as the Cloudflare Worker
   starting the audit. A press of **Run workflow** and a drill create the same
   `workflow_dispatch` event the Worker's dispatch creates, and GitHub records no account on
