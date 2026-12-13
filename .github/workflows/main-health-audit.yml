@@ -806,6 +806,7 @@ jobs:
               canned=$(printf 'The main health audit was drilled with simulate_merge_message on run %s. No merge message was read, so nothing here is known to be wrong: the line below is canned, and it is the shape a real finding files.\n\n ' "$run_url")
               canned=${canned% }
             fi
+            # shellcheck disable=SC2016 # the backticks are Markdown for the issue, not a command
             body=$(printf '%sThe main health audit on run %s judged the message of the tip of main against the check rows on that commit, and its `Checks:` paragraph does not match them. `CONTRIBUTING.md` says what that paragraph must carry: the commit its rows were read on, every row the ruleset requires as the ruleset spells it, and a sentence for each red row saying whether anything requires it. A message on a merged commit cannot be rewritten, so this closes when a merge lands a message that matches, and a failing run replaces this body rather than commenting on it.\n\n%s\n\nThe lines came from %s, where the message and the rows are read.' "$canned" "$run_url" "$list" "$run_url")
             if [ -z "$number" ]; then
               gh issue create --title "$MERGE_MESSAGE_ISSUE" --body "$body"
