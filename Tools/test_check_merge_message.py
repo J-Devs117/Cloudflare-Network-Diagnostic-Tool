@@ -16,6 +16,11 @@ what it says:
 - a red row the paragraph stays silent about is named, and the wording that says nothing
   requires it passes, whatever that wording is;
 - a required row that concluded red is reported, since no honest sentence can excuse it;
+- a paragraph naming another commit, or no commit at all, is reported, since the rows it
+  lists belong to the commit the judgement read, and the ruleset's number in the same
+  paragraph is not read as a commit name — but the head named with a sentence saying the
+  merge's own run adds the rows only a push to `main` starts is the form `CONTRIBUTING.md`
+  asks of a message written before the merge, and it passes;
 - no `Checks:` paragraph at all is its own problem, not eight missing rows;
 - an answer longer than the page read, one that is not JSON and one that carries a message
   instead of a check list each end in their own line, and each says `state: incomplete`,
@@ -88,7 +93,7 @@ def paragraph(*missing, excused=WORKERS_ONE, red_extra=""):
 
 def judge(text, red=(WORKERS_ONE, WORKERS_TWO)):
     """The problems the tool reports for one message and one row list."""
-    return check_merge_message.judge(rows(*REQUIRED, *red, red=red), text, REQUIRED)
+    return check_merge_message.judge(rows(*REQUIRED, *red, red=red), text, REQUIRED, COMMIT)
 
 
 class Passes(unittest.TestCase):
@@ -162,6 +167,7 @@ class Problems(unittest.TestCase):
             rows(*REQUIRED, red=("Lint workflows and shell",)),
             text,
             REQUIRED,
+            COMMIT,
         )
         self.assertEqual(len(problems), 2, problems)
         self.assertIn("is not ready to merge", problems[0])
@@ -176,6 +182,50 @@ class Problems(unittest.TestCase):
     def test_a_paragraph_that_is_not_the_first_is_still_read(self):
         text = message(paragraph(), "Locally, 45 of 45 passed.")
         self.assertEqual(judge(text), [])
+
+
+class Commit(unittest.TestCase):
+    """The paragraph must name the commit whose rows the judgement read, or the head form."""
+
+    def test_a_commit_that_is_not_the_one_read_is_reported(self):
+        text = message(paragraph().replace("`1255323`", "`abcdef0`"))
+        problems = judge(text)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("'abcdef0'", problems[0])
+        self.assertIn("not the commit its rows were read on", problems[0])
+        self.assertIn("1255323", problems[0])
+
+    def test_a_head_named_with_the_merge_run_added_passes(self):
+        # `CONTRIBUTING.md` asks a message written before the merge to name the head, where
+        # the merger read the rows, and to say that the merge's own run adds the rows only
+        # a push to `main` starts. That sentence places both commits, so this is a pass.
+        text = message(
+            paragraph().replace(
+                "read on `1255323`, the merge commit.",
+                "read on `abcdef0`, the head, and the merge's own run adds the rows that "
+                "only a push to `main` starts.",
+            )
+        )
+        self.assertEqual(judge(text), [])
+
+    def test_a_paragraph_that_names_no_commit_is_reported(self):
+        text = message(paragraph().replace("read on `1255323`, the merge commit.", ""))
+        problems = judge(text)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not name the commit its rows were read on", problems[0])
+        self.assertIn("1255323", problems[0])
+
+    def test_the_ruleset_number_is_not_read_as_a_commit_name(self):
+        # `27486599` sits in the paragraph a message is asked to write, and it is hex, so a
+        # wrong commit has to be reported by its own name rather than by the ruleset's.
+        text = message(
+            paragraph().replace("`1255323`", "`abcdef0`")
+            + "\nThe ruleset `27486599` names the required rows."
+        )
+        problems = judge(text)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("'abcdef0'", problems[0])
+        self.assertNotIn("27486599", problems[0])
 
 
 class Answers(unittest.TestCase):

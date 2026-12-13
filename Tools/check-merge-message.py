@@ -13,8 +13,16 @@ The last line is `state: complete` when the rows and the message were both read,
 `state: incomplete` when the judgement was not made: the run that reads the log must not
 report a clear it never reached.
 
-Two problems are reported, which are the two the paragraph can hide:
+Three problems are reported, which are the three the paragraph can hide:
 
+- the commit it names is not the commit the rows were read on, or it names no commit at
+  all. A reader who cannot tell which commit the list belongs to cannot judge it, and the
+  merge commit's rows are not the head's. One form is a pass: the head, with a sentence
+  saying the merge's own run adds the rows only a push to `main` starts, which
+  `CONTRIBUTING.md` asks of a message written before the merge, since it places both
+  commits. The sha the paragraph carries is compared to the one the judgement read, in any
+  abbreviation of seven characters or more. A number is not a name: a token straight after
+  the word `ruleset` is not read as one;
 - a required row is absent from the paragraph, by its exact name. A grouped phrase is
   absent too, which is the point: `both Validate legs` leaves a reader to guess which two,
   and a third `Validate` row sits beside them;
@@ -71,6 +79,17 @@ SENTENCE = re.compile(r"(?<=[.!?])\s+")
 # one family at once: `the two Workers Builds: rows`. The part has to be long enough to be
 # a name rather than a word, so this cannot match on `Lint`.
 SHORTEST_HEAD = 8
+# A commit name in a paragraph: seven or more hex characters as a whole token, which is the
+# shortest abbreviation `git` makes and the longest a sha can be.
+COMMIT_TOKEN = re.compile(r"(?<![0-9a-f])[0-9a-f]{7,40}(?![0-9a-f])", re.IGNORECASE)
+# The ruleset's number sits in the same paragraph and is hex too, so a token that follows
+# the word `ruleset` names the ruleset and not a commit.
+RULESET_BEFORE = re.compile(r"ruleset\s+`?\s*$", re.IGNORECASE)
+# The sentence `CONTRIBUTING.md` asks of a message written before the merge: the merge's
+# own run adds rows, which is what places the head and the merge commit together.
+MERGE_ADDS = re.compile(
+    r"\bmerge(?:'s)?\s+(?:own\s+)?run\b[^.]{0,120}?\badds?\b", re.IGNORECASE
+)
 
 
 def incomplete(reason):
@@ -192,6 +211,67 @@ def name_forms(name):
     return forms
 
 
+def commit_sha(ref):
+    """The commit a ref names, in full, or None when git cannot say.
+
+    A merger passes a sha, abbreviated or not, and the audit passes `HEAD`: the merge commit
+    whose message it read. The paragraph names a sha and never a ref, so the ref is resolved
+    first, in this tree, where the commit is present. A full sha is returned as it is, since
+    the rows may be read on a commit a shallow clone does not hold.
+    """
+    given = ref.strip().lower()
+    if re.fullmatch(r"[0-9a-f]{40}", given):
+        return given
+    try:
+        answer = subprocess.run(
+            ["git", "rev-parse", f"{given}^{{commit}}"],
+            cwd=HERE.parent,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+    except OSError:
+        return None
+    sha = answer.stdout.strip().lower()
+    if answer.returncode != 0 or re.fullmatch(r"[0-9a-f]{40}", sha) is None:
+        return None
+    return sha
+
+
+def names_commit(checks, commit):
+    """Whether the paragraph names the commit, in full or by seven characters or more."""
+    for token in COMMIT_TOKEN.findall(checks):
+        if len(token) >= 7 and commit.startswith(token.lower()):
+            return True
+    return False
+
+
+def merge_run_adds(checks):
+    """Whether the paragraph says the merge's own run adds the rows a push to `main` starts.
+
+    `CONTRIBUTING.md` asks a message written before the merge to name the head, where the
+    merger read the rows, and to say that the merge's own run adds the rows only a push to
+    `main` starts. That sentence places both commits, so the head's name is not a wrong
+    name.
+    """
+    return bool(MERGE_ADDS.search(checks))
+
+
+def other_commits(checks, commit):
+    """The commit names the paragraph carries that are not the commit it should name."""
+    found = []
+    for match in COMMIT_TOKEN.finditer(checks):
+        token = match.group(0).lower()
+        if commit.startswith(token):
+            continue
+        if RULESET_BEFORE.search(checks[: match.start()]):
+            continue
+        if token not in found:
+            found.append(token)
+    return found
+
+
 def called_out(sentence, name):
     """Whether one sentence names the row and says nothing requires it."""
     if not NOT_REQUIRED.search(sentence):
@@ -199,11 +279,12 @@ def called_out(sentence, name):
     return any(form in sentence for form in name_forms(name))
 
 
-def judge(rows, message, required):
+def judge(rows, message, required, commit):
     """The problems in one message, judged against one commit's rows.
 
-    An empty list is a pass. Each problem is a sentence naming the row and what is wrong
-    with the paragraph, so the reader can fix the message without re-reading the list.
+    An empty list is a pass. Each problem is a sentence naming the row, or the commit, and
+    what is wrong with the paragraph, so the reader can fix the message without re-reading
+    the list.
     """
     checks = checks_paragraph(message)
     required = tuple(required)
@@ -214,6 +295,20 @@ def judge(rows, message, required):
             "not named at all"
         )
         return problems
+    if not names_commit(checks, commit):
+        named = other_commits(checks, commit)
+        if not named:
+            problems.append(
+                "the `Checks:` paragraph does not name the commit its rows were read on "
+                f"({commit[:7]}), so a reader cannot tell which commit the rows belong to"
+            )
+        elif not merge_run_adds(checks):
+            problems.append(
+                f"the `Checks:` paragraph names {named[0]!r}, which is not the commit its "
+                f"rows were read on ({commit[:7]}), and does not say the merge's own run "
+                "adds the rows only a push to `main` starts, so a reader judges another "
+                "commit"
+            )
     sentences = [sentence for sentence in SENTENCE.split(checks) if sentence.strip()]
     for row, conclusion in rows:
         if conclusion not in RED:
@@ -294,8 +389,14 @@ def main(argv=None):
             incomplete(f"no check rows for that commit: {problem}")
     rows = [(row["name"], row["conclusion"]) for row in rows_from(text)]
     message = message_from(args.commit, args.message)
+    commit = commit_sha(args.commit)
+    if commit is None:
+        incomplete(
+            f"cannot name the commit {args.commit}: git could not resolve it in this tree, "
+            "so the commit the `Checks:` paragraph should name is unknown; pass the full sha"
+        )
     required = required_rows()
-    problems = judge(rows, message, required)
+    problems = judge(rows, message, required, commit)
     red = [row for row, conclusion in rows if conclusion in RED and row not in required]
     print(f"commit: {args.commit} | rows: {len(rows)} | required: {len(required)}")
     for problem in problems:
