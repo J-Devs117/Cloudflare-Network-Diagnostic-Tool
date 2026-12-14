@@ -258,6 +258,10 @@ entries have been removed. The first version in this repository is `1.0.0`.
   checkout puts its code back. A `## Logs` section holds
   the other half: `[observability]` in `wrangler.toml` is what keeps Workers Logs on
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
+- `Tools/check-audit-runs.py` holds the slot `codeql.yml` is forgiven in one helper,
+  `forgiven_slots`, that both the weekly line and the press call, so the bound one prints is
+  the age the other fails past. `Tools/test_check_audit_runs.py` takes that number from the
+  press's own line and runs the judged line one hour either side of it.
 
 ### Fixed
 - Every audit workflow's issue lookup now sorts matching open issue numbers ascending

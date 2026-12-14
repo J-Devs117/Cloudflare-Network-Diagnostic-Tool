@@ -3819,6 +3819,37 @@ class Dispatching(unittest.TestCase):
         self.assertIn("ok codeql.yml's `schedule` last fired 200.0h ago", out)
         self.assertNotIn("192h bound", out)
 
+    def test_the_press_and_the_judged_line_read_one_bound(self):
+        # One helper holds the forgiven slot, so the bound the press prints has to be the age
+        # the weekly line fails past. The number is read from the press's own line, never
+        # written here, and the age it is pressed at is past any bound the cron could give,
+        # so a line is printed whatever that number has moved to. The judged line is then
+        # run one hour either side of it.
+        _, out, _, _ = self.repair(
+            ages=self.fresh_audits(), schedule_ages={"codeql.yml": 1000.0}
+        )
+        line = next(
+            l for l in out.splitlines() if l.startswith("dispatched codeql.yml on main: ")
+        )
+        shown = float(line.split("past the ", 1)[1].split("h bound", 1)[0])
+        self.assertGreater(shown, 0)
+        for age, expected in ((shown + 1.0, 1), (shown, 0)):
+            status, _, err = run_main(
+                request=replies(
+                    healthy(
+                        **{
+                            "codeql.yml/runs?branch=main&status=success": (
+                                answer(age),
+                                None,
+                            )
+                        }
+                    )
+                )
+            )
+            self.assertEqual(status, expected, age)
+            if expected:
+                self.assertIn(f"{shown:g}h bound", err)
+
     def test_a_scheduled_workflow_inside_its_bound_is_not_started(self):
         status, out, _, sent = self.repair(
             ages=self.fresh_audits(), schedule_ages={"macos.yml": 47.0}

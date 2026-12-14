@@ -418,11 +418,11 @@ CODEQL_WORKFLOW = "codeql.yml"
 # not `MAX_AGE_HOURS`, which is the audits' own threshold and a flag a press may lower.
 SCHEDULE_SLACK_HOURS = 24.0
 # How many slots of its own cron the weekly scan is forgiven before the cron is called
-# stopped: one, by its own line and by the press that starts it. GitHub drops a scheduled
-# occurrence outright and does not retry it, so a single silent Friday says nothing about a
-# cron that fired the two before it — which is what 2026-12-11 was, and the eighth day of
-# the one-slot bound turned that Friday red. Two missed in a row still fail: the bound runs
-# out a day past the second Friday.
+# stopped: one, which `forgiven_slots` gives its own line and the press that starts it.
+# GitHub drops a scheduled occurrence outright and does not retry it, so a single silent
+# Friday says nothing about a cron that fired the two before it — which is what 2026-12-11
+# was, and the eighth day of the one-slot bound turned that Friday red. Two missed in a row
+# still fail: the bound runs out a day past the second Friday.
 WEEKLY_MISSED_SLOTS = 1
 # How this file reads a workflow's `schedule:` block: the key on its own line, then the
 # `- cron:` entries under it. PyYAML is not imported here — this runs inside a required job
@@ -933,17 +933,26 @@ def cron_period_hours(cron):
     return gap * 24.0
 
 
+def forgiven_slots(name):
+    """How many slots of its own cron this schedule may miss before it is called stopped.
+
+    One for `codeql.yml`, none for every other schedule, read by the weekly line and by the
+    press that starts the scan: one number, so one cannot print a bound the other does not
+    hold.
+    """
+    return WEEKLY_MISSED_SLOTS if name == CODEQL_WORKFLOW else 0
+
+
 def schedule_bound(crons, missed=0):
     """(bound hours, cron it cannot read) for a workflow's `schedule`, each exclusive.
 
     The longest slot its crons allow, once for the slot that has to arrive and once for
     each slot the caller forgives, plus `SCHEDULE_SLACK_HOURS`: a slot the dispatcher
     delivered hours late still passes, and so does a whole one it dropped when the caller
-    asks for that. The `codeql.yml` scan asks for one, on its own line and in the press,
-    since GitHub drops an occurrence outright; the other schedules ask for none. A cron this
-    cannot read a period
-    from is a fault rather than a bound: a schedule aged against a number invented for it
-    would be watched by nothing, so the caller reports it.
+    asks for that. `forgiven_slots` is that one for the `codeql.yml` scan, since GitHub
+    drops an occurrence outright; the other schedules ask for none. A cron this cannot
+    read a period from is a fault rather than a bound: a schedule aged against a number
+    invented for it would be watched by nothing, so the caller reports it.
     """
     if not crons:
         return None, None
@@ -2351,9 +2360,8 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             name for name in others if name != CODEQL_WORKFLOW
         ]
         for name in sched_starts:
-            forgiven = WEEKLY_MISSED_SLOTS if name == CODEQL_WORKFLOW else 0
             bound, unreadable = schedule_bound(
-                scheduled.get(name) or [], missed=forgiven
+                scheduled.get(name) or [], missed=forgiven_slots(name)
             )
             if bound is None:
                 # Nothing here can say whether this schedule is stale, so nothing is
@@ -2565,7 +2573,7 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
     # fail. A cron this cannot read a slot from fails here rather than being aged against a
     # number nothing derived: that is the difference between a watch and a row nobody ages.
     weekly_bound, unreadable = schedule_bound(
-        scheduled.get(CODEQL_WORKFLOW) or [], missed=WEEKLY_MISSED_SLOTS
+        scheduled.get(CODEQL_WORKFLOW) or [], missed=forgiven_slots(CODEQL_WORKFLOW)
     )
     if not args.dispatch_stale and weekly_bound is None:
         missed += 1
