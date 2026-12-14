@@ -211,7 +211,7 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   that row's issue open over a fault already fixed, and both issue steps must read the
   job-level `AUDIT_ISSUE`, since the title is the only thing either uses to find the issue
   and a copy in one step would be a second place to drift from, and the lookup also takes
-  the author `app/github-actions` in GitHub CLI issue results, because an issue a
+  the author login `gh` reports for the bot, `app/github-actions`, because an issue a
   participant files under the audit's title is neither written to nor closed as the
   audit's, and both must set
   `GH_TOKEN` to `${{ secrets.GITHUB_TOKEN }}` in their own env, since an unauthenticated

@@ -112,6 +112,7 @@ import ast
 import contextlib
 import importlib.util
 import io
+import json
 import pathlib
 import shutil
 import subprocess
@@ -138,6 +139,43 @@ CAP = (
     "  detail=$(printf '%s\\n' \"$detail\" | sh " + check_workflows.ISSUE_CAP + ")\n"
     "fi\n"
 )
+
+
+class IssueAuthorContract(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("jq"), "the workflow lookup uses a jq expression")
+    def test_shipped_lookups_select_the_bot_and_exclude_participants(self):
+        workflows = TOOL.parent.parent / ".github" / "workflows"
+        lookups = [
+            (path.name, line.strip())
+            for path in workflows.glob("*.yml")
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if "number=$(gh issue list" in line
+        ]
+        self.assertTrue(lookups)
+        gh_stub = '''gh() {
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = --jq ]; then shift; jq -r "$1"; return; fi
+    shift
+  done
+  return 1
+}
+AUDIT_ISSUE='Audit issue'
+DEADLINE_ISSUE='Audit issue'
+PR_RUNS_ISSUE='Audit issue'
+DISPATCH_ISSUE='Audit issue'
+'''
+        participant = {"number": 1, "title": "Audit issue", "author": {"login": "participant"}}
+        bot = {"number": 2, "title": "Audit issue", "author": {"login": "app/github-actions"}}
+        wrong_title = {"number": 3, "title": "Another issue", "author": {"login": "app/github-actions"}}
+        for path, lookup in lookups:
+            for issues, expected in (([participant, wrong_title, bot], "2"), ([participant, wrong_title], "")):
+                with self.subTest(workflow=path, lookup=lookup, expected=expected):
+                    result = subprocess.run(
+                        ["bash", "-o", "pipefail", "-c", gh_stub + lookup + '\nprintf "%s" "$number"'],
+                        input=json.dumps(issues), encoding="utf-8", capture_output=True, check=True,
+                    )
+                    self.assertEqual(result.stdout, expected)
+
 
 def body_refresh(path):
     """The lines a reporter uses to replace an open body only when its findings differ.

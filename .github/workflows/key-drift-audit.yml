@@ -70,8 +70,8 @@ jobs:
     env:
       # One title for both issue steps. Each finds the issue by it, and by the account that
       # filed it, so a second copy in a step could drift by a character and leave the closer
-      # with nothing to find. GitHub CLI reports the bot as `app/github-actions`.
-      # A participant can file an issue with this title, and neither step may
+      # with nothing to find. `gh` reports the bot's author login as `app/github-actions`:
+      # a participant can file an issue with this title, and neither step may
       # comment on it or close it as if the audit had filed it.
       AUDIT_ISSUE: 'Workflow key audit: a key the schema reads is missing from the rule'
       # A drill exercises the issue steps, not the fault they report: with one title, a

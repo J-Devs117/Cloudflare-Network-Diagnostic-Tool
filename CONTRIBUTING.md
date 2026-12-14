@@ -302,9 +302,10 @@ run just filed. Both steps read the title from one job-level `AUDIT_ISSUE` rathe
 keeping a copy, because the title is all either one uses to find the issue: a second copy is
 a second place to edit, and one character apart leaves the closer searching for an issue
 nobody filed, so the rule requires the variable and requires both steps to read it. The
-lookup also takes the author, `app/github-actions` in GitHub CLI issue results. A
-participant can file an issue under the audit's title, so both steps use the author to
-avoid commenting on or closing that issue. Each of
+lookup also takes the author login `gh` reports for the bot, `app/github-actions`: anyone
+with permission to file an issue can file one under the audit's title, and a
+lookup that read the title alone would comment the report on that issue, or close it as if
+the audit had filed it. Each of
 those two steps must also set `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}` itself — `gh` with no
 token refuses the write, so an issue step without it reports nothing at all — which is why
 the rule checks the token in both rather than only in the audit step. Both steps also read
