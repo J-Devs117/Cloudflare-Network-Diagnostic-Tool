@@ -1585,6 +1585,10 @@ the other.
 
 **Everything else required.** The eight checks ruleset `27486599` requires do not include
 either Workers Builds name, so the two red rows block nothing on this head. Both required
-`Validate` legs are red for a reason outside this runbook: `Validate` fails when
-`codeql.yml`'s weekly `schedule` has not fired within its bound. No `Workers Builds` row is
-part of that question.
+`Validate` legs were red for a reason outside this runbook: at 01:05Z `Validate` failed
+because `codeql.yml`'s weekly `schedule` had not fired within its bound, and the check then
+counted only a `schedule` run. The check changed later on 2026-12-14: it now ages the
+workflow's newest successful run of any trigger, so the dispatch run `49188694780` on
+`main`, which completed `success` at 01:01:23Z, clears both legs on the next `Validate`
+run. A successful `schedule` run still counts. No `Workers Builds` row is part of that
+question.
