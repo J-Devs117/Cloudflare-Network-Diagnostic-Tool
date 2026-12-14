@@ -59,6 +59,16 @@ async function dispatch(env, at) {
     return;
   }
   const text = (await response.text()).slice(0, 300);
+  // A 401 or 403 is GitHub refusing the token itself, not the request: the token has
+  // expired, or the fine-grained token was made without `Actions: write`. GitHub's own
+  // body says which only by its wording (`Bad credentials` for either), so the likely
+  // cause is named here, where the reader of the log can act on it.
+  if (response.status === 401 || response.status === 403) {
+    throw new Error(
+      `could not dispatch ${WORKFLOW} on ${REF}: GitHub answered ${response.status}, ` +
+        `the token is expired or lacks Actions: write${text ? `: ${text}` : ""}`
+    );
+  }
   throw new Error(
     `could not dispatch ${WORKFLOW} on ${REF}: GitHub answered ${response.status}${text ? `: ${text}` : ""}`
   );
