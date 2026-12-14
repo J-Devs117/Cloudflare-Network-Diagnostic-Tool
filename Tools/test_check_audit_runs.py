@@ -1700,7 +1700,7 @@ class Weekly(unittest.TestCase):
             if "status=success" in url:
                 return answer(), None
             if "event=schedule" in url:
-                return answer(200), None
+                return answer(361), None
             if "per_page=10" in url:
                 return {"workflow_runs": []}, None
             raise AssertionError(f"unexpected request: {url}")
@@ -3800,12 +3800,24 @@ class Dispatching(unittest.TestCase):
 
     def test_the_stale_weekly_scan_is_started_against_its_own_cron(self):
         status, out, _, sent = self.repair(
-            ages=self.fresh_audits(), schedule_ages={"codeql.yml": 200.0}
+            ages=self.fresh_audits(), schedule_ages={"codeql.yml": 361.0}
         )
         self.assertEqual(status, 0)
         self.assertEqual(len(sent), 1)
         self.assertIn("/workflows/codeql.yml/dispatches", sent[0][0])
-        self.assertIn("past the 192h bound its own cron allows", out)
+        self.assertIn("past the 360h bound its own cron allows", out)
+
+    def test_the_press_forgives_the_week_validate_forgives(self):
+        # 200h is past the one-slot bound and inside the two-slot one, so `Validate` called
+        # the scan fresh while the press started it on every daily run and named a bound
+        # that watch no longer had: the forgiven slot is asked for here as well.
+        status, out, _, sent = self.repair(
+            ages=self.fresh_audits(), schedule_ages={"codeql.yml": 200.0}
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(sent, [])
+        self.assertIn("ok codeql.yml's `schedule` last fired 200.0h ago", out)
+        self.assertNotIn("192h bound", out)
 
     def test_a_scheduled_workflow_inside_its_bound_is_not_started(self):
         status, out, _, sent = self.repair(

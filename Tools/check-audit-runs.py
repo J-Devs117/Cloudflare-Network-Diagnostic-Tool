@@ -2333,9 +2333,12 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
     # other workflow the tree schedules. A red line from one of them named only the Actions
     # tab, because this mode started an audit and nothing else. Each is judged by the
     # question its own line asks — the newest run its `schedule` created, whatever it
-    # concluded, against the longest slot its cron allows plus a day — and one that is stale
-    # is started on the ref the press judges, when the file carries a `workflow_dispatch`,
-    # with the same lookup for a run already on its way as an audit. What that cannot do is
+    # concluded, against the bound its own cron allows — and one that is stale is started on
+    # the ref the press judges, when the file carries a `workflow_dispatch`, with the same
+    # lookup for a run already on its way as an audit. The weekly scan is asked for the slot
+    # its own line forgives, as well: a press on a bound `Validate` does not use would start
+    # a scan that watch calls fresh, every day, and name a bound no line has. What that
+    # cannot do is
     # make the cron fire: no request creates a `schedule` run, so these are counted as
     # started rather than fresh and every line for one says the cron's question is open.
     # `ci.yml` is not in the set: the press does not judge the tip of `main`, and the
@@ -2345,7 +2348,10 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             name for name in others if name != CODEQL_WORKFLOW
         ]
         for name in sched_starts:
-            bound, unreadable = schedule_bound(scheduled.get(name) or [])
+            forgiven = WEEKLY_MISSED_SLOTS if name == CODEQL_WORKFLOW else 0
+            bound, unreadable = schedule_bound(
+                scheduled.get(name) or [], missed=forgiven
+            )
             if bound is None:
                 # Nothing here can say whether this schedule is stale, so nothing is
                 # started for it: the judged run is where an unreadable cron is a failure,

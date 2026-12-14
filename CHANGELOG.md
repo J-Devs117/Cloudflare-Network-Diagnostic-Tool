@@ -114,9 +114,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
   late each — and the eighth day turned a working cron red until the next Friday, with
   `Validate` required on `main`. A second missed week still fails: the bound runs out a
   day after the second Friday, not three weeks on. `schedule_bound` takes the slots it
-  forgives, and `WEEKLY_MISSED_SLOTS` is the codeql watch's one;
+  forgives, and `WEEKLY_MISSED_SLOTS` is the codeql watch's one. The repair press asks for
+  it too, so `dispatch-stale-audits.yml` no longer starts a scan that `Validate` calls
+  fresh, every day, and prints the bound that watch actually uses; a codeql schedule that
+  never produces a run waits fifteen days for its first run, not eight.
   `Tools/test_check_audit_runs.py` pins the 360h bound, one dropped week passing, two
-  failing, and a daily cron moving the bound to 72h.
+  failing, a daily cron moving the bound to 72h, and the press forgiving the same week.
 - `main-health-audit.yml`'s dispatcher watch now runs after a failed audit as well, so a
   red tip cannot hide a stopped timer: the read of the Actions API and the step that files
   the stopped-timer issue carry `!cancelled()` instead of `success()`, and the

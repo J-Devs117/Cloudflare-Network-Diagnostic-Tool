@@ -658,7 +658,9 @@ the nightly: `NIGHTLY_SINCE` holds the moment `ci.yml`'s `schedule:` reached `ma
 the daily cron that landed with it and the commit that set that cron, and each
 `SCHEDULE_SINCE` entry holds the same three for its own file. The first slot of that cron is
 read forward from the moment, and a schedule that has never produced a run fails `Validate`
-once that slot and the bound have passed, instead of sitting in `waiting` for good. The
+once that slot and the bound have passed — a fortnight and a day for the shipped Friday
+cron, so a `codeql.yml` whose schedule never fires waits fifteen days for its first run,
+where one slot plus a day gave it eight — instead of sitting in `waiting` for good. The
 moment, the cron and the commit are one entry because the wait means something only while the
 first two describe the same trigger: a cron edited without its moment re-recorded fails
 `Validate` rather than being aged from a start that landed with a different one, and
