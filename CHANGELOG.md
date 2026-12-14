@@ -64,8 +64,17 @@ entries have been removed. The first version in this repository is `1.0.0`.
   required `Validate` job makes — and holds the record's 60 seals to the blocks it lists, so
   a seal naming a block, or a hash, the app never served fails there instead of waiting for
   a live read. An outline that moved alone is refused like a record that did, on the
-  state's own line. `Tools/pin-runbook.py` writes the file and the digest with the copies,
+  state's own line.   `Tools/pin-runbook.py` writes the file and the digest with the copies,
   so one read of the doc re-pins all four.
+- `Tools/check-audit-runs.py` now prints a `record` line for `codeql.yml`'s own `schedule`:
+  the newest run that cron created, whatever it concluded, aged and stamped. The weekly
+  scan's line is aged from the newest success of any trigger, so a dispatch that reads the
+  same code against the same queries clears it, and without this record a cron that had
+  stopped firing left no mark in a run full of green lines. The line is a record and not a
+  judgment: an answer this cannot read prints as an unreadable record and changes no
+  verdict. `scan_record_note` composes it, and `Tools/test_check_audit_runs.py` pins the
+  fired and unreadable answers.
+
 
 ### Changed
 - Both servers cap one request line at 1 MiB of UTF-8 bytes. Python's
