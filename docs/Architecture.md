@@ -108,13 +108,15 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   section agree, and the release notes exist and name that version.
 - `Tools/validate-json.py` — JSON syntax validation.
 - `Tools/check-dependabot.py` — `.github/dependabot.yml` parses and holds the keys
-  Dependabot needs, and the `github-actions` entry groups the two families the workflows
-  pin, `github/codeql-action` and the rest of `actions/`, with one group for version
-  updates and one for security updates, since `groups` defaults to the first. Coverage is
-  the rule rather than a group's name, and `exclude-patterns` is read, so a group that
-  excludes one action leaves it out and fails just as a deleted group does. A group's
-  `update-types` is read too: a value Dependabot does not know fails with the value named,
-  since a filter it cannot read lets every bump back in.
+  Dependabot needs, and the `github-actions` entry groups every action the workflows pin,
+  whatever its owner, with one group for version updates and one for security updates,
+  since `groups` defaults to the first. Coverage is the rule rather than a group's name,
+  and `exclude-patterns` is read, so a group that excludes one action leaves it out and
+  fails just as a deleted group does. A group's `update-types` is read too: a value
+  Dependabot does not know fails with the value named, since a filter it cannot read lets
+  every bump back in. A group for security updates takes no `update-types` at all, since a
+  fix outside the sizes named would arrive alone and split the actions the group exists to
+  keep together.
 - `Tools/check-runtimes.py` and `Tools/test_check_runtimes.py` — the `validate` matrix is
   tied to the minimums `README.md` promises: a leg must run the exact Node minimum and a
   leg the exact Python minimum (the same leg may cover both), the setup steps must read the

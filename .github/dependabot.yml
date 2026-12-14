@@ -10,15 +10,15 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    # One pull request per family, so a bump moves every pin in it together. The two
-    # codeql-action pins are one release, and `Tools/check-runtimes.py` fails a pair left
-    # on two commits; the rest of `actions/` is one review instead of one pull request per
-    # action, and takes minor and patch only, so a breaking major arrives on its own where
-    # a job can fail without holding the other five back. `groups` defaults to version
-    # updates, so each family needs a second group or its security update arrives alone;
-    # those two groups carry every version, since a fix is not held back by its size.
-    # `Tools/check-dependabot.py` reads both groups of each family and fails when one
-    # stops covering it.
+    # One pull request per set of pins, so a bump moves every pin in the set together. The
+    # two codeql-action pins are one release, and `Tools/check-runtimes.py` fails a pair
+    # left on two commits; the rest of `actions/` is one review instead of one pull request
+    # per action, and takes minor and patch only, so a breaking major arrives on its own
+    # where a job can fail without holding the other five back. `groups` defaults to
+    # version updates, so each set needs a second group or its security update arrives
+    # alone; those two groups carry every version, since a fix is not held back by its
+    # size. `Tools/check-dependabot.py` requires a group for every action the workflows
+    # pin, under any owner, and fails when one stops covering it.
     groups:
       codeql-action:
         patterns:

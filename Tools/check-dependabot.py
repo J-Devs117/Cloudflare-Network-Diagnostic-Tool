@@ -7,12 +7,13 @@ it either, so without this check a broken file is invisible until someone notice
 Dependabot pull requests stopped.
 
 It also holds the rule that keeps a bump whole: the `github-actions` entry groups the
-`github/codeql-action` pins, so one pull request moves them together, and the rest of
-`actions/` the same way. Each family gets a second group for security updates because
-`groups` defaults to version updates. A group that is deleted, renamed or mistyped splits
-the next bump in two, which `Tools/check-runtimes.py` then fails for CodeQL, and Dependabot
-says nothing about a rule it cannot read. The actions are read from the workflows rather
-than listed, so a third CodeQL step is covered without this file changing.
+actions the workflows pin, so one pull request moves them together, and a second group
+covers security updates because `groups` defaults to version updates. A group that is
+deleted, renamed, narrowed or mistyped splits the next bump in two, which
+`Tools/check-runtimes.py` then fails for CodeQL, and Dependabot says nothing about a rule
+it cannot read. The actions are read from the workflows rather than listed, so a step
+added under any owner is covered without this file changing — and a group that leaves one
+out fails here, rather than handing back a pull request for each action.
 
 The repository's own tools are stdlib-only; this one needs PyYAML, because writing a
 YAML parser to validate a YAML file would be a worse failure mode than installing the
@@ -77,15 +78,18 @@ GROUP = {
 }
 APPLIES_TO = {"version-updates", "security-updates"}
 # A group's `update-types` is a filter. A value Dependabot does not know is a filter it
-# drops, which lets every bump back into the pull request the group was added for.
+# drops, which lets every bump back into the pull request the group was added for. A
+# security group takes no filter at all: a fix of another size would arrive on its own.
 UPDATE_TYPES = {"major", "minor", "patch"}
-# The action families `dependabot.yml` groups, and what a group that stops covering one
-# costs: a CodeQL pair on two commits is a run that fails, and the rest of `actions/`
-# arrives as one pull request per action.
-FAMILIES = {
-    "github/codeql-action/": "split the pair `Tools/check-runtimes.py` refuses",
-    "actions/": "arrive as one pull request for each action",
-}
+# What a group that leaves a pin out costs, named for the reader: a CodeQL pair on two
+# commits is a run that fails, and any other action arrives alone. Every action is held to
+# the same coverage rule, so an owner nobody has grouped yet cannot split either.
+CODEQL_PREFIX = "github/codeql-action/"
+ONE_BY_ONE = "arrive as one pull request for each action"
+# A `uses:` value that names a repository. A local action (`./dir`) is not one Dependabot
+# can update, so it is not one a group has to cover. An owner starts with a letter or a
+# digit, which is what tells a repository apart from a path.
+ACTION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$")
 
 problems = []
 
@@ -149,7 +153,10 @@ def group_fault(where, rules):
     `patterns` is the key that decides what a group takes, and a misspelling of it leaves
     a group that matches nothing while GitHub reports nothing. `applies-to` says which
     update type the group moves, version updates by default, and `update-types` narrows
-    that to some bump sizes — a value it cannot read is a filter Dependabot drops.
+    that to some bump sizes — a value it cannot read is a filter Dependabot drops. A
+    security group carries no such filter: the second group exists because a security
+    update would otherwise arrive alone, and narrowing it brings that split back for
+    every fix outside the sizes named.
     """
     patterns = rules.get("patterns")
     if not (
@@ -183,6 +190,12 @@ def group_fault(where, rules):
             f"{where}: update-types must be a non-empty list of "
             f"{', '.join(sorted(UPDATE_TYPES))}, got {kinds!r}"
         )
+    if applies == "security-updates" and kinds is not None:
+        return (
+            f"{where}: update-types must not be set on a security group, got {kinds!r}; "
+            "a fix of another size would arrive in a pull request of its own and split "
+            "the actions this group exists to keep together"
+        )
     return None
 
 
@@ -205,15 +218,16 @@ def check_groups(index, groups):
 
 
 def grouped_actions(root=None):
-    """The actions the workflows pin, keyed by the family whose groups must cover them.
+    """Every action the workflows pin, sorted, so the group rule can hold each one.
 
     Read from the files rather than listed: Dependabot gives each subpath its own
     dependency name, so a step added later would arrive in a pull request of its own
-    unless the group already matches it. A step writes `uses:` either on its `- ` line or
-    on the next one, so both are read, and a commented example is not a step.
+    unless a group already matches it, whoever the owner is. A step writes `uses:` either
+    on its `- ` line or on the next one, so both are read, and a commented example is not
+    a step. A local action is skipped, because Dependabot does not update one.
     """
     directory = Path(ROOT if root is None else root) / ".github" / "workflows"
-    found = {}
+    found = set()
     for path in sorted(directory.glob("*.y*ml")):
         if not path.is_file():
             continue
@@ -222,10 +236,9 @@ def grouped_actions(root=None):
             if step is None:
                 continue
             action = step.group(1).split("@", 1)[0]
-            for prefix in FAMILIES:
-                if action.startswith(prefix):
-                    found.setdefault(prefix, set()).add(action)
-    return {prefix: sorted(names) for prefix, names in found.items()}
+            if ACTION.match(action):
+                found.add(action)
+    return sorted(found)
 
 
 def grouped(rules, action):
@@ -242,15 +255,24 @@ def grouped(rules, action):
     return any(fnmatch.fnmatchcase(action, pattern.strip()) for pattern in patterns)
 
 
-def check_family_groups(config, families):
-    """The `github-actions` entry must group every action of `families`, both ways.
+def harm_for(actions):
+    """What the pin(s) a group left out would cost, in the words of the failing check."""
+    if all(action.startswith(CODEQL_PREFIX) for action in actions):
+        return "split the pair `Tools/check-runtimes.py` refuses"
+    return ONE_BY_ONE
 
-    One group keeps a family's pins in one pull request; `groups` defaults to version
-    updates, so a security update without a group of its own arrives alone. Coverage is
-    the test rather than the group's name, so renaming a group keeps the rule green and
-    deleting or narrowing one fails it.
+
+def check_action_groups(config, actions):
+    """The `github-actions` entry must group every action the workflows pin, both ways.
+
+    One group keeps the pins in one pull request; `groups` defaults to version updates, so
+    a security update without a group of its own arrives alone. Coverage is the test,
+    rather than a group's name or an owner the check knows in advance, so renaming a group
+    keeps the rule green and deleting, narrowing or excluding a pin fails it. An owner
+    nobody has grouped is held to the same rule: a new action cannot bring back one pull
+    request for each action.
     """
-    if not families:
+    if not actions:
         return
     groups = None
     for entry in config.get("updates") or []:
@@ -278,29 +300,33 @@ def check_family_groups(config, families):
     ):
         return
 
-    for prefix, actions in sorted(families.items()):
-        listed = ", ".join(actions)
-        harm = FAMILIES[prefix]
-        for applies in ("version-updates", "security-updates"):
-            if any(
+    for applies in ("version-updates", "security-updates"):
+        uncovered = [
+            action
+            for action in actions
+            if not any(
                 isinstance(rules, dict)
                 and rules.get("applies-to", "version-updates") == applies
-                and all(grouped(rules, action) for action in actions)
+                and grouped(rules, action)
                 for rules in groups.values()
-            ):
-                continue
-            if applies == "security-updates":
-                fail(
-                    f"no group applies to security updates and covers {listed}; "
-                    "`groups` defaults to version updates, so a security update would "
-                    f"{harm}; add a group with `applies-to: security-updates` and the "
-                    "same patterns"
-                )
-            else:
-                fail(
-                    f"no group covers {listed}, so a Dependabot update would {harm}; "
-                    "add a group whose patterns match them"
-                )
+            )
+        ]
+        if not uncovered:
+            continue
+        listed = ", ".join(uncovered)
+        harm = harm_for(uncovered)
+        if applies == "security-updates":
+            fail(
+                f"no group applies to security updates and covers {listed}; "
+                "`groups` defaults to version updates, so a security update would "
+                f"{harm}; add a group with `applies-to: security-updates` and the "
+                "same patterns"
+            )
+        else:
+            fail(
+                f"no group covers {listed}, so a Dependabot update would {harm}; "
+                "add a group whose patterns match them"
+            )
 
 
 def pinned_workflows():
@@ -319,8 +345,8 @@ def pinned_workflows():
     )
 
 
-def check_config(config, pinned, families=()):
-    """Assert the top-level keys, every update entry, and the pin coverage of `pinned`.
+def check_config(config, pinned, actions=()):
+    """Assert the top-level keys, every update entry, and the group coverage of `actions`.
 
     Returns the `updates` list so the caller can report what it found.
     """
@@ -349,7 +375,7 @@ def check_config(config, pinned, families=()):
             + ", but no github-actions entry with directory '/' exists, "
             "so those actions would never be updated"
         )
-    check_family_groups(config, families)
+    check_action_groups(config, actions)
     return updates
 
 

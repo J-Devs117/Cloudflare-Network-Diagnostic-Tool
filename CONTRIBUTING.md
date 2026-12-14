@@ -107,13 +107,13 @@ stdlib-only. It checks the keys Dependabot needs and reports unrecognized ones a
 rather than failures (GitHub keeps adding keys), and it exists because GitHub reads
 `dependabot.yml` only from the default branch and says nothing when the file is malformed,
 so a typo would silently stop the action updates. It also holds the `github-actions` entry
-to grouping the actions the workflows pin: the `github/codeql-action` pair and the rest of
-`actions/`, each with one group for version updates and one for security updates, because
-`groups` defaults to the first. The actions are read from the workflows, so a third CodeQL
-step or a new `actions/` one joins the rule by itself, and coverage is what is checked —
-deleting a group, renaming one, narrowing its patterns, excluding an action or naming an
-`update-types` value Dependabot does not know fails rather than splitting the next bump or
-letting a major back in.
+to grouping every action the workflows pin, whatever its owner, with one group for version
+updates and one for security updates, because `groups` defaults to the first. The actions
+are read from the workflows, so a third CodeQL step or a step under a new owner joins the
+rule by itself, and coverage is what is checked — deleting a group, renaming one, narrowing
+its patterns, excluding an action, naming an `update-types` value Dependabot does not know
+or setting one on a security group fails rather than splitting the next bump or letting a
+major back in.
 
 `Tools/run-tests.py` runs every `Tools/test_*.py` and `Tools/check-*.py` by discovery, so
 `ci.yml` names the runner and not the suite; a file that cannot run there is named in its

@@ -43,10 +43,6 @@ def group(**rules):
     return base
 
 
-CODEQL_FAMILY = "github/codeql-action/"
-ACTIONS_FAMILY = "actions/"
-
-
 class Base(unittest.TestCase):
     def setUp(self):
         check_dependabot.problems.clear()
@@ -189,6 +185,23 @@ class EntryRule(Base):
         rules = group(**{"update-types": "minor"})
         self.assert_fails(entry(groups={"actions": rules}), "non-empty list")
 
+    def test_a_narrowed_security_group_fails(self):
+        # The file says a fix is not held back by its size; this holds it to that.
+        rules = group(**{"applies-to": "security-updates"})
+        rules["update-types"] = ["minor", "patch"]
+        problems = self.failures(entry(groups={"codeql-action-security": rules}))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("must not be set on a security group", problems[0])
+        self.assertIn("got ['minor', 'patch']", problems[0])
+
+    def test_a_security_group_listing_every_size_still_fails(self):
+        # The rule is "none at all": a filter on a security group is one to keep in step.
+        rules = group(**{"applies-to": "security-updates"})
+        rules["update-types"] = ["major", "minor", "patch"]
+        problems = self.failures(entry(groups={"codeql-action-security": rules}))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("must not be set on a security group", problems[0])
+
     def test_exclude_patterns_must_be_strings(self):
         rules = group(**{"exclude-patterns": [1]})
         self.assert_fails(entry(groups={"codeql-action": rules}), "exclude-patterns must be")
@@ -288,23 +301,16 @@ class ConfigRule(Base):
         self.assertIn("updates[1]", problems[1])
 
 
-class FamilyCoverage(Base):
-    """A family's groups must cover every action of it, for both update types."""
+class ActionCoverage(Base):
+    """Every action the workflows pin must be in a group, for both update types."""
 
-    FAMILY = ""
     ACTIONS = []
 
     def failures(self, groups, actions=None):
         updates = [entry()] if groups is None else [entry(groups=groups)]
         config = {"version": 2, "updates": updates}
         found = self.ACTIONS if actions is None else actions
-        return Base.failures(
-            self,
-            check_dependabot.check_config,
-            config,
-            [],
-            {self.FAMILY: found} if found else {},
-        )
+        return Base.failures(self, check_dependabot.check_config, config, [], found)
 
     def assert_sound(self, groups, actions=None):
         self.assertEqual(self.failures(groups, actions), [])
@@ -315,7 +321,7 @@ class FamilyCoverage(Base):
         self.assertIn(expected, problems[0])
 
 
-class CodeQLGroupCoverage(FamilyCoverage):
+class CodeQLGroupCoverage(ActionCoverage):
     """The `github-actions` entry must group both CodeQL actions for both update types.
 
     Coverage is what is asserted, not a group's name: a renamed group that still matches
@@ -323,7 +329,6 @@ class CodeQLGroupCoverage(FamilyCoverage):
     action, is the split `Tools/check-runtimes.py` fails.
     """
 
-    FAMILY = CODEQL_FAMILY
     ACTIONS = ["github/codeql-action/analyze", "github/codeql-action/init"]
 
     def both(self, **security):
@@ -366,6 +371,22 @@ class CodeQLGroupCoverage(FamilyCoverage):
         groups = self.both(**{"patterns": ["github/codeql-action/analyze"]})
         self.assert_fails(groups, "security updates")
 
+    def test_an_ungrouped_action_is_named_with_the_pair_it_splits(self):
+        # The pair is the reason the CodeQL groups exist, so the message says so.
+        groups = {"codeql-action": group(patterns=["github/codeql-action/init"])}
+        problems = self.failures(groups)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("split the pair", problems[0])
+        self.assertIn("github/codeql-action/analyze", problems[0])
+
+    def test_a_narrowed_security_group_is_named_once(self):
+        # The fault is the filter, not the coverage: a reader fixes the one the message
+        # names, and the group that already matches both actions stays quiet.
+        groups = self.both(**{"update-types": ["minor", "patch"]})
+        problems = self.failures(groups)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("must not be set on a security group", problems[0])
+
     def test_excluding_an_action_from_the_security_group_fails(self):
         groups = self.both(**{"exclude-patterns": ["github/codeql-action/init"]})
         problems = self.failures(groups)
@@ -400,7 +421,7 @@ class CodeQLGroupCoverage(FamilyCoverage):
     def test_a_groups_value_that_is_not_a_mapping_fails_once(self):
         config = {"version": 2, "updates": [entry(groups=["codeql-action"])]}
         problems = Base.failures(
-            self, check_dependabot.check_config, config, [], {CODEQL_FAMILY: self.ACTIONS}
+            self, check_dependabot.check_config, config, [], self.ACTIONS
         )
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("non-empty mapping of group name", problems[0])
@@ -423,10 +444,9 @@ class CodeQLGroupCoverage(FamilyCoverage):
         self.assertIn("upload-sarif", problems[1])
 
 
-class ActionsGroupCoverage(FamilyCoverage):
+class ActionsGroupCoverage(ActionCoverage):
     """The rest of `actions/` is grouped the same way, so its updates arrive together."""
 
-    FAMILY = ACTIONS_FAMILY
     ACTIONS = ["actions/checkout", "actions/setup-node", "actions/upload-artifact"]
 
     def both(self, **security):
@@ -445,7 +465,7 @@ class ActionsGroupCoverage(FamilyCoverage):
         self.assertEqual(len(problems), 2, problems)
         self.assertIn("no group covers", problems[0])
         self.assertIn("actions/checkout", problems[0])
-        # The fault for this family is the pile of pull requests, not a broken run.
+        # The fault for these actions is the pile of pull requests, not a broken run.
         self.assertIn("one pull request for each action", problems[0])
         self.assertIn("security updates", problems[1])
 
@@ -458,22 +478,53 @@ class ActionsGroupCoverage(FamilyCoverage):
         groups["actions"] = narrow
         self.assert_fails(groups, "actions/upload-artifact")
 
-    def test_one_group_can_cover_both_families(self):
+    def test_one_group_can_cover_every_action(self):
         groups = {
             "all": group(patterns=["*"]),
             "all-security": group(patterns=["*"], **{"applies-to": "security-updates"}),
         }
         config = {"version": 2, "updates": [entry(groups=groups)]}
-        families = {
-            CODEQL_FAMILY: ["github/codeql-action/init"],
-            ACTIONS_FAMILY: ["actions/checkout"],
-        }
+        actions = ["github/codeql-action/init", "actions/checkout"]
         self.assertEqual(
-            Base.failures(self, check_dependabot.check_config, config, [], families), []
+            Base.failures(self, check_dependabot.check_config, config, [], actions), []
         )
 
     def test_no_other_action_needs_a_group(self):
         self.assert_sound(None, [])
+
+
+class OtherOwnerCoverage(ActionCoverage):
+    """An owner the file has no group for is held to the same rule, so it cannot split.
+
+    The rule is coverage of every pin, not a list of owners this check knows, so a step
+    added under a new owner fails the check until its group covers it.
+    """
+
+    ACTIONS = ["actions/checkout", "rhysd/actionlint"]
+
+    def both(self):
+        return {
+            "actions": group(patterns=["actions/*"]),
+            "actions-security": group(
+                patterns=["actions/*"], **{"applies-to": "security-updates"}
+            ),
+        }
+
+    def test_an_ungrouped_owner_fails_for_both_update_types(self):
+        problems = self.failures(self.both())
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("rhysd/actionlint", problems[0])
+        self.assertIn("rhysd/actionlint", problems[1])
+        # The grouped action is named by neither, so the message is about the new one.
+        self.assertNotIn("actions/checkout", problems[0])
+        self.assertNotIn("actions/checkout", problems[1])
+
+    def test_a_new_owner_under_a_wildcard_group_passes(self):
+        groups = {
+            "all": group(patterns=["*"]),
+            "all-security": group(patterns=["*"], **{"applies-to": "security-updates"}),
+        }
+        self.assert_sound(groups)
 
 
 class ActionDiscovery(unittest.TestCase):
@@ -500,14 +551,14 @@ class ActionDiscovery(unittest.TestCase):
         self.workflow("probe.yml", "github/codeql-action/init@abc123 # v4.39.6")
         self.assertEqual(
             check_dependabot.grouped_actions(self.directory),
-            {CODEQL_FAMILY: ["github/codeql-action/init"]},
+            ["github/codeql-action/init"],
         )
 
     def test_a_step_with_an_inline_uses_is_read(self):
         self.workflow("probe.yml", "github/codeql-action/analyze@abc123", named=False)
         self.assertEqual(
             check_dependabot.grouped_actions(self.directory),
-            {CODEQL_FAMILY: ["github/codeql-action/analyze"]},
+            ["github/codeql-action/analyze"],
         )
 
     def test_both_actions_are_sorted_and_deduplicated(self):
@@ -516,35 +567,40 @@ class ActionDiscovery(unittest.TestCase):
         self.workflow("third.yml", "github/codeql-action/init@abc123 # v4.39.6")
         self.assertEqual(
             check_dependabot.grouped_actions(self.directory),
-            {CODEQL_FAMILY: ["github/codeql-action/analyze", "github/codeql-action/init"]},
+            ["github/codeql-action/analyze", "github/codeql-action/init"],
         )
 
-    def test_the_rest_of_actions_is_its_own_family(self):
+    def test_an_action_of_actions_is_read(self):
         self.workflow("probe.yml", "actions/checkout@abc123 # v6.0.1")
         self.assertEqual(
             check_dependabot.grouped_actions(self.directory),
-            {ACTIONS_FAMILY: ["actions/checkout"]},
+            ["actions/checkout"],
         )
 
-    def test_both_families_are_read(self):
+    def test_actions_of_two_owners_are_read(self):
         self.workflow("probe.yml", "actions/checkout@abc123 # v6.0.1")
         self.workflow("other.yml", "github/codeql-action/init@abc123 # v4.39.6")
         self.assertEqual(
             check_dependabot.grouped_actions(self.directory),
-            {
-                CODEQL_FAMILY: ["github/codeql-action/init"],
-                ACTIONS_FAMILY: ["actions/checkout"],
-            },
+            ["actions/checkout", "github/codeql-action/init"],
         )
 
-    def test_an_action_outside_the_families_is_ignored(self):
+    def test_an_action_of_another_owner_is_read(self):
+        """The rule is coverage of every pin, so no owner is left out by name."""
         self.workflow("probe.yml", "rhysd/actionlint@abc123 # v1.7.12")
-        self.assertEqual(check_dependabot.grouped_actions(self.directory), {})
+        self.assertEqual(
+            check_dependabot.grouped_actions(self.directory), ["rhysd/actionlint"]
+        )
+
+    def test_a_local_action_is_not_read(self):
+        # Dependabot does not update a local action, so it needs no group.
+        self.workflow("probe.yml", "./.github/actions/probe@abc123")
+        self.assertEqual(check_dependabot.grouped_actions(self.directory), [])
 
     def test_a_commented_step_is_not_a_pin(self):
         body = "jobs:\n  probe:\n    steps:\n      # - uses: github/codeql-action/init@abc123\n"
         (self.directory / ".github" / "workflows" / "probe.yml").write_text(body, encoding="utf-8")
-        self.assertEqual(check_dependabot.grouped_actions(self.directory), {})
+        self.assertEqual(check_dependabot.grouped_actions(self.directory), [])
 
 
 class WorkflowDiscovery(unittest.TestCase):
