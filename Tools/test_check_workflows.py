@@ -1775,6 +1775,7 @@ class VerifyReportRule(unittest.TestCase):
                 check_workflows.ISSUE_LOOKUP,
                 check_workflows.ISSUE_RUN_ID,
                 'body=$(gh issue view "$1" --json body --jq \'.body\')',
+                check_workflows.ISSUE_COMMENTS,
                 check_workflows.ISSUE_LAST_RUN,
                 'if [ -n "$number" ]; then',
                 '  read_runs "$number"',
@@ -2006,6 +2007,19 @@ class VerifyReportRule(unittest.TestCase):
         self.assert_fails(
             self.workflow(closing=script),
             "compares the newest report with no id of its own",
+        )
+
+    def test_a_closer_that_reads_comments_without_paging_fails(self):
+        # `gh issue view --json comments` answers with the first hundred, so a report past
+        # that page is missed and the close takes a newer report away. The paged read is
+        # pinned, so a closer that kept the `reported=` line and lost the page is named.
+        script = self.closing().replace(
+            check_workflows.ISSUE_COMMENTS,
+            'comments=$(gh issue view "$1" --json comments --jq \'.comments[].body\')',
+        )
+        self.assert_fails(
+            self.workflow(closing=script),
+            "reads the issue's comments with a call that does not page them",
         )
 
     def test_a_closer_without_the_comparison_fails(self):
@@ -2622,6 +2636,8 @@ class ScheduledAuditRule:
             or ("set -o pipefail\n" if pipefail else "")
             + check_workflows.ISSUE_LAST_RUN
             + "\n"
+            + check_workflows.ISSUE_COMMENTS
+            + "\n"
             + check_workflows.ISSUE_RUN_ID
             + "\n"
             + LOOKUP
@@ -3208,6 +3224,8 @@ class ScheduledAuditRule:
         return (
             check_workflows.ISSUE_LAST_RUN
             + "\n"
+            + check_workflows.ISSUE_COMMENTS
+            + "\n"
             + check_workflows.ISSUE_RUN_ID
             + "\n"
             + 'if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then\n'
@@ -3651,7 +3669,12 @@ class KeyAuditNewestReportRule(unittest.TestCase):
         """A closer that reads the newest run and compares it, as far as the flags say."""
         run = ""
         if read:
-            run += check_workflows.ISSUE_LAST_RUN + "\n"
+            run += (
+                check_workflows.ISSUE_LAST_RUN
+                + "\n"
+                + check_workflows.ISSUE_COMMENTS
+                + "\n"
+            )
         run += LOOKUP + '\nif [ -n "$number" ]; then\n'
         if guard:
             run += (
@@ -3671,6 +3694,16 @@ class KeyAuditNewestReportRule(unittest.TestCase):
         run = self.close().replace(check_workflows.ISSUE_RUN_ID + "\n", "", 1)
         problems = self.problems_for(self.closer(run))
         self.assertTrue(any("no id of its own" in problem for problem in problems), problems)
+
+    def test_a_closer_that_reads_comments_without_paging_fails(self):
+        run = self.close().replace(
+            check_workflows.ISSUE_COMMENTS,
+            'comments=$(gh issue view "$1" --json comments --jq \'.comments[].body\')',
+        )
+        problems = self.problems_for(self.closer(run))
+        self.assertTrue(
+            any("does not page them" in problem for problem in problems), problems
+        )
 
     def test_a_closer_without_the_newest_run_read_fails(self):
         problems = self.problems_for(self.closer(self.close(read=False)))

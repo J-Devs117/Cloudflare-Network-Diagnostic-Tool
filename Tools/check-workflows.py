@@ -893,6 +893,10 @@ NEWEST_RUN = {
         "closes the issue without comparing that run with this one, so a run that "
         "finished after a newer revision reported takes that report away"
     ),
+    "unpaged": (
+        "reads the issue's comments with a call that does not page them, so a report "
+        "past the first hundred comments is missed and the close takes that report away"
+    ),
 }
 # The scheduled audits: each asks GitHub what it stores, nothing gates on any of them, so
 # each must keep its triggers, its timeout, its token, its command and — since a red
@@ -1515,6 +1519,22 @@ ISSUE_LAST_RUN_KEPT = (
     "'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)"
 )
 ISSUE_LAST_RUN_FORMS = (ISSUE_LAST_RUN, ISSUE_LAST_RUN_KEPT)
+# The comments read that feeds it, pinned whole as well. `gh issue view --json comments`
+# answers with the first hundred comments, and the newest report in a long thread is the
+# last one: a closer that read the comments that way would close over a report it never
+# saw. The `reported=` line above is a second pin, so a closer that kept the read and lost
+# the page is still named.
+ISSUE_COMMENTS = (
+    "comments=$(gh api --paginate "
+    '"repos/${{ github.repository }}/issues/$1/comments" --jq \'.[].body\')'
+)
+# The same read for a step that composes a body of its own, under the names that keep the
+# issue's words out of it.
+ISSUE_COMMENTS_KEPT = (
+    "issue_comments=$(gh api --paginate "
+    '"repos/${{ github.repository }}/issues/$1/comments" --jq \'.[].body\')'
+)
+ISSUE_COMMENTS_FORMS = (ISSUE_COMMENTS, ISSUE_COMMENTS_KEPT)
 # The id that guard compares against, kept in a shell variable: compared as the expression
 # itself, the value is what shellcheck reads as an invalid number, and an unquoted expansion
 # there is the one place the step could compare the wrong thing.
@@ -2994,7 +3014,8 @@ def check_verify_report(label, data):
     # anything was written since this run started. The closer carries the read, the id it
     # compares against and the guard the audits' closers carry — `ISSUE_LAST_RUN`,
     # `ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` — and each is pinned whole, because a closer
-    # that dropped one would close a report it never read.
+    # that dropped one would close a report it never read. The read of the comments is its
+    # own pin, because `gh issue view` answers with the first hundred of them.
     for _, _, closing_step in closers:
         closing_script = closing_step["run"]
         who = (
@@ -3004,6 +3025,7 @@ def check_verify_report(label, data):
         )
         for forms, lost in (
             (ISSUE_LAST_RUN_FORMS, NEWEST_RUN["unread"]),
+            (ISSUE_COMMENTS_FORMS, NEWEST_RUN["unpaged"]),
             ((ISSUE_RUN_ID,), NEWEST_RUN["uncompared"]),
             ((ISSUE_NEWER_REPORT,), NEWEST_RUN["unguarded"]),
         ):
@@ -5302,6 +5324,7 @@ past 65,536 characters is refused with a 422 that files nothing.
             )
             for forms, lost in (
                 (ISSUE_LAST_RUN_FORMS, newest["unread"]),
+                (ISSUE_COMMENTS_FORMS, newest["unpaged"]),
                 ((ISSUE_RUN_ID,), newest["uncompared"]),
                 ((ISSUE_NEWER_REPORT,), newest["unguarded"]),
             ):

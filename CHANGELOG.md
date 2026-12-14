@@ -73,10 +73,10 @@ entries have been removed. The first version in this repository is `1.0.0`.
   comments name, paging through the comments, and closes only when that run is not newer
   than this verification. An older verification of a tag can finish after a newer one
   reported a failure, and the close took that report away. `Tools/check-workflows.py`
-  holds that closer to `ISSUE_LAST_RUN`, `ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` in
-  `check_verify_report`, so a line dropped from it fails `Validate`, and
-  `Tools/test_check_workflows.py` gives its closer fixture the three lines and drops each
-  one in turn.
+  holds that closer to `ISSUE_LAST_RUN`, `ISSUE_COMMENTS`, `ISSUE_RUN_ID` and
+  `ISSUE_NEWER_REPORT` in `check_verify_report`, so a line dropped from it — or a comments
+  read that stops paging — fails `Validate`, and `Tools/test_check_workflows.py` gives its
+  closer fixture the four lines and drops each one in turn.
 - Every audit's issue lookup now takes the author as well as the title: the pinned
   `ISSUE_LOOKUP` reads `--json number,title,author` and keeps the issue that
   `github-actions[bot]` filed, so an issue a participant files under an audit's title is
