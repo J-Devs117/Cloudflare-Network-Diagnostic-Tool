@@ -103,6 +103,8 @@ jobs:
         # skipping, which is what would turn the pins into notes.
         with:
           fetch-depth: 0
+          # The suite reads this checkout only: no later step pushes with its token.
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: &setup-node actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
