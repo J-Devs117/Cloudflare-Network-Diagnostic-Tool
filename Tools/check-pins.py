@@ -7,7 +7,7 @@ copied from another release, or a tag that points somewhere else than the SHA, p
 every offline check this repository runs. This script asks the registries:
 
 - for `owner/repo[/subpath]@<40-hex>  # vX.Y.Z`, that `vX.Y.Z` in `owner/repo`
-  resolves to that commit;
+  resolves to that commit, and the same for a tag without the `v` (`# 2.3.48`);
 - for `docker://image[:tag]@sha256:<digest>`, that the registry serves that digest,
   and that the tag resolves to it when the reference carries one.
 
@@ -80,7 +80,9 @@ ACTION = re.compile(r"^(?P<action>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_
                     r"@(?P<sha>[0-9a-f]{40})$")
 IMAGE = re.compile(r"^docker://(?P<image>[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)"
                    r"(?::(?P<tag>[A-Za-z0-9_.-]+))?@sha256:(?P<digest>[0-9a-f]{64})$")
-RELEASE = re.compile(r"^v\d+(?:\.\d+)*$")
+# A publisher may tag a release without the `v` — `checkmarx/ast-github-action` tags
+# `2.3.48` — so the prefix is optional. The tag still has to resolve to the pin.
+RELEASE = re.compile(r"^v?\d+(?:\.\d+)*$")
 IMAGE_TAG = re.compile(r"^v?\d+(?:\.\d+)*$")
 # A `uses:` may carry a YAML anchor (`uses: &checkout owner/repo@<sha> # vX.Y.Z`);
 # its aliases (`uses: *checkout`) are skipped, since a pin is audited where written.
@@ -182,7 +184,7 @@ def check_pin(pin, resolve_tag, resolve_image):
     if not comment:
         return False, "no release comment; expected `# vX.Y.Z` after the pin"
     if not RELEASE.match(comment):
-        return False, f"comment {comment!r} is not a release tag such as v4.4.0"
+        return False, f"comment {comment!r} is not a release tag such as v4.4.0 or 2.3.48"
     try:
         resolved = resolve_tag(action.group("action"), comment)
     except LookupError as error:

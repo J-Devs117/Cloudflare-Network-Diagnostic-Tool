@@ -1501,7 +1501,9 @@ BRANCH_FILTERS = ("branches", "branches-ignore")
 # owner holds, and one GitHub publishes. A Marketplace-verified action is the third
 # source and cannot be read from a reference at all, which is why one is refused rather
 # than guessed at — a `uses:` from a refused owner fails the whole workflow at startup.
-ALLOWED_OWNERS = ("actions", "github", "hyrated117")
+# `checkmarx` is the third source: its `ast-github-action` listing is Marketplace-verified,
+# read by hand on 2026-12-14 (Checkmarx AST Github Action, by Checkmarx).
+ALLOWED_OWNERS = ("actions", "checkmarx", "github", "hyrated117")
 ACTION_PIN = re.compile(r"^[\w.-]+/[\w.-]+(?:/[\w./-]+)?@[0-9a-f]{40}$")
 IMAGE_PIN = re.compile(r"^docker://[\w.-]+(?:/[\w.-]+)*@sha256:[0-9a-f]{64}$")
 # Which character continues a line, per shell, and what to call it in a message.
