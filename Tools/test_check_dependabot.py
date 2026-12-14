@@ -36,6 +36,13 @@ def entry(**fields):
     return base
 
 
+def group(**rules):
+    """A sound group, with the given rules replacing or adding to them."""
+    base = {"patterns": ["github/codeql-action*"]}
+    base.update(rules)
+    return base
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         check_dependabot.problems.clear()
@@ -126,6 +133,50 @@ class EntryRule(Base):
     def test_cron_interval_with_a_cronjob_passes(self):
         self.assert_sound(entry(schedule={"interval": "cron", "cronjob": "0 4 * * 1"}))
 
+    def test_sound_group_passes(self):
+        self.assert_sound(entry(groups={"codeql-action": group()}))
+
+    def test_security_updates_group_passes(self):
+        rules = group(**{"applies-to": "security-updates"})
+        self.assert_sound(entry(groups={"codeql-action-security": rules}))
+
+    def test_groups_must_be_a_mapping(self):
+        self.assert_fails(entry(groups=["codeql-action"]), "non-empty mapping of group name")
+
+    def test_empty_groups_fails(self):
+        self.assert_fails(entry(groups={}), "non-empty mapping of group name")
+
+    def test_group_must_be_a_mapping(self):
+        self.assert_fails(
+            entry(groups={"codeql-action": ["github/codeql-action*"]}),
+            "must be a mapping with patterns",
+        )
+
+    def test_misspelled_patterns_key_fails(self):
+        rules = {"pattern": ["github/codeql-action*"]}
+        self.assert_fails(entry(groups={"codeql-action": rules}), "patterns must be")
+
+    def test_empty_patterns_fails(self):
+        self.assert_fails(entry(groups={"codeql-action": group(patterns=[])}), "patterns must be")
+
+    def test_non_string_pattern_fails(self):
+        rules = group(patterns=["github/codeql-action*", 1])
+        self.assert_fails(entry(groups={"codeql-action": rules}), "patterns must be")
+
+    def test_unknown_applies_to_fails(self):
+        rules = group(**{"applies-to": "security-update"})
+        self.assert_fails(entry(groups={"codeql-action": rules}), "applies-to must be one of")
+
+    def test_exclude_patterns_must_be_strings(self):
+        rules = group(**{"exclude-patterns": [1]})
+        self.assert_fails(entry(groups={"codeql-action": rules}), "exclude-patterns must be")
+
+    def test_unrecognized_group_key_warns_without_failing(self):
+        rules = group(**{"made-up-key": True})
+        output = self.run_quietly(check_dependabot.check_entry, 0, entry(groups={"codeql-action": rules}))
+        self.assertEqual(check_dependabot.problems, [])
+        self.assertIn("updates[0].groups.codeql-action: unrecognized key(s) made-up-key", output)
+
     def test_unrecognized_entry_key_warns_without_failing(self):
         output = self.run_quietly(check_dependabot.check_entry, 0, entry(**{"made-up-key": True}))
         self.assertEqual(check_dependabot.problems, [])
@@ -213,6 +264,177 @@ class ConfigRule(Base):
         self.assertEqual(len(problems), 2, problems)
         self.assertIn("updates[0].schedule", problems[0])
         self.assertIn("updates[1]", problems[1])
+
+
+class CodeQLGroupCoverage(Base):
+    """The `github-actions` entry must group both CodeQL actions for both update types.
+
+    Coverage is what is asserted, not a group's name: a renamed group that still matches
+    both actions keeps the pair whole, and a deleted one, or one narrowed to a single
+    action, is the split `Tools/check-runtimes.py` fails.
+    """
+
+    ACTIONS = ["github/codeql-action/analyze", "github/codeql-action/init"]
+
+    def failures(self, groups, actions=None):
+        updates = [entry()] if groups is None else [entry(groups=groups)]
+        config = {"version": 2, "updates": updates}
+        return Base.failures(
+            self,
+            check_dependabot.check_config,
+            config,
+            [],
+            self.ACTIONS if actions is None else actions,
+        )
+
+    def assert_sound(self, groups, actions=None):
+        self.assertEqual(self.failures(groups, actions), [])
+
+    def assert_fails(self, groups, expected, actions=None):
+        problems = self.failures(groups, actions)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(expected, problems[0])
+
+    def both(self, **security):
+        return {
+            "codeql-action": group(),
+            "codeql-action-security": group(**{"applies-to": "security-updates", **security}),
+        }
+
+    def test_both_groups_pass(self):
+        self.assert_sound(self.both())
+
+    def test_a_renamed_group_still_covers(self):
+        self.assert_sound(
+            {
+                "codeql": group(),
+                "codeql-security": group(**{"applies-to": "security-updates"}),
+            }
+        )
+
+    def test_no_group_fails_for_both_update_types(self):
+        # Dropping the block is one edit with two consequences, and the two messages say
+        # which group each one wants.
+        problems = self.failures(None)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("no group covers", problems[0])
+        self.assertIn("github/codeql-action/init", problems[0])
+        self.assertIn("github/codeql-action/analyze", problems[0])
+        self.assertIn("security updates", problems[1])
+
+    def test_version_group_without_security_group_fails(self):
+        self.assert_fails({"codeql-action": group()}, "security updates")
+
+    def test_narrowed_patterns_fail(self):
+        narrowed = group(patterns=["github/codeql-action/init"])
+        groups = self.both()
+        groups["codeql-action"] = narrowed
+        self.assert_fails(groups, "no group covers")
+
+    def test_security_group_narrowed_fails(self):
+        groups = self.both(**{"patterns": ["github/codeql-action/analyze"]})
+        self.assert_fails(groups, "security updates")
+
+    def test_excluding_an_action_from_the_security_group_fails(self):
+        groups = self.both(**{"exclude-patterns": ["github/codeql-action/init"]})
+        problems = self.failures(groups)
+        # `exclude-patterns` is honoured by Dependabot, so a pattern-wide group that
+        # excludes one pin leaves it out; the shape rule alone does not catch that.
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("security updates", problems[0])
+
+    def test_a_misspelled_patterns_key_fails_once(self):
+        groups = self.both()
+        groups["codeql-action"] = {"pattern": ["github/codeql-action*"]}
+        problems = self.failures(groups)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("updates[0].groups.codeql-action: patterns must be", problems[0])
+
+    def test_a_misspelled_applies_to_fails_once_naming_the_value(self):
+        groups = self.both(**{"applies-to": "security-update"})
+        problems = self.failures(groups)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(
+            "updates[0].groups.codeql-action-security: applies-to must be one of",
+            problems[0],
+        )
+        self.assertIn("got 'security-update'", problems[0])
+
+    def test_groups_that_cannot_be_read_are_named_once(self):
+        groups = {"codeql-action": {"pattern": ["github/codeql-action*"]}}
+        problems = self.failures(groups)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("patterns must be", problems[0])
+
+    def test_a_groups_value_that_is_not_a_mapping_fails_once(self):
+        config = {"version": 2, "updates": [entry(groups=["codeql-action"])]}
+        problems = Base.failures(self, check_dependabot.check_config, config, [], self.ACTIONS)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("non-empty mapping of group name", problems[0])
+
+    def test_no_codeql_action_needs_no_group(self):
+        self.assert_sound(None, [])
+
+    def test_a_third_codeql_action_must_be_grouped_too(self):
+        """Patterns that name the two actions leave a third one out once it is pinned."""
+        actions = [*self.ACTIONS, "github/codeql-action/upload-sarif"]
+        groups = {
+            "codeql-action": group(patterns=self.ACTIONS),
+            "codeql-action-security": group(
+                patterns=self.ACTIONS, **{"applies-to": "security-updates"}
+            ),
+        }
+        problems = self.failures(groups, actions)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("upload-sarif", problems[0])
+        self.assertIn("upload-sarif", problems[1])
+
+
+class CodeQLActionDiscovery(unittest.TestCase):
+    """The grouped actions are read from the workflows, so a new one joins the rule."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.directory = pathlib.Path(self.temporary.name)
+        (self.directory / ".github" / "workflows").mkdir(parents=True)
+
+    def workflow(self, name, uses, named=True):
+        """A workflow whose step writes `uses:` on its `- ` line or on the next one."""
+        step = (
+            f"      - name: Probe\n        uses: {uses}\n"
+            if named
+            else f"      - uses: {uses}\n"
+        )
+        body = f"jobs:\n  probe:\n    steps:\n{step}"
+        (self.directory / ".github" / "workflows" / name).write_text(body, encoding="utf-8")
+
+    def test_a_named_step_is_read(self):
+        """`uses:` on the line after `- name:`, which is how every step here is written."""
+        self.workflow("probe.yml", "github/codeql-action/init@abc123 # v4.39.6")
+        self.assertEqual(check_dependabot.codeql_actions(self.directory), ["github/codeql-action/init"])
+
+    def test_a_step_with_an_inline_uses_is_read(self):
+        self.workflow("probe.yml", "github/codeql-action/analyze@abc123", named=False)
+        self.assertEqual(check_dependabot.codeql_actions(self.directory), ["github/codeql-action/analyze"])
+
+    def test_both_actions_are_sorted_and_deduplicated(self):
+        self.workflow("probe.yml", "github/codeql-action/init@abc123 # v4.39.6")
+        self.workflow("other.yaml", "github/codeql-action/analyze@abc123 # v4.39.6")
+        self.workflow("third.yml", "github/codeql-action/init@abc123 # v4.39.6")
+        self.assertEqual(
+            check_dependabot.codeql_actions(self.directory),
+            ["github/codeql-action/analyze", "github/codeql-action/init"],
+        )
+
+    def test_another_action_is_ignored(self):
+        self.workflow("probe.yml", "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1")
+        self.assertEqual(check_dependabot.codeql_actions(self.directory), [])
+
+    def test_a_commented_step_is_not_a_pin(self):
+        body = "jobs:\n  probe:\n    steps:\n      # - uses: github/codeql-action/init@abc123\n"
+        (self.directory / ".github" / "workflows" / "probe.yml").write_text(body, encoding="utf-8")
+        self.assertEqual(check_dependabot.codeql_actions(self.directory), [])
 
 
 class WorkflowDiscovery(unittest.TestCase):

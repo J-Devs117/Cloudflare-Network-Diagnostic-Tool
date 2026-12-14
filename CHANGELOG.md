@@ -14,6 +14,15 @@ entries have been removed. The first version in this repository is `1.0.0`.
 ## [Unreleased]
 
 ### Added
+- `.github/dependabot.yml` groups the CodeQL actions for security updates as well as
+  version updates, and `Tools/check-dependabot.py` fails when either group stops covering
+  both `github/codeql-action` pins. `groups` defaults to version updates, so a security
+  update would otherwise arrive as its own pull request and move one pin — the split
+  `Tools/check-runtimes.py` rule 11 refuses. It reads a group by its patterns and
+  excludes rather than by its name, and the actions from the workflows, so
+  a renamed group stays green while a deleted one, a mistyped `patterns`, a narrowed
+  pattern or an `exclude-patterns` entry that drops a pin fails before the bump lands.
+  `Tools/test_check_dependabot.py` pins each rule both ways.
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
   `infra/main-health-dispatch/` last started it with `workflow_dispatch`, and files one
   issue when that is older than three hours, rather than leaving the fault in the Worker's

@@ -106,7 +106,12 @@ already installed the suite runs as it was started, and every other tool here is
 stdlib-only. It checks the keys Dependabot needs and reports unrecognized ones as warnings
 rather than failures (GitHub keeps adding keys), and it exists because GitHub reads
 `dependabot.yml` only from the default branch and says nothing when the file is malformed,
-so a typo would silently stop the action updates.
+so a typo would silently stop the action updates. It also holds the `github-actions` entry
+to grouping both `github/codeql-action` pins: one group for version updates and one for
+security updates, because `groups` defaults to the first. The actions are read from the
+workflows, so a third CodeQL step joins the rule by itself, and coverage is what is
+checked — deleting a group, renaming one, narrowing its patterns or excluding one of the
+two fails rather than splitting the next bump.
 
 `Tools/run-tests.py` runs every `Tools/test_*.py` and `Tools/check-*.py` by discovery, so
 `ci.yml` names the runner and not the suite; a file that cannot run there is named in its
@@ -1266,7 +1271,9 @@ The actions in every workflow are pinned to commit SHAs, with the release they c
 from in a comment. `.github/dependabot.yml` raises a weekly `github-actions` pull
 request that moves the SHA and its comment together: take those, rather than editing
 a pin by hand or pointing it back at a tag, so an already cut tag keeps running the
-code it was tested with.
+code it was tested with. Both `github/codeql-action` pins arrive in one pull request,
+for a version update and for a security update alike, because the two actions ship
+together and `Tools/check-runtimes.py` fails a pair left on two commits.
 
 Those two linters are the exception: they are release tarballs rather than actions, and
 Dependabot's `github-actions` updater only rewrites `owner/repo@ref` action references, so

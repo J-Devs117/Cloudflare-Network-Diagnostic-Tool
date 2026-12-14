@@ -108,7 +108,11 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   section agree, and the release notes exist and name that version.
 - `Tools/validate-json.py` — JSON syntax validation.
 - `Tools/check-dependabot.py` — `.github/dependabot.yml` parses and holds the keys
-  Dependabot needs.
+  Dependabot needs, and the `github-actions` entry groups both `github/codeql-action`
+  pins: one group for version updates and one for security updates, since `groups`
+  defaults to the first. Coverage is the rule rather than the group's name, and
+  `exclude-patterns` is read, so a group that excludes one of the two actions leaves it
+  out and fails just as a deleted group does.
 - `Tools/check-runtimes.py` and `Tools/test_check_runtimes.py` — the `validate` matrix is
   tied to the minimums `README.md` promises: a leg must run the exact Node minimum and a
   leg the exact Python minimum (the same leg may cover both), the setup steps must read the
