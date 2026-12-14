@@ -1232,8 +1232,10 @@ the report job's own status and is green under `always()`: the first drill again
 published tag found the filing step skipped on the run it exists for, with the closer
 running instead. The body quotes the download's error through `Tools/cap-issue-body.sh`,
 since a `gh` error is the one input nobody here bounds. A later verification of the same
-tag closes the issue from the step guarded on both jobs having concluded `success`, so the
-report is not left open over a release that is fine again.
+tag closes its report after both jobs conclude `success`, provided the body and comments
+do not name a newer run. Both steps use a title that includes the tag and look up only
+issues filed by the bot. Older reports with the shared title are left open for manual
+review because they can contain failures for several tags.
 `Tools/check-workflows.py` fails a `verify-release.yml` that drops the reporter, the
 `always()` job or its two guards, either verification from `needs`, `issues: write`, the
 title, the tag, a token or repository, pipefail, either asset, the digest comparison, the
@@ -1253,9 +1255,9 @@ boolean that defaults to false and that a `release: published` event cannot set 
 The drill fails the Linux job with one `FAIL: ` line before anything is downloaded, and the
 reporter asks that input before it prints the wording a real failure uses, so a drilled
 issue says on its first line that no release was verified rather than accusing one, and
-the next run without the input closes it. `Tools/check-workflows.py` holds the input, the
-step and that ordering in place, and `Tools/test_check_workflows.py` pins each way either
-can be lost.
+a later passing verification of the same tag closes it. `Tools/check-workflows.py` holds
+the input, the step and that ordering in place, and `Tools/test_check_workflows.py` pins
+each way either can be lost.
 
 `Tools/dry-run-verify-release.sh` replays the steps after the download against a
 locally built archive: it stages the committed tree the way a tag checkout would,

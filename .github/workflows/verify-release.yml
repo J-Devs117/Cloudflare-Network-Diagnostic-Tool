@@ -206,7 +206,7 @@ jobs:
     # stage on a published tag. A dispatch can ask for a canned failure instead — the
     # `simulate_failure` drill in the Linux job below — and this reporter asks the same
     # input before it claims a verification failed, so a drilled issue says on its first
-    # line that no release was read and the next run without the input closes it.
+    # line that no release was read and the next passing verification of this tag closes it.
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -219,7 +219,7 @@ jobs:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
       # One title for both steps. Each finds the issue by it, so a second copy in a step
       # could drift by a character and leave the closer looking for nothing.
-      AUDIT_ISSUE: 'Verify release: a published release failed verification'
+      AUDIT_ISSUE: 'Verify release: ${{ github.event.release.tag_name || inputs.tag }} failed verification'
     steps:
       - name: Checkout the reporter
         uses: *checkout
@@ -247,7 +247,7 @@ jobs:
           # neither claim below is ever reached by one.
           if [ "${{ inputs.simulate_failure }}" = 'true' ]; then
             drilled='true'
-            opening=$(printf 'Verifying %s was drilled on run %s by workflow_dispatch (simulate_failure). No release was verified, so nothing is known to be wrong with it: this issue exists to exercise these steps, and the next run without the input closes it.' "$RELEASE_TAG" "$run_url")
+            opening=$(printf 'Verifying %s was drilled on run %s by workflow_dispatch (simulate_failure). No release was verified, so nothing is known to be wrong with it: this issue exists to exercise these steps, and the next passing verification of this tag closes it.' "$RELEASE_TAG" "$run_url")
           else
             drilled='false'
             # `gh workflow run` asks for the run and learns nothing, so the issue has to say
@@ -320,12 +320,14 @@ jobs:
             printf '%s\n\n' "$opening"
             printf '%s\n' "$detail" | sed 's/^/    /'
             if [ "$drilled" = 'true' ]; then
-              printf '\nThis run asked for the drill by setting simulate_failure, so there is nothing to fix. The next run without it closes this issue.\n'
+              printf '\nThis run asked for the drill by setting simulate_failure, so there is nothing to fix. A passing verification of this tag closes this issue.\n'
             else
               printf '\nReplace the assets on the release so the served archive matches its checksum — or delete the release and publish the tag again — then verify it with gh workflow run verify-release.yml -f tag=%s: the verifier is checked out from the default branch, so a fixed one applies to a release already published. The release is at %s and a verification that passes closes this issue.\n' "$RELEASE_TAG" "${{ github.server_url }}/${{ github.repository }}/releases/tag/$RELEASE_TAG"
             fi
           } > verify-report-issue.md
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"app/github-actions\") | .number" | head -1)
+          # Encode the title as data before using it in the jq expression.
+          issue_title=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == $issue_title and .author.login == \"app/github-actions\") | .number" | head -1)
           if [ -n "$number" ]; then
             gh issue comment "$number" --body-file verify-report-issue.md
           else
@@ -346,10 +348,16 @@ jobs:
           # a refused lookup would look like "no issue open", and the issue would stay open
           # over a release that verifies again.
           set -o pipefail
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"app/github-actions\") | .number" | head -1)
+          # Encode the title as data before using it in the jq expression.
+          issue_title=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == $issue_title and .author.login == \"app/github-actions\") | .number" | head -1)
           if [ -n "$number" ]; then
-            read_runs "$number"
-            if [ -n "$reported" ] && { [ "${#reported}" -gt "${#run_id}" ] || { [ "${#reported}" -eq "${#run_id}" ] && [[ "$reported" > "$run_id" ]]; }; }; then
+            # An older pass must leave a newer report open. Read all comment pages.
+            run_id=${{ github.run_id }}
+            body=$(gh issue view "$number" --json body --jq '.body')
+            comments=$(gh api --paginate "repos/$GH_REPO/issues/$number/comments" --jq '.[].body')
+            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+            if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
               printf 'run %s reported on issue #%s after this pass started, so the issue stays open\n' "$reported" "$number"
             else
               gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again as of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, so both jobs applied the release contract to the bytes GitHub serves. The next failure opens this again."

@@ -113,6 +113,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -160,6 +161,7 @@ class IssueAuthorContract(unittest.TestCase):
   return 1
 }
 AUDIT_ISSUE='Audit issue'
+issue_title=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')
 DEADLINE_ISSUE='Audit issue'
 PR_RUNS_ISSUE='Audit issue'
 DISPATCH_ISSUE='Audit issue'
@@ -175,6 +177,65 @@ DISPATCH_ISSUE='Audit issue'
                         input=json.dumps(issues), encoding="utf-8", capture_output=True, check=True,
                     )
                     self.assertEqual(result.stdout, expected)
+
+    @unittest.skipUnless(HAVE_YAML and shutil.which("jq"), "requires PyYAML and jq")
+    def test_release_closer_keeps_other_tags_and_newer_reports_open(self):
+        import yaml
+
+        path = TOOL.parent.parent / ".github/workflows/verify-release.yml"
+        job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["report"]
+        closer = next(
+            step["run"] for step in job["steps"] if "gh issue close" in step.get("run", "")
+        )
+        closer = (
+            closer.replace("${{ github.run_id }}", "100")
+            .replace("${{ github.repository }}", "owner/repo")
+            .replace("${{ github.server_url }}", "https://github.com")
+        )
+        title = job["env"]["AUDIT_ISSUE"].replace(
+            "${{ github.event.release.tag_name || inputs.tag }}", "v1.2.3"
+        )
+        fake_gh = r"""gh() {
+  case "$1 $2" in
+    'issue list') jq -r "${@: -1}" <<< "$ISSUES" ;;
+    'issue view') printf 'actions/runs/%s\n' "$BODY_RUN" ;;
+    'api --paginate')
+      if [ "$COMMENT_RUN" = error ]; then return 1; fi
+      printf 'actions/runs/50\nactions/runs/%s\n' "$COMMENT_RUN" ;;
+    'issue close') printf 'closed #%s\n' "$3" ;;
+    *) return 2 ;;
+  esac
+}
+"""
+        for matching, body, comment, closed, status in (
+            (False, "80", "90", False, 0),
+            (True, "101", "90", False, 0),
+            (True, "80", "101", False, 0),
+            (True, "80", "90", True, 0),
+            (True, "80", "error", False, 1),
+        ):
+            with self.subTest(matching=matching, body=body, comment=comment):
+                bot = {"login": "app/github-actions"}
+                issues = [
+                    {"number": 1, "title": title.replace("v1.2.3", "v1.2.2"), "author": bot},
+                ]
+                if matching:
+                    issues.append({"number": 2, "title": title, "author": bot})
+                result = subprocess.run(
+                    ["bash", "-c", fake_gh + closer], capture_output=True, encoding="utf-8",
+                    env={
+                        "PATH": os.environ.get("PATH", os.defpath),
+                        "GH_REPO": "owner/repo",
+                        "RELEASE_TAG": "v1.2.3",
+                        "AUDIT_ISSUE": title,
+                        "ISSUES": json.dumps(issues),
+                        "BODY_RUN": body,
+                        "COMMENT_RUN": comment,
+                    },
+                )
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertNotIn("closed #1", result.stdout)
+                self.assertEqual("closed #2" in result.stdout, closed)
 
 
 def body_refresh(path):
@@ -1870,7 +1931,8 @@ class VerifyReportRule(unittest.TestCase):
                 "  --pattern mcp-installer-pack.tar.gz --pattern SHA256SUMS --dir dist/report",
                 'actual=$(sha256sum dist/report/mcp-installer-pack.tar.gz | cut -d " " -f 1)',
                 *check_workflows.ISSUE_CAP_LINES,
-                check_workflows.ISSUE_LOOKUP,
+                check_workflows.VERIFY_ISSUE_TITLE,
+                check_workflows.VERIFY_ISSUE_LOOKUP,
                 'if [ -n "$number" ]; then',
                 '  gh issue comment "$number" --body-file verify-report-issue.md',
                 "else",
@@ -1885,16 +1947,16 @@ class VerifyReportRule(unittest.TestCase):
             [
                 "set -o errexit",
                 "set -o pipefail",
-                check_workflows.ISSUE_LOOKUP,
-                check_workflows.ISSUE_RUN_ID,
-                read_runs_definition(),
+                check_workflows.VERIFY_ISSUE_TITLE,
+                check_workflows.VERIFY_ISSUE_LOOKUP,
                 'if [ -n "$number" ]; then',
-                '  read_runs "$number"',
-                "  " + check_workflows.ISSUE_NEWER_REPORT,
-                "    echo newer",
-                "  else",
-                '    gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again"',
-                "  fi",
+                check_workflows.ISSUE_RUN_ID,
+                check_workflows.ISSUE_LAST_RUN,
+                check_workflows.ISSUE_NEWER_REPORT,
+                "  :",
+                "else",
+                '  gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again"',
+                "fi",
                 "fi",
             ]
         )
@@ -1910,7 +1972,10 @@ class VerifyReportRule(unittest.TestCase):
             "permissions": {"contents": "read", "issues": "write"},
             "env": {
                 "RELEASE_TAG": "${{ github.event.release.tag_name || inputs.tag }}",
-                "AUDIT_ISSUE": "Verify release: a published release failed verification",
+                "AUDIT_ISSUE": (
+                    "Verify release: ${{ github.event.release.tag_name || inputs.tag }} "
+                    "failed verification"
+                ),
             },
             "steps": [
                 {
@@ -2015,6 +2080,15 @@ class VerifyReportRule(unittest.TestCase):
         data["jobs"]["report"]["env"].pop("AUDIT_ISSUE")
         self.assert_fails(data, "keeps no `AUDIT_ISSUE` title")
 
+    def test_a_shared_title_without_the_tag_fails(self):
+        data = self.workflow()
+        data["jobs"]["report"]["env"]["AUDIT_ISSUE"] = "Verify release failed"
+        self.assert_fails(data, "shared issue title must include the release tag")
+
+    def test_a_closer_that_ignores_newer_reports_fails(self):
+        script = self.closing().replace(check_workflows.ISSUE_NEWER_REPORT, "if false; then")
+        self.assert_fails(self.workflow(closing=script), "without comparing that run")
+
     def test_a_filing_step_with_its_own_title_fails(self):
         script = self.filing().replace("$AUDIT_ISSUE", "Verify release: failed")
         self.assert_fails(
@@ -2056,7 +2130,7 @@ class VerifyReportRule(unittest.TestCase):
 
     def test_a_report_with_its_own_lookup_fails(self):
         script = self.filing().replace(
-            check_workflows.ISSUE_LOOKUP,
+            check_workflows.VERIFY_ISSUE_LOOKUP,
             'number=$(gh issue list --state open --json number,title --jq ".[] | '
             'select(.title == \\"$AUDIT_ISSUE\\") | .number" | head -1)',
         )
@@ -8633,6 +8707,25 @@ class DispatcherIssueRule(unittest.TestCase):
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("the drill that stages a stopped timer is gated on", problems[0])
+
+    def test_a_failure_blocking_conjunction_fails_on_all_three_steps(self):
+        for fragment in ("Tools/check-dispatcher.py", "dispatcher-issue.sh", "drill"):
+            with self.subTest(step=fragment):
+                data = self.shipped()
+                if fragment == "drill":
+                    step = self.drill(data)
+                else:
+                    step = next(
+                        step
+                        for job in data["jobs"].values()
+                        for step in job.get("steps") or []
+                        if fragment in str(step.get("run") or "")
+                    )
+                step["if"] = step["if"].replace("!cancelled()", "!cancelled() && !failure()")
+                check_workflows.problems.clear()
+                problems = self.failures(data)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("is gated on", problems[0])
 
     def test_a_missing_drill_fails(self):
         # Without the staging step the drill's issue step reads no log, so the branch that
