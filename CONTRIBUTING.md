@@ -113,7 +113,10 @@ are read from the workflows, so a third CodeQL step or a step under a new owner 
 rule by itself, and coverage is what is checked — deleting a group, renaming one, narrowing
 its patterns, excluding an action, naming an `update-types` value Dependabot does not know
 or setting one on a security group fails rather than splitting the next bump or letting a
-major back in.
+major back in. The npm entry is checked against the tree the same way: every
+`package-lock.json` must sit under a directory the entry names, because Dependabot reads
+only the lockfiles of the directories it is given, so one outside them would never get an
+update.
 
 `Tools/run-tests.py` runs every `Tools/test_*.py` and `Tools/check-*.py` by discovery, so
 `ci.yml` names the runner and not the suite; a file that cannot run there is named in its

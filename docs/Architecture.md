@@ -116,7 +116,9 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   Dependabot does not know fails with the value named, since a filter it cannot read lets
   every bump back in. A group for security updates takes no `update-types` at all, since a
   fix outside the sizes named would arrive alone and split the actions the group exists to
-  keep together.
+  keep together. The npm entry is held to the lockfiles that exist: every
+  `package-lock.json` must sit under a directory the entry names, counting a `*` or `**`
+  pattern, since one outside them would never be updated and nothing would say so.
 - `Tools/check-runtimes.py` and `Tools/test_check_runtimes.py` — the `validate` matrix is
   tied to the minimums `README.md` promises: a leg must run the exact Node minimum and a
   leg the exact Python minimum (the same leg may cover both), the setup steps must read the

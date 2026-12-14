@@ -6,6 +6,10 @@ malformed or a key is misspelled: the updates simply never arrive. No workflow r
 it either, so without this check a broken file is invisible until someone notices the
 Dependabot pull requests stopped.
 
+The npm entry is held to the lockfiles that exist, because Dependabot reads only the ones
+under a directory the entry names: a lockfile outside them is one whose dependencies never
+move, and GitHub says nothing about it.
+
 It also holds the rule that keeps a bump whole: the `github-actions` entry groups the
 actions the workflows pin, so one pull request moves them together, and a second group
 covers security updates because `groups` defaults to version updates. A group that is
@@ -90,6 +94,10 @@ ONE_BY_ONE = "arrive as one pull request for each action"
 # can update, so it is not one a group has to cover. An owner starts with a letter or a
 # digit, which is what tells a repository apart from a path.
 ACTION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$")
+# An npm lockfile is the dependency list Dependabot updates, and it reads only the ones in
+# the directories an npm entry names. A lockfile outside them never gets an update, and
+# nothing would say so.
+LOCKFILE = "package-lock.json"
 
 problems = []
 
@@ -241,6 +249,64 @@ def grouped_actions(root=None):
     return sorted(found)
 
 
+def lockfile_directories(root=None):
+    """The directories under `root` that hold an npm lockfile, as Dependabot paths.
+
+    Read from the tree rather than listed, because a workspace added later would otherwise
+    never get an update and nothing would say so. `node_modules` is skipped: an installed
+    package ships a lockfile of its own, which this repository does not own.
+    """
+    directory = Path(ROOT if root is None else root)
+    found = set()
+    for path in directory.glob(f"**/{LOCKFILE}"):
+        if not path.is_file() or "node_modules" in path.parts:
+            continue
+        relative = path.parent.relative_to(directory).as_posix()
+        found.add("/" if relative == "." else "/" + relative)
+    return sorted(found)
+
+
+def covered(pattern, directory):
+    """Whether one `directories` pattern names a lockfile directory.
+
+    `directories` takes `*` for one path segment and `**` for the rest. A plain string
+    compare would read `/packages/*` as not naming `/packages/web` and so fail a config
+    GitHub accepts. Comparing the parts also makes `/server/` and `/server` the same.
+    """
+    pattern = pattern.strip("/").split("/")
+    directory = directory.strip("/").split("/")
+    for index, part in enumerate(pattern):
+        if part == "**":
+            return len(directory) >= index
+        if index == len(directory):
+            return False
+        if part not in ("*", directory[index]):
+            return False
+    return len(pattern) == len(directory)
+
+
+def check_lockfile_coverage(config, lockfiles):
+    """Every npm lockfile must sit in a directory an npm entry names.
+
+    Dependabot reads the lockfile of each directory it is given, so a lockfile outside
+    every `directories` pattern is one whose dependencies never move. GitHub says nothing
+    about a directory no entry names, which is why this is a failure rather than a note.
+    """
+    patterns = [
+        path
+        for entry in config.get("updates") or []
+        if isinstance(entry, dict) and entry.get("package-ecosystem") == "npm"
+        for path in entry.get("directories") or [entry.get("directory")]
+        if isinstance(path, str)
+    ]
+    for directory in lockfiles:
+        if not any(covered(pattern, directory) for pattern in patterns):
+            fail(
+                f"{directory} holds a {LOCKFILE}, but no npm entry names it, so its "
+                "dependencies would never be updated; add it to the entry's directories"
+            )
+
+
 def grouped(rules, action):
     """Whether one readable group takes `action`: matched by its patterns, not excluded.
 
@@ -345,8 +411,9 @@ def pinned_workflows():
     )
 
 
-def check_config(config, pinned, actions=()):
-    """Assert the top-level keys, every update entry, and the group coverage of `actions`.
+def check_config(config, pinned, actions=(), lockfiles=()):
+    """Assert the top-level keys, every entry, the group coverage of `actions`, and that
+    every lockfile in `lockfiles` is a directory an npm entry names.
 
     Returns the `updates` list so the caller can report what it found.
     """
@@ -376,6 +443,7 @@ def check_config(config, pinned, actions=()):
             "so those actions would never be updated"
         )
     check_action_groups(config, actions)
+    check_lockfile_coverage(config, lockfiles)
     return updates
 
 
@@ -400,7 +468,9 @@ def main():
         return f"{CONFIG.relative_to(ROOT)} must be a mapping at the top level"
     unrecognized(CONFIG.relative_to(ROOT), config, TOP_LEVEL)
 
-    updates = check_config(config, pinned_workflows(), grouped_actions())
+    updates = check_config(
+        config, pinned_workflows(), grouped_actions(), lockfile_directories()
+    )
 
     if problems:
         for message in problems:

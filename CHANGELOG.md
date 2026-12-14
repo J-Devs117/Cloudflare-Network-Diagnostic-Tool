@@ -43,7 +43,10 @@ offline, with the per-pin verdicts passing in the split case.
   since a fix is not held back by its size — and a filter on a security group fails the
   check, so that promise is held rather than stated. The actions are read from the
   workflows, so a step under a new owner joins the rule by being written, and the check
-  names each pin it left out.
+  names each pin it left out. The npm entry is held to the lockfiles that exist: every
+  `package-lock.json` must sit under a directory the entry names, since Dependabot reads
+  only the lockfiles of the directories it is given and a workspace outside them would
+  never get an update.
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
   `infra/main-health-dispatch/` last started it with `workflow_dispatch`, and files one
   issue when that is older than three hours, rather than leaving the fault in the Worker's

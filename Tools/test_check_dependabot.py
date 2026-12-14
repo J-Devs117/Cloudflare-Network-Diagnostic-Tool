@@ -527,6 +527,107 @@ class OtherOwnerCoverage(ActionCoverage):
         self.assert_sound(groups)
 
 
+class LockfileCoverage(Base):
+    """An npm lockfile outside every entry's directories would never get an update.
+
+    Dependabot reads the lockfile of the directory it is given, so the directories have to
+    be the ones that hold a lockfile. A workspace added later is the case this holds.
+    """
+
+    DIRECTORIES = ["/installers", "/server"]
+
+    def config(self, **npm):
+        fields = {"package-ecosystem": "npm", "directories": self.DIRECTORIES}
+        fields.update(npm)
+        value = entry(**fields)
+        value.pop("directory")
+        return {"version": 2, "updates": [value]}
+
+    def failures(self, config, lockfiles):
+        return Base.failures(
+            self, check_dependabot.check_config, config, [], [], lockfiles
+        )
+
+    def test_every_named_lockfile_passes(self):
+        self.assertEqual(self.failures(self.config(), self.DIRECTORIES), [])
+
+    def test_a_lockfile_outside_the_list_fails(self):
+        problems = self.failures(self.config(), [*self.DIRECTORIES, "/web"])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("/web", problems[0])
+        self.assertIn("would never be updated", problems[0])
+
+    def test_a_single_directory_entry_covers_its_lockfile(self):
+        config = self.config()
+        config["updates"][0].pop("directories")
+        config["updates"][0]["directory"] = "/server"
+        self.assertEqual(self.failures(config, ["/server"]), [])
+
+    def test_a_trailing_slash_names_the_same_directory(self):
+        config = self.config(directories=["/installers/", "/server"])
+        self.assertEqual(self.failures(config, self.DIRECTORIES), [])
+
+    def test_a_star_covers_one_segment(self):
+        # `directories` takes a `*` for one path segment, so a config GitHub accepts must
+        # not fail here just for using one.
+        config = self.config(directories=["/installers", "/apps/*"])
+        self.assertEqual(self.failures(config, ["/apps/web"]), [])
+
+    def test_a_star_does_not_reach_one_segment_deeper(self):
+        config = self.config(directories=["/apps/*"])
+        problems = self.failures(config, ["/apps/web/sub"])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("/apps/web/sub", problems[0])
+
+    def test_a_double_star_covers_any_depth(self):
+        config = self.config(directories=["/apps/**"])
+        self.assertEqual(self.failures(config, ["/apps/a/b"]), [])
+
+    def test_an_entry_for_another_ecosystem_does_not_cover(self):
+        config = {"version": 2, "updates": [entry()]}
+        problems = self.failures(config, ["/server"])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("/server", problems[0])
+
+    def test_no_lockfile_needs_no_entry(self):
+        self.assertEqual(self.failures(self.config(), []), [])
+
+
+class LockfileDiscovery(unittest.TestCase):
+    """The lockfiles are read from the tree, so a new one joins the rule by existing."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.directory = pathlib.Path(self.temporary.name)
+
+    def lockfile(self, relative):
+        path = self.directory / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}\n", encoding="utf-8")
+
+    def test_a_root_lockfile_is_the_root(self):
+        self.lockfile("package-lock.json")
+        self.assertEqual(check_dependabot.lockfile_directories(self.directory), ["/"])
+
+    def test_nested_lockfiles_are_found(self):
+        self.lockfile("server/package-lock.json")
+        self.lockfile("web/app/package-lock.json")
+        self.assertEqual(
+            check_dependabot.lockfile_directories(self.directory),
+            ["/server", "/web/app"],
+        )
+
+    def test_an_installed_lockfile_is_not_ours(self):
+        # An installed package ships a lockfile of its own, which this repository does
+        # not own and Dependabot does not update.
+        self.lockfile("node_modules/pkg/package-lock.json")
+        self.assertEqual(check_dependabot.lockfile_directories(self.directory), [])
+
+    def test_a_tree_without_a_lockfile_is_empty(self):
+        self.assertEqual(check_dependabot.lockfile_directories(self.directory), [])
+
+
 class ActionDiscovery(unittest.TestCase):
     """The grouped actions are read from the workflows, so a new one joins a rule."""
 
