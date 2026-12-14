@@ -280,10 +280,12 @@ of those lines reported could only be cleared from the Actions tab. So the press
 those too — `codeql.yml`'s weekly scan and every other workflow the tree schedules, which is
 `other_scheduled()` rather than a list, so a cron that lands tomorrow is here without a name
 being added — each by the question its own line asks: the newest run its `schedule` created,
-whatever it concluded, against the longest slot its cron allows plus a day. One the file
-starts by hand (a `workflow_dispatch` under its `on:`, read from the file) is dispatched on
-`--ref` like an audit, with the same lookup for a run already on its way; one without that
-trigger fails the press and says so, because that red line really can only be cleared in the
+whatever it concluded, against the bound its own line carries — two slots of its cron plus
+a day for `codeql.yml`, whose line forgives the Friday GitHub drops, and one slot plus a
+day for the rest. One the file starts by hand (a `workflow_dispatch` under its `on:`, read
+from the file) is dispatched on `--ref` like an audit, with the same lookup for a run
+already on its way; one without that trigger fails the press and says so, because that red
+line really can only be cleared in the
 Actions tab. What none of these dispatches can do is make a cron fire: the run one starts is
 created by `workflow_dispatch` and the age that failed is read from `schedule` runs, so the
 press counts these as started rather than fresh and every line for one says the cron's
@@ -415,11 +417,12 @@ CODEQL_WORKFLOW = "codeql.yml"
 # costs a day, so this still fails one the dispatcher skipped outright. It is deliberately
 # not `MAX_AGE_HOURS`, which is the audits' own threshold and a flag a press may lower.
 SCHEDULE_SLACK_HOURS = 24.0
-# How many slots of its own cron the weekly scan's line forgives before it calls the cron
-# stopped: one. GitHub drops a scheduled occurrence outright and does not retry it, so a
-# single silent Friday says nothing about a cron that fired the two before it — which is
-# what 2026-12-11 was, and the eighth day of the one-slot bound turned that Friday red.
-# Two missed in a row still fail: the bound runs out a day past the second Friday.
+# How many slots of its own cron the weekly scan is forgiven before the cron is called
+# stopped: one, by its own line and by the press that starts it. GitHub drops a scheduled
+# occurrence outright and does not retry it, so a single silent Friday says nothing about a
+# cron that fired the two before it — which is what 2026-12-11 was, and the eighth day of
+# the one-slot bound turned that Friday red. Two missed in a row still fail: the bound runs
+# out a day past the second Friday.
 WEEKLY_MISSED_SLOTS = 1
 # How this file reads a workflow's `schedule:` block: the key on its own line, then the
 # `- cron:` entries under it. PyYAML is not imported here — this runs inside a required job
@@ -936,8 +939,9 @@ def schedule_bound(crons, missed=0):
     The longest slot its crons allow, once for the slot that has to arrive and once for
     each slot the caller forgives, plus `SCHEDULE_SLACK_HOURS`: a slot the dispatcher
     delivered hours late still passes, and so does a whole one it dropped when the caller
-    asks for that. The weekly scan asks for one, since GitHub drops an occurrence outright;
-    the schedules with no watch of their own ask for none. A cron this cannot read a period
+    asks for that. The `codeql.yml` scan asks for one, on its own line and in the press,
+    since GitHub drops an occurrence outright; the other schedules ask for none. A cron this
+    cannot read a period
     from is a fault rather than a bound: a schedule aged against a number invented for it
     would be watched by nothing, so the caller reports it.
     """
@@ -2333,14 +2337,13 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
     # other workflow the tree schedules. A red line from one of them named only the Actions
     # tab, because this mode started an audit and nothing else. Each is judged by the
     # question its own line asks — the newest run its `schedule` created, whatever it
-    # concluded, against the bound its own cron allows — and one that is stale is started on
+    # concluded, against the bound that line carries — and one that is stale is started on
     # the ref the press judges, when the file carries a `workflow_dispatch`, with the same
-    # lookup for a run already on its way as an audit. The weekly scan is asked for the slot
-    # its own line forgives, as well: a press on a bound `Validate` does not use would start
-    # a scan that watch calls fresh, every day, and name a bound no line has. What that
-    # cannot do is
-    # make the cron fire: no request creates a `schedule` run, so these are counted as
-    # started rather than fresh and every line for one says the cron's question is open.
+    # lookup for a run already on its way as an audit. The weekly scan is forgiven the slot
+    # its own line forgives, so a press cannot start it while `Validate` calls it fresh, nor
+    # print a bound that watch no longer uses. None of these dispatches can make a cron
+    # fire: no request creates a `schedule` run, so these are counted as started rather
+    # than fresh and every line for one says the cron's question is open.
     # `ci.yml` is not in the set: the press does not judge the tip of `main`, and the
     # nightly's line is that watch's own failure.
     if args.dispatch_stale:
