@@ -50,6 +50,9 @@ SERVER_PY = REPO_ROOT / "server" / "index.py"
 SERVER_JS = REPO_ROOT / "server" / "index.js"
 DOH_ORIGIN_PLACEHOLDER = "DOH_ORIGIN"
 DOH_ENCODING_CASE = "a DoH path the stdlib cannot encode"
+# The listener accepts the connection and closes it without a response, so the request
+# never completes and both servers must answer the shared message.
+DOH_CLOSED_CASE = "a DoH connection the peer closes"
 
 # (label, call params, outcome) for requests that fail. "result" means the handler itself
 # must answer with a tool result — a -32602 there would mean an exception escaped it, which
@@ -59,6 +62,7 @@ HOSTILE_CALLS = [
     ("a space in the DoH host", {"name": "doh_test", "arguments": {"url": "http://exa mple.com/"}}, "answer"),
     ("a percent-encoded space in the DoH host", {"name": "doh_test", "arguments": {"url": "http://exa%20mple.com/"}}, "invalid_url"),
     (DOH_ENCODING_CASE, {"name": "doh_test", "arguments": {"url": f"{DOH_ORIGIN_PLACEHOLDER}/\u00e9"}}, "result"),
+    (DOH_CLOSED_CASE, {"name": "doh_test", "arguments": {"url": f"{DOH_ORIGIN_PLACEHOLDER}/closed"}}, "result"),
     ("a NUL byte in the domain", {"name": "dns_check", "arguments": {"domain": "a\u0000b"}}, "result"),
     ("a control character in the domain", {"name": "dns_check", "arguments": {"domain": "a\u0001b"}}, "result"),
     ("a lone surrogate destination", {"name": "trace_route", "arguments": {"destination": "\ud800"}}, "result"),
@@ -434,6 +438,8 @@ def main():
             os.environ,
             PATH=str(scratch) + os.pathsep + os.environ.get("PATH", ""),
             CNDT_DOH_TEST_ORIGIN=f"http://127.0.0.1:{listener.server_address[1]}",
+            # The origin switch is test-only, so this session names itself a test run.
+            CNDT_ENV="test",
         )
         thread = threading.Thread(target=listener.serve_forever)
         thread.start()
@@ -444,12 +450,16 @@ def main():
             listener.shutdown()
             thread.join()
 
-    encoding_result = python.get(DOH_ENCODING_CASE, {})
-    expect(
-        encoding_result.get("status") == "error" and "can't encode character" in encoding_result.get("error", ""),
-        "python reports the DoH request encoding failure",
-        json.dumps(encoding_result)[:300],
-    )
+    # Both servers answer a request that never completed with the one shared message, and
+    # neither returns the transport's own text to the caller.
+    for label, answers in (("python", python), ("node", node)):
+        for case in (DOH_ENCODING_CASE, DOH_CLOSED_CASE):
+            result = answers.get(case) or {}
+            expect(
+                result.get("status") == "error" and result.get("error") == "Request failed",
+                f"{label} answers {case} with the shared message",
+                json.dumps(result)[:300],
+            )
 
     def status(answers, name):
         return (answers.get(name) or {}).get("status", "protocol error")
@@ -460,9 +470,10 @@ def main():
         "both servers report the same status for every failed call",
         json.dumps(differing)[:400],
     )
-    # A generic transport message differs by runtime (Node's `fetch failed` against the
-    # stdlib's own wording), but the resolver and argv answers above are the same result
-    # with the same fields, so they are compared whole rather than by status.
+    # A transport failure used to differ by runtime (Node's `fetch failed` against the
+    # stdlib's own wording); both now answer `Request failed`. The resolver and argv
+    # answers above are the same result with the same fields, so they are compared whole
+    # rather than by status.
     mismatched = {name: (python.get(name), node.get(name)) for name in MUST_MATCH if node.get(name) != python.get(name)}
     expect(
         not mismatched,

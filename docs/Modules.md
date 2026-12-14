@@ -168,7 +168,11 @@ Sends a GET request to a caller-supplied DNS-over-HTTPS endpoint.
   fixtures the checks run against are reached at. It opens that origin only: the same
   origin with another scheme, host or port, and every other private address, is still
   refused. Leave it unset otherwise — a switch that disabled the address check would
-  leave every private target reachable if it were ever set in a deployment.
+  leave every private target reachable if it were ever set in a deployment. The switch
+  grants nothing unless `CNDT_ENV=test` is also set, so a deployment's stray environment
+  cannot open a loopback origin.
+- A request that never completes answers `"error": "Request failed"`. The transport's own
+  text is not returned, and is written to stderr only when `CNDT_DEBUG` is set.
 - Both servers stop reading at 64 KiB. A larger body returns a normal result with
   `"status": "error"`, the HTTP `statusCode` and the message
   `DoH response exceeded 64 KiB limit` — a tool result rather than a JSON-RPC error,

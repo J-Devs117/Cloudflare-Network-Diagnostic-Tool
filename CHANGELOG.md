@@ -13,6 +13,17 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 ## [Unreleased]
 
+### Security
+- `CNDT_DOH_TEST_ORIGIN` now grants nothing unless `CNDT_ENV=test` is also set, so a
+  deployment's stray environment cannot open a loopback DoH origin. Both servers check it
+  in `doh_test_origin()`/`dohTestOrigin()`, and every fixture session now sets both.
+- A `doh_test` request that never completes answers `Request failed` instead of the
+  transport's own text, which named the endpoint, the certificate and the platform. The
+  timeout, incomplete-body, resolver and blocked-target messages are unchanged, and the
+  detail is written to stderr only when `CNDT_DEBUG` is set.
+- `Tools/test_check_archive.py` now pins a tampered artefact, after `SHA256SUMS` is
+  written, and an invalid checksum at the gate's CLI, beside the valid case.
+
 ### Added
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
   `infra/main-health-dispatch/` last started it with `workflow_dispatch`, and files one

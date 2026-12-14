@@ -34,6 +34,10 @@ const dohTimeoutMessage = () => `DoH request exceeded ${DOH_TIMEOUT_MS / 1000} s
 // unfinished. The stream leaves `complete` false for each; the shared message says what
 // happened and matches server/index.py.
 const DOH_INCOMPLETE_MESSAGE = 'DoH response ended before its body was complete';
+// Every request that never completed is answered with this one message. The stream's own
+// text names the endpoint, the certificate and the platform: detail for an operator, not
+// for a caller.
+const DOH_REQUEST_FAILED_MESSAGE = 'Request failed';
 
 // A timer that fired, a socket the guard closed, a lookup raced against the deadline and
 // a stream destroyed by the abort all mean the same thing: the deadline ended the request,
@@ -140,8 +144,12 @@ const parseDohBody = (text) => {
 // the point: a switch that turned the check off would leave every private target
 // reachable whenever a deployment's environment happened to carry it, while this one
 // still refuses a different scheme, host or port, and every other private address. A
-// value that is not an HTTP(S) origin without credentials grants nothing.
+// value that is not an HTTP(S) origin without credentials grants nothing, and so does one
+// named outside a test run: the switch also requires CNDT_ENV=test.
 const dohTestOrigin = () => {
+  // Test-only: an origin named in a deployment's environment must grant nothing unless
+  // that deployment also says it is a test run.
+  if ((process.env.CNDT_ENV || '').trim() !== 'test') return null;
   const raw = (process.env.CNDT_DOH_TEST_ORIGIN || '').trim();
   if (!raw) return null;
   try {
@@ -437,7 +445,10 @@ class DiagnosticServer {
       if (response && response.complete === false) {
         return { tool: 'doh_test', url: input, status: 'error', error: DOH_INCOMPLETE_MESSAGE, timestamp: timestamp() };
       }
-      return { tool: 'doh_test', url: input, status: 'error', error: error.message, timestamp: timestamp() };
+      // The detail stays out of the caller's answer: it names the endpoint, the
+      // certificate and the platform. CNDT_DEBUG puts it on stderr for an operator.
+      if (process.env.CNDT_DEBUG) log(`doh_test: ${error?.name || 'Error'}: ${error?.message || error}`);
+      return { tool: 'doh_test', url: input, status: 'error', error: DOH_REQUEST_FAILED_MESSAGE, timestamp: timestamp() };
     }
   }
 

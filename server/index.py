@@ -43,6 +43,10 @@ DOH_BLOCKED_MESSAGE = "url must not target a loopback, private or link-local add
 # stream that ends before its last chunk. Node's stream reports both as `aborted`; one
 # message keeps the two servers' answers identical and says what happened.
 DOH_INCOMPLETE_MESSAGE = "DoH response ended before its body was complete"
+# Every request that never completed is answered with this one message. The transport's
+# own text names the endpoint, the certificate and the platform: detail for an operator,
+# not for a caller.
+DOH_REQUEST_FAILED_MESSAGE = "Request failed"
 # The connect, status line, headers and body, after the name is resolved; see
 # read_with_deadline() and docs/Modules.md.
 DOH_TIMEOUT_SECONDS = 5
@@ -345,8 +349,13 @@ def doh_test_origin():
     point: a switch that turned the check off would leave every private target reachable
     whenever a deployment's environment happened to carry it, while this one still refuses
     a different scheme, host or port, and every other private address. A value that is not
-    an HTTP(S) origin without credentials grants nothing.
+    an HTTP(S) origin without credentials grants nothing, and so does one named outside a
+    test run: the switch also requires `CNDT_ENV=test`.
     """
+    # Test-only: an origin named in a deployment's environment must grant nothing unless
+    # that deployment also says it is a test run.
+    if os.environ.get("CNDT_ENV", "").strip() != "test":
+        return None
     raw = os.environ.get("CNDT_DOH_TEST_ORIGIN", "").strip()
     if not raw:
         return None
@@ -873,7 +882,13 @@ class DiagnosticServer:
             # status, which used to escape the handler and end the session — or a URL the
             # stdlib cannot encode. Node reports each as a tool result, so this must too.
             timed_out = guard.expired or isinstance(exc, (TimeoutError, socket.timeout))
-            return {"tool": "doh_test", "url": url, "status": "error", "error": doh_timeout_message() if timed_out else str(exc), "timestamp": now()}
+            if timed_out:
+                return {"tool": "doh_test", "url": url, "status": "error", "error": doh_timeout_message(), "timestamp": now()}
+            # The detail stays out of the caller's answer: it names the endpoint, the
+            # certificate and the platform. `CNDT_DEBUG` puts it on stderr for an operator.
+            if os.environ.get("CNDT_DEBUG", "").strip():
+                print(f"doh_test: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return {"tool": "doh_test", "url": url, "status": "error", "error": DOH_REQUEST_FAILED_MESSAGE, "timestamp": now()}
         finally:
             guard.stop()
             if connection is not None:
