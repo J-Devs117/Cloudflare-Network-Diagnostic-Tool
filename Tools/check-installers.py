@@ -12,6 +12,11 @@ folder, so an installer that wrote only one of them left the second install's
 client file launched the server the other file had replaced. The pass below runs
 the installers a second time into one folder to hold that.
 
+The unified installer must skip a `python3` older than the server's 3.8 floor and
+install the Node server instead, because either runtime runs the server. A pass with
+a fake 3.7 first on `PATH` holds that, so an old interpreter cannot block a working
+Node install or leave a config for a server that will not start.
+
 By default the installers in this repository are checked. Pass --installers-root
 to check the copy inside an extracted release archive instead:
 
@@ -179,9 +184,11 @@ def check_agreement(label, config_dir):
     print(f"ok {label}: both config files name one server")
 
 
-def run_installer(label, command, home):
+def run_installer(label, command, home, path=None):
     home.mkdir(parents=True, exist_ok=True)
     environment = {**os.environ, "HOME": str(home)}
+    if path is not None:
+        environment["PATH"] = path
     if os.name == "nt":
         # Every installer reads %APPDATA% on Windows, so point that at the same folder
         # and the run writes nothing to the real profile.
@@ -201,6 +208,51 @@ def run_installer(label, command, home):
     check_config(f"{label} server config", config_dir / "mcp-server.json")
     check_config(f"{label} client config", config_dir / "mcp-client.json", CLIENT_ENTRY)
     check_agreement(label, config_dir)
+    return config_dir
+
+
+def check_old_python_falls_back_to_node(workdir):
+    """A `python3` older than 3.8 must not stop the unified installer from using Node.
+
+    The Python floor is a skip in this installer, not a failure: the Windows unified
+    installer already drops an old Python, and either runtime runs the server. A shim
+    that fails the version probe stands in for 3.7, so the branch is pinned without an
+    old interpreter on the host.
+    """
+    label = "install-mcp-unified.sh with Python 3.7"
+    if os.name == "nt":
+        print(f"-- {label}: the shim is a POSIX shell script")
+        return
+    if not shutil.which("node"):
+        print(f"-- {label}: node is missing, so there is no fallback to check")
+        return
+    home = workdir / "python-3.7"
+    shims = home / "shims"
+    shims.mkdir(parents=True)
+    python = shims / "python3"
+    python.write_text(
+        "#!/bin/sh\n"
+        "# Older than the server's floor: the probe fails, and --version names it.\n"
+        "case \"$1\" in\n"
+        "  --version) echo 'Python 3.7.9'; exit 0 ;;\n"
+        "esac\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    python.chmod(0o755)
+    path = f"{shims}{os.pathsep}{os.environ.get('PATH', '')}"
+    config_dir = run_installer(
+        label, ["bash", "installers/install-mcp-unified.sh"], home, path=path
+    )
+    if config_dir is None:
+        return
+    server = config_dir / "mcp-server.json"
+    if not server.is_file():
+        return
+    script = json.loads(server.read_text(encoding="utf-8"))["args"][0]
+    if not script.endswith("server/node/index.js"):
+        return fail(f"{label}: it configured {script!r}, not the Node server")
+    print(f"ok {label}: Python 3.7 was skipped and the Node server was configured")
 
 
 def main():
@@ -245,6 +297,8 @@ def main():
         shared = workdir / "shared"
         for label, command in installers:
             run_installer(f"{label} into a used folder", command, shared)
+
+        check_old_python_falls_back_to_node(workdir)
 
     if failures:
         print(f"{len(failures)} installer check(s) failed", file=sys.stderr)

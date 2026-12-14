@@ -40,8 +40,12 @@ log "Installing to: ${INSTALL_DIR}"
 PYTHON_AVAILABLE=false
 NODE_AVAILABLE=false
 if command -v python3 >/dev/null 2>&1; then
-    log "Python 3 found: $(python3 --version)"
-    PYTHON_AVAILABLE=true
+    if python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))'; then
+        log "Python 3 found: $(python3 --version)"
+        PYTHON_AVAILABLE=true
+    else
+        warning "Python 3.8 or newer is required; found $(python3 --version)"
+    fi
 else
     warning "Python 3 not found"
 fi
@@ -54,7 +58,7 @@ else
 fi
 
 if [ "${PYTHON_AVAILABLE}" = false ] && [ "${NODE_AVAILABLE}" = false ]; then
-    error "Python 3 or Node.js is required. Install one and retry."
+    error "Python 3.8+ or Node.js is required. Install one and retry."
 fi
 
 if [ "${PYTHON_AVAILABLE}" = true ]; then
