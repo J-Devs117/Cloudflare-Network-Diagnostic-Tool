@@ -221,8 +221,8 @@ the runs `schedule` created and its run at the tip, filtered by that tip's sha r
 listed and scanned so a page of newer runs cannot hide it, plus one for the nightly, one
 for the weekly scan and one for the cron beside it, and one for each other scheduled
 workflow (`macos.yml` and `security-scan.yml` today) — on each of the two `Validate`
-legs, plus one more when a failure is being confirmed, one when that confirmation cannot read the success history it
-would excuse the audit with, one per audit the file lookup says `main` does not carry, and
+legs, plus one more when a failure is being confirmed, one when that confirmation cannot
+read the success history it would excuse the audit with, one per audit the file lookup says `main` does not carry, and
 one for the repository's other scheduled runs while the nightly's `schedule` has never
 produced one. `--dispatch-stale` skips the counts, the
 nightly and the tip, and it reads a schedule's
