@@ -1,4 +1,4 @@
-# Cloudflare Network Diagnostic Tool v1.0
+# Cloudflare Network Diagnostic Tool 
 
 Network diagnostics over the Model Context Protocol (MCP). Two dependency-free
 stdio servers — Node.js (`server/index.js`) and Python (`server/index.py`) — expose
