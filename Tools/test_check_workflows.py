@@ -8203,7 +8203,7 @@ class WeeklyScanSchedule(unittest.TestCase):
         self.assertEqual(self.failures(data), [])
 
     def test_a_daily_cron_passes(self):
-        # More often than weekly is what the eight-day bound tolerates.
+        # More often than weekly is what this rule asks for, whatever the watch forgives.
         data = self.workflow()
         data["on"]["schedule"] = [{"cron": "37 21 * * *"}]
         self.assertEqual(self.failures(data), [])

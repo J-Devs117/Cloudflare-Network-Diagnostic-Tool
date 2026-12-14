@@ -639,16 +639,17 @@ proves that copy runs and not that the audit still runs — from inside `ci.yml`
 job — a check required on `main`, so the next pull request reports it — and fails when that
 run is older than a day and a half (`--max-age-hours`, exclusive: a run exactly that old
 still passes), when the audit has never succeeded, or when no `*-audit.yml` is found to watch
-at all. It also ages `codeql.yml`'s weekly `schedule` against the longest slot its own cron
-allows plus a day — eight days for the shipped Friday cron, two if the file were edited to a
-daily one — whatever its run concluded: that cron is not the workflow's only run — every push
-and pull request scans — but it is the only one that re-reads unchanged code against CodeQL's
-current queries, and a red weekly scan opens no issue. That watch reads a workflow's cron,
-its bound and its start point from the file, so a removed `schedule` fails its judged run too
-— one `ci.yml` run later, though, and not on the edit. So `Tools/check-workflows.py` is what
-holds the schedule in place, on the pull request itself: it fails a `codeql.yml` whose
-`schedule` was dropped or whose cron is due less often than weekly, because a dropped one
-leaves no cron to age and a slower one would be due less often than its bound. Which
+at all. It also ages `codeql.yml`'s weekly `schedule` against two slots of its own cron plus
+a day — fifteen days for the shipped Friday cron, three if the file were edited to a daily
+one — so one Friday GitHub drops passes and two in a row fail, whatever its run concluded:
+the cron is not the workflow's only run — every push and pull request scans — but it is the
+only one that re-reads unchanged code against CodeQL's current queries, and a red weekly
+scan opens no issue. That watch reads a workflow's cron, its bound and its start point from
+the file, so a removed `schedule` fails its judged run too — one `ci.yml` run later, though,
+and not on the edit. So `Tools/check-workflows.py` is what holds the schedule in place, on
+the pull request itself: it fails a `codeql.yml` whose `schedule` was dropped or whose cron
+is due less often than weekly, because a dropped one leaves no cron to age and the tree
+wants a scan of unchanged code every week. Which
 schedules it watches is read from the tree as well: every workflow carrying a `schedule:` is
 judged, so `macos.yml`'s daily macOS checks and `security-scan.yml`'s weekly scan are watched
 without being named in the tool, and a cron that lands on a new workflow is aged by its own

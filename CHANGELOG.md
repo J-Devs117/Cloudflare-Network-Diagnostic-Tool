@@ -107,6 +107,16 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 
 ### Changed
+- `Tools/check-audit-runs.py` now lets `codeql.yml`'s weekly scan miss one Friday before
+  its line fails: the bound is two slots of the cron plus a day, fifteen days for the
+  shipped `37 21 * * 5`, where one slot plus a day made it eight. GitHub dropped the
+  occurrence due on 2026-12-11 outright — the two Fridays before it had run, about 5.5h
+  late each — and the eighth day turned a working cron red until the next Friday, with
+  `Validate` required on `main`. A second missed week still fails: the bound runs out a
+  day after the second Friday, not three weeks on. `schedule_bound` takes the slots it
+  forgives, and `WEEKLY_MISSED_SLOTS` is the codeql watch's one;
+  `Tools/test_check_audit_runs.py` pins the 360h bound, one dropped week passing, two
+  failing, and a daily cron moving the bound to 72h.
 - `main-health-audit.yml`'s dispatcher watch now runs after a failed audit as well, so a
   red tip cannot hide a stopped timer: the read of the Actions API and the step that files
   the stopped-timer issue carry `!cancelled()` instead of `success()`, and the

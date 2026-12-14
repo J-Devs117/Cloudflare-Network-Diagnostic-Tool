@@ -71,21 +71,21 @@ all. Either way the first run the cron creates is judged like any other.
 
 The weekly `codeql.yml` scan is watched for a different reason, one step further out. Its
 `schedule` is not the only run that judges `main`: every push and pull request scans the
-change, and a hand dispatch scans it too, so a cron GitHub stops creating runs for leaves
-nothing unjudged. What it leaves is the tree unscanned against CodeQL's current queries and
-advisory data, which no other run here does, and that failure is silent — a red scan opens
-no issue, and the Security tab keeps the last upload either way. So the workflow's newest
-*success* on the judged ref is aged against the longest slot its own cron allows plus a day,
-whatever event created it: a dispatch reads the same code against the same queries and
-advisory data as the run a cron starts, so a dispatch is a repair here, while a scan that
-failed is not a success and does not clear the line. What that gives up is the proof that
-the cron itself fires, since a successful push run is fresh too; the press below still reads
-the newest run the `schedule` created, whatever it concluded, and starts the workflow when
-that is past the bound, so the cron's own question is reported there. The bound is read from the cron in `codeql.yml` rather than written beside it: the
-shipped `37 21 * * 5` is a week, so the bound is eight days, and an edit that made that cron
-daily would move the bound to two days with it. That is the difference between a watch that
-follows the schedule and one that certifies a cadence nobody checked. `--max-age-hours`
-does not move it, since that flag is the audits' daily threshold.
+change, so a cron GitHub stops creating runs for leaves nothing unjudged. What it leaves is
+the tree unscanned against CodeQL's current queries and advisory data, which no other run
+here does, and that failure is silent — a red weekly scan opens no issue, and the Security
+tab keeps the last upload either way. So the newest run that workflow's `schedule` created
+is aged against two slots of its own cron plus a day, whatever its conclusion: a scan that
+failed still answers whether the cron fired, and its red is reported on the run itself. Two
+slots rather than one, because GitHub drops a scheduled occurrence outright and never
+retries it: on 2026-12-11 the shipped Friday cron produced no run at all, after firing the
+two Fridays before, and a bound of one slot plus a day called a working cron stopped on the
+eighth day. One missed week now passes and two in a row fail. The bound is read from the
+cron in `codeql.yml` rather than written beside it: the shipped `37 21 * * 5` is a week, so
+the bound is fifteen days, and an edit that made that cron daily would move the bound to
+three days with it. That is the difference between a watch that follows the schedule and
+one that certifies a cadence nobody checked. `--max-age-hours` does not move it, since that
+flag is the audits' daily threshold.
 
 Which workflows are watched is read from the tree, from the `schedule:` trigger itself
 rather than from a list here: every workflow that carries one is judged, and `macos.yml`
@@ -415,6 +415,12 @@ CODEQL_WORKFLOW = "codeql.yml"
 # costs a day, so this still fails one the dispatcher skipped outright. It is deliberately
 # not `MAX_AGE_HOURS`, which is the audits' own threshold and a flag a press may lower.
 SCHEDULE_SLACK_HOURS = 24.0
+# How many slots of its own cron the weekly scan's line forgives before it calls the cron
+# stopped: one. GitHub drops a scheduled occurrence outright and does not retry it, so a
+# single silent Friday says nothing about a cron that fired the two before it — which is
+# what 2026-12-11 was, and the eighth day of the one-slot bound turned that Friday red.
+# Two missed in a row still fail: the bound runs out a day past the second Friday.
+WEEKLY_MISSED_SLOTS = 1
 # How this file reads a workflow's `schedule:` block: the key on its own line, then the
 # `- cron:` entries under it. PyYAML is not imported here — this runs inside a required job
 # and in a dispatch, with nothing installed — so the block is text, ended by the first line
@@ -924,13 +930,16 @@ def cron_period_hours(cron):
     return gap * 24.0
 
 
-def schedule_bound(crons):
+def schedule_bound(crons, missed=0):
     """(bound hours, cron it cannot read) for a workflow's `schedule`, each exclusive.
 
-    The longest slot its crons allow plus `SCHEDULE_SLACK_HOURS`, so a slot the dispatcher
-    delivered hours late still passes while one it skipped outright fails. A cron this
-    cannot read a period from is a fault rather than a bound: a schedule aged against a
-    number invented for it would be watched by nothing, so the caller reports it.
+    The longest slot its crons allow, once for the slot that has to arrive and once for
+    each slot the caller forgives, plus `SCHEDULE_SLACK_HOURS`: a slot the dispatcher
+    delivered hours late still passes, and so does a whole one it dropped when the caller
+    asks for that. The weekly scan asks for one, since GitHub drops an occurrence outright;
+    the schedules with no watch of their own ask for none. A cron this cannot read a period
+    from is a fault rather than a bound: a schedule aged against a number invented for it
+    would be watched by nothing, so the caller reports it.
     """
     if not crons:
         return None, None
@@ -940,7 +949,8 @@ def schedule_bound(crons):
         if period is None:
             return None, cron
         periods.append(period)
-    return max(periods) + SCHEDULE_SLACK_HOURS, None
+    longest = max(periods)
+    return longest * (1 + missed) + SCHEDULE_SLACK_HOURS, None
 
 
 def first_slot(since, minute, hour):
@@ -2541,10 +2551,13 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
     codeql_clause = ""
     # The bound is read from the cron this workflow carries now, so a schedule edited to a
     # different cadence moves its own bound with it instead of keeping a number written
-    # beside it, which is how a daily cron came to be judged against eight days. A cron this
-    # cannot read a slot from fails here rather than being aged against a number nothing
-    # derived: that is the difference between a watch and a row nobody ages.
-    weekly_bound, unreadable = schedule_bound(scheduled.get(CODEQL_WORKFLOW) or [])
+    # beside it, which is how a daily cron came to be judged against a weekly one. Its own
+    # longest slot is counted twice, so one Friday GitHub drops passes and two in a row
+    # fail. A cron this cannot read a slot from fails here rather than being aged against a
+    # number nothing derived: that is the difference between a watch and a row nobody ages.
+    weekly_bound, unreadable = schedule_bound(
+        scheduled.get(CODEQL_WORKFLOW) or [], missed=WEEKLY_MISSED_SLOTS
+    )
     if not args.dispatch_stale and weekly_bound is None:
         missed += 1
         codeql_clause = f"the weekly {CODEQL_WORKFLOW} scan cannot be aged"
