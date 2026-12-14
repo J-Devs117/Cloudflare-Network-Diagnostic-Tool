@@ -85,12 +85,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
   multi-byte line whose byte count is past the cap while its character count is not, on
   both servers. The performance guide no longer says there is no cap.
 - Every audit's issue lookup now takes the author as well as the title: the pinned
-  `ISSUE_LOOKUP` reads `--json number,title,author` and keeps an issue that a login naming
-  the `github-actions` app filed — that login renders as `app/github-actions` or as
-  `github-actions[bot]`, and an equality on the second one made every issue step file a
-  second issue instead of refreshing the open one on 2026-12-14 — so an issue a
-  participant files under an audit's title is neither commented on nor closed as the
-  audit's own, and all six workflows' steps carry the line. The key audit's closer also
+  `ISSUE_LOOKUP` reads `--json number,title,author` and keeps an issue one of the app's
+  three logins filed, named one by one — `github-actions[bot]`, `app/github-actions` and
+  `github-actions` — because an equality on the first made every issue step file a second
+  issue instead of refreshing the open one on 2026-12-14, and a substring test would
+  accept a participant's login such as `example-github-actions` — so an issue a participant
+  files under an audit's title is neither commented on nor closed as the audit's own, and
+  all six workflows' steps carry the line. The key audit's closer also
   leaves an open issue alone when a newer run has written on it, since an older run can
   finish after a newer one reported a failure: it
   reads the newest run id the issue's body and comments name, paging through the comments
@@ -102,7 +103,8 @@ entries have been removed. The first version in this repository is `1.0.0`.
   searched for and the sentence saying the author test dropped it, pinned whole as
   `ISSUE_MISS_LOGINS` right after the lookup: that test is a guess about how one login
   renders, so the next miss names the form `gh` printed instead of costing another guess
-  at it.
+  at it. The same line prints a sentence of its own when the listing fails, so an empty
+  answer to a refused read does not read as an empty page.
 - The other four audits' closers now leave an issue open when a newer run wrote on it, as
   the key audit's closer already did: `pin-audit.yml`, `ruleset-audit.yml`,
   `verify-release-audit.yml` and each of `main-health-audit.yml`'s four closing steps read

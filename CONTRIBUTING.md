@@ -302,11 +302,13 @@ run just filed. Both steps read the title from one job-level `AUDIT_ISSUE` rathe
 keeping a copy, because the title is all either one uses to find the issue: a second copy is
 a second place to edit, and one character apart leaves the closer searching for an issue
 nobody filed, so the rule requires the variable and requires both steps to read it. The
-lookup also takes the author: any login naming the `github-actions` app, which is the
-account both steps write as, matched through `test("github-actions")` because that login
-renders more than one way. Anyone with permission to file an issue can file one under the
-audit's title, and a lookup that read the title alone would comment the report on that
-issue, or close it as if the audit had filed it. Each of
+lookup also takes the author: one of the three logins the `github-actions` app renders as —
+`github-actions[bot]`, `app/github-actions` and `github-actions` — which is the account both
+steps write as, named one by one because that login renders more than one way and a
+substring test would accept a participant's login that only holds the name. Anyone with
+permission to file an issue can file one under the audit's title, and a lookup that read the
+title alone would comment the report on that issue, or close it as if the audit had filed
+it. Each of
 those two steps must also set `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}` itself — `gh` with no
 token refuses the write, so an issue step without it reports nothing at all — which is why
 the rule checks the token in both rather than only in the audit step. Both steps also read
@@ -324,9 +326,11 @@ than borrowing its arguments, and a line that drops the author is not it either.
 files also prints, when its lookup keeps none, the login of the one open issue holding the
 title it searched for, and says that the author test dropped it: that test is a guess about
 how one login renders, and on 2026-12-14 the log named no form at all, so the next miss
-names the form `gh` printed instead of costing another guess at it. The line is pinned
-whole as `ISSUE_MISS_LOGINS`, right after the lookup, so it reads the number that lookup
-set; main-health's deadline, pull-request and dispatcher steps get the same line with the
+names the form `gh` printed instead of costing another guess at it. It also prints a
+sentence of its own when the listing fails, so a refused read is not read as an empty page.
+The line is pinned whole as `ISSUE_MISS_LOGINS`, right after the lookup, so it reads the
+number that lookup set; main-health's deadline, pull-request and dispatcher steps get the
+same line with the
 title variable they search. Every
 step that closes an issue also leaves it open when a newer run has written on it: it reads
 the newest run id the issue's body and comments name, since a run id only grows, and

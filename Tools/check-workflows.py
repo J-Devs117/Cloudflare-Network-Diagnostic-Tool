@@ -227,10 +227,11 @@ guarded by `if: success()` must close it
 again, or the issue outlives the fault it describes. Both steps find the issue by one
 title, kept in a job-level `AUDIT_ISSUE` each step must read: a copy in a step is a second
 place to edit, and one character apart leaves the closer looking for an issue nobody filed.
-The lookup takes the author as well — any login naming the `github-actions` app, since
-that app's login renders more than one way — because a participant can file an issue with
-the audit's title, and a title alone would hand that issue the report, or close it as the
-audit's own.
+The lookup takes the author as well — one of the three logins the `github-actions` app
+renders as, since that login renders more than one way — because a participant can file an
+issue with the audit's title, and a title alone would hand that issue the report, or close
+it as the audit's own; a substring test accepts a login that merely holds the name, which
+is a login a participant can register.
 Both steps must also set `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}` in their own env, since
 `gh` with no token refuses the write and the failure it exists to report reaches nobody,
 and the reporter must name `GH_REPO: ${{ github.repository }}` as well, since a failed
@@ -246,7 +247,9 @@ that files nothing. A step that files also prints, when that lookup keeps none, 
 of the open issue holding the title it searched for and the sentence saying the author test
 dropped it, pinned whole as `ISSUE_MISS_LOGINS` right after the lookup, because that test
 is a guess about how one login renders: the next miss then names the form `gh` printed
-instead of costing another guess at it. Each claim the issue opens with also names how the run was started —
+instead of costing another guess at it. That line also tells a listing that failed from a
+page that held no issue, since an empty answer to a refused read would name the wrong
+cause. Each claim the issue opens with also names how the run was started —
 `scheduled`, `push-triggered` or `dispatch-triggered`, from `github.event_name` in one
 `trigger` value — rather than calling every run scheduled, which is what a push to `main`
 and a hand dispatch used to be filed as; a body composed in a Tools script is handed the
@@ -1493,18 +1496,26 @@ ERREXIT = re.compile(r"(?:^|\s)(?:-[A-Za-z]*e[A-Za-z]*|-o\s+errexit|--errexit)\b
 # that stripped comments and split commands read prose as code; here every line of a step
 # that names the command must be this line, so a comment cannot stand in for it and a second
 # lookup is never covered by the first one's arguments. The lookup also takes the author:
-# a login naming the `github-actions` app, which is the account both steps write as, and a
-# participant can file an issue with the audit's own title, so a title alone would hand
-# that issue the report — or close it as the audit's. The test is `test("github-actions")`
-# rather than an equality, because that app's login renders more than one way: an equality
-# on `github-actions[bot]` matched until 2026-12-14, and on that day every issue step filed
-# a second issue instead of refreshing the one it had filed. The author is part of the
+# one of the logins the `github-actions` app renders as, which is the account both steps
+# write as, and a participant can file an issue with the audit's own title, so a title alone
+# would hand that issue the report — or close it as the audit's. The test names the three
+# renderings one by one rather than matching a substring: `github-actions[bot]` is what gh
+# printed until 2026-12-14, on which every issue step filed a second issue, `app/` is the
+# prefix other workflows here accept for the same app, and the bare slug is the third form.
+# A substring test would also accept a login such as `example-github-actions`, which a
+# participant can register; an issue under the audit's title filed by that account would
+# then take the report, and a pass would close it as the audit's. The author is part of the
 # pinned line, so a step that reads the title alone does not carry the lookup the rule
 # judged.
+ISSUE_AUTHOR = (
+    '(.author.login == \\"github-actions[bot]\\" '
+    'or .author.login == \\"app/github-actions\\" '
+    'or .author.login == \\"github-actions\\")'
+)
 ISSUE_LOOKUP = (
     "number=$(gh issue list --state open --limit 1000 --json number,title,author "
-    '--jq ".[] | select(.title == \\"$AUDIT_ISSUE\\" and (.author.login // '
-    '\\"\\" | test(\\"github-actions\\"))) | .number" | head -1)'
+    '--jq ".[] | select(.title == \\"$AUDIT_ISSUE\\" and ' + ISSUE_AUTHOR
+    + ') | .number" | head -1)'
 )
 # What a step that files prints when the lookup above finds nothing, in one line: the open
 # issue that holds the title it searched for, the login that filed it, and the sentence
@@ -1515,21 +1526,25 @@ ISSUE_LOOKUP = (
 # page with the same limit, so the login printed here is the form to read. It prints that
 # one issue and not every open one, because the title is what the lookup searched for and a
 # list buries it. It is pinned whole and sits right after the lookup, so `$number` is the
-# one that lookup set. The `|| true` keeps a refused listing from stopping the step before
-# it files the issue: this line reports the miss, and the filing is what the step is for.
+# one that lookup set. The read sits inside an `if`, so a refused listing is neither an
+# empty page nor a stop before the filing: it prints a sentence of its own, and the step
+# still files. A line that printed "no open issue has the title" over a failed read would
+# name the wrong cause, which is the silence this line exists to end.
 def issue_miss_logins(title):
     """The miss diagnostic for a step whose lookup searches the `title` variable."""
 
     searched = "$" + title
     return (
         'if [ -z "$number" ]; then '
-        "titled=$(gh issue list --state open --limit 1000 --json number,title,author "
+        "if titled=$(gh issue list --state open --limit 1000 --json number,title,author "
         '--jq "first(.[] | select(.title == \\"' + searched + '\\") '
-        '| \\"#\\(.number) by \\(.author.login // \\"no author\\")\\")") || true; '
+        '| \\"#\\(.number) by \\(.author.login // \\"no author\\")\\")"); then '
         "if [ -n \"$titled\" ]; then printf 'an open issue has the title the lookup "
         "searched for: %s, and the author test dropped it\\n' \"$titled\"; "
         "else printf 'no open issue has the title the lookup searched for: %s\\n' "
-        '"' + searched + '"; fi; fi'
+        '"' + searched + "\"; fi; "
+        "else printf 'the issue listing failed, so this step cannot explain the miss\\n'; "
+        "fi; fi"
     )
 
 
@@ -3953,11 +3968,11 @@ def check_scheduled_audit(label, data, audit, sources=None):
     issue on a pass, the report of a fixed fault stays open and is read as current; and
     since both steps find the issue by its title and by the account that filed it, that
     title lives once in the job-level `AUDIT_ISSUE`, which each step must read, so neither
-    can carry its own copy a character away from the other's; the account is any login
-    naming the `github-actions` app, the one both steps write as, matched through
-    `test("github-actions")` since that login renders more than one way; a participant can
-    file an issue with the audit's title, and a lookup that read the title alone would
-    write to it;
+    can carry its own copy a character away from the other's; the account is one of the
+    three logins the `github-actions` app renders as — the one both steps write as — named
+    one by one, since that login renders more than one way and a substring test would
+    accept a participant's login that only holds the name; a participant can file an issue
+    with the audit's title, and a lookup that read the title alone would write to it;
     and each must set `GH_TOKEN` to `${{ secrets.GITHUB_TOKEN }}`,
     because an unauthenticated `gh` refuses the write and the issue is never filed or never
     closed; and each must run under `set -o pipefail`, since both read the issue number out
@@ -3971,7 +3986,8 @@ default of 30, since the listing is the 30 newest issues and an audit issue open
     step that files on a missing issue prints the login of the open issue holding its title
     and says the author test dropped it, pinned whole as `ISSUE_MISS_LOGINS` right after the
     lookup, so the next miss names the form `gh` printed instead of costing another guess
-    at it; and a
+    at it; that line also prints a sentence of its own when the listing itself fails, so an
+    empty answer to a refused read is not read as an empty page; and a
 reporter that writes its own body must cap what it quotes through `ISSUE_CAP`, since a body
 past 65,536 characters is refused with a 422 that files nothing.
 
@@ -5112,19 +5128,32 @@ past 65,536 characters is refused with a 422 that files nothing.
                     f"{label}: the step that files the escalation never reads ${title}, "
                     "so the issue it looks up is not the one it files"
                 )
-            elif any(
+            else:
                 # Every lookup the step makes, not the diagnostic that reads the same page
                 # after one: that line carries the limit too, so a search of the whole
                 # script would still pass a lookup that fell back to the 30-newest page.
-                "--limit 1000" not in line
-                for line in escalating.splitlines()
-                if line.lstrip().startswith("number=$(gh issue list")
-            ):
-                fail(
-                    f"{label}: the escalation lookup does not pass `--limit 1000`, so a "
-                    "full issue list reads as \"no issue open\" and the escalation is "
-                    "filed again on every run"
-                )
+                # The lookups must be there at all: a step whose two assignments are gone
+                # leaves `$number` empty on every run, and the branch below then files a
+                # new issue each time, which is the fault the limit check names by another
+                # route.
+                lookups = [
+                    line
+                    for line in escalating.splitlines()
+                    if line.lstrip().startswith("number=$(gh issue list")
+                ]
+                if not lookups:
+                    fail(
+                        f"{label}: the step that files the escalation makes no "
+                        "`gh issue list` lookup, so `$number` is empty on every run and "
+                        "the branch that files adds a new issue each time — the "
+                        "repetition the deadline exists to end"
+                    )
+                elif any("--limit 1000" not in line for line in lookups):
+                    fail(
+                        f"{label}: the escalation lookup does not pass `--limit 1000`, so "
+                        "a full issue list reads as \"no issue open\" and the escalation "
+                        "is filed again on every run"
+                    )
             if ISSUE_MISS_LOGINS_DEADLINE not in escalating:
                 fail(
                     f"{label}: the step that files the escalation does not print the "

@@ -203,8 +203,8 @@ jobs:
           # left alone when they do not — one issue that names the current set, and no
           # comment per run.
           findings=$(sed -n 's/^    //p' verify-release-audit-issue.md)
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login // \"\" | test(\"github-actions\"))) | .number" | head -1)
-          if [ -z "$number" ]; then titled=$(gh issue list --state open --limit 1000 --json number,title,author --jq "first(.[] | select(.title == \"$AUDIT_ISSUE\") | \"#\(.number) by \(.author.login // \"no author\")\")") || true; if [ -n "$titled" ]; then printf 'an open issue has the title the lookup searched for: %s, and the author test dropped it\n' "$titled"; else printf 'no open issue has the title the lookup searched for: %s\n' "$AUDIT_ISSUE"; fi; fi
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number" | head -1)
+          if [ -z "$number" ]; then if titled=$(gh issue list --state open --limit 1000 --json number,title,author --jq "first(.[] | select(.title == \"$AUDIT_ISSUE\") | \"#\(.number) by \(.author.login // \"no author\")\")"); then if [ -n "$titled" ]; then printf 'an open issue has the title the lookup searched for: %s, and the author test dropped it\n' "$titled"; else printf 'no open issue has the title the lookup searched for: %s\n' "$AUDIT_ISSUE"; fi; else printf 'the issue listing failed, so this step cannot explain the miss\n'; fi; fi
           if [ -z "$number" ]; then
             gh issue create --title "$AUDIT_ISSUE" --body-file verify-release-audit-issue.md
           else
@@ -231,7 +231,7 @@ jobs:
           # The lookup reads the same page: without a limit of its own, `gh` answers with
           # the 30 newest issues, the audit issue falls off that page, and this step closes
           # nothing while staying green.
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login // \"\" | test(\"github-actions\"))) | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number" | head -1)
           # A pass proves only its own checkout. An older run on `main` can finish after a
           # newer one has reported a failure, and closing here would take that report away:
           # every body and comment this workflow writes names the run that wrote it, and a
@@ -262,7 +262,7 @@ jobs:
           # same lookup by the drill title, which is this step's second, and the same read of
           # the newest report: an issue a newer run has written on stays open here too.
           AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login // \"\" | test(\"github-actions\"))) | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number" | head -1)
           if [ -n "$number" ]; then
             read_runs "$number"
             if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then

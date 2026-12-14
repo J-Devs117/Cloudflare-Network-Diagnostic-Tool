@@ -181,9 +181,11 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   that row's issue open over a fault already fixed, and both issue steps must read the
   job-level `AUDIT_ISSUE`, since the title is the only thing either uses to find the issue
   and a copy in one step would be a second place to drift from, and the lookup also takes
-  the author, any login naming the `github-actions` app, the account both steps write as,
-  because an issue a participant files under the audit's title is neither written to nor
-  closed as the audit's, and both must set
+  the author, one of the three logins the `github-actions` app renders as —
+  `github-actions[bot]`, `app/github-actions` and `github-actions` — the account both steps
+  write as, named one by one because a substring test would accept a participant's login
+  that only holds the name, and an issue a participant files under the audit's title is
+  neither written to nor closed as the audit's, and both must set
   `GH_TOKEN` to `${{ secrets.GITHUB_TOKEN }}` in their own env, since an unauthenticated
   `gh` refuses the write and the issue would be neither filed nor closed, and the reporter
   names `GH_REPO` from the context as well, since a failed checkout leaves `gh` no `origin`
@@ -198,7 +200,8 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   than standing in for it, and a step that files prints, when its lookup keeps none, the
   login of the one open issue holding the title it searched for and the sentence saying the
   author test dropped it, pinned whole as `ISSUE_MISS_LOGINS` right after the lookup, so the
-  next miss names the form `gh` printed rather than costing another guess,
+  next miss names the form `gh` printed rather than costing another guess, and a listing
+  that fails gets a sentence of its own rather than reading as an empty page,
   and every step that can close an issue reads the newest run id
   the issue names and leaves it open when a newer run wrote there, so an older pass cannot
   close a newer report, and the reporter refreshes

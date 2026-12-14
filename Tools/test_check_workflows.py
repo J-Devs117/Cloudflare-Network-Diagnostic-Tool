@@ -3543,8 +3543,37 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
         # filed under the audit's own title is neither commented on nor closed as the
         # audit's. A step that reads the title alone does not carry the line the rule judged.
         run = self.reporter()["run"].replace(
-            ' and (.author.login // \\"\\" | test(\\"github-actions\\"))', "", 1
+            " and " + check_workflows.ISSUE_AUTHOR, "", 1
         )
+        self.assert_fails(
+            self.workflow(env=self.token(), reporter=self.reporter(run=run)),
+            "must find the issue through exactly one `gh issue list` line",
+        )
+
+    def test_a_lookup_that_accepts_any_login_holding_the_name_fails(self):
+        # `test("github-actions")` accepts `example-github-actions`, a login a participant
+        # can register. An issue under the audit's title filed by that account would take
+        # the report, and a pass would close it as the audit's. The pinned line names the
+        # three logins the app renders as, and nothing else.
+        run = self.reporter()["run"].replace(
+            check_workflows.ISSUE_AUTHOR,
+            '(.author.login // \\"\\" | test(\\"github-actions\\"))',
+            1,
+        )
+        self.assert_fails(
+            self.workflow(env=self.token(), reporter=self.reporter(run=run)),
+            "must find the issue through exactly one `gh issue list` line",
+        )
+
+    def test_a_diagnostic_that_reads_a_failed_listing_as_empty_fails(self):
+        # A refused listing prints nothing, and a line that reads that silence as "no open
+        # issue" names the wrong cause. The pinned line tests the read and prints a sentence
+        # of its own for it, so a line without that sentence is not the line the rule judged.
+        line = MISS.replace(
+            "the issue listing failed, so this step cannot explain the miss",
+            "no open issue has the title the lookup searched for",
+        )
+        run = self.reporter()["run"].replace(MISS, line, 1)
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run)),
             "must find the issue through exactly one `gh issue list` line",
@@ -5072,6 +5101,23 @@ class DeadlineEscalationRule(unittest.TestCase):
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("--limit 1000", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_step_with_no_escalation_lookup_fails(self):
+        # The limit check reads the lookups the step makes, so removing both assignments
+        # would leave nothing to fail: `$number` is then empty on every run, and the branch
+        # that files adds a new issue each time. The lookup has to be there before its
+        # arguments can be judged.
+        data = self.shipped()
+        step = self.escalator(data)
+        step["run"] = "\n".join(
+            line
+            for line in step["run"].splitlines()
+            if not line.lstrip().startswith("number=$(gh issue list")
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("makes no `gh issue list` lookup", problems[0])
 
     @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
     def test_a_step_without_a_token_fails(self):
