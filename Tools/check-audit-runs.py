@@ -1652,6 +1652,31 @@ def scheduled_note(name, body, problem):
     return f"{name}: {count} runs created by `{SCHEDULE}` so far"
 
 
+def scan_record_note(name, run, problem, now):
+    """The record line for the weekly scan: what its own cron did, aged.
+
+    A record, not a judgment. The scan's line is aged from its newest success of any
+    trigger, so a dispatch that succeeds clears it; without this line a cron that has
+    stopped firing would leave no mark at all. The run read here is the newest one
+    `schedule` created, whatever it concluded, so a red cron is still an age. An answer
+    that cannot be read prints as such and changes nothing, as every other record does.
+    """
+    if problem:
+        return f"{name}: the runs `schedule` created could not be read ({problem})"
+    if run is None:
+        return f"{name}: no run created by `schedule` so far"
+    moment = moment_of(run)
+    if moment is None:
+        return f"{name}: the newest run `schedule` created carries no readable date"
+    age = (now - moment).total_seconds() / 3600.0
+    conclusion = run.get("conclusion")
+    by = f", {conclusion}" if isinstance(conclusion, str) and conclusion else ""
+    return (
+        f"{name}'s `schedule` last fired {age:.1f}h ago "
+        f"({moment.strftime(STAMP)}{by})"
+    )
+
+
 def ask(url, token=None):
     """The parsed body, or None and why there is none.
 
@@ -2529,6 +2554,24 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             file=sys.stderr,
         )
     elif not args.dispatch_stale:
+        # The record line: what the cron itself has done, aged whatever its newest run
+        # concluded. A reading and never a failure — the line the scan is judged by is
+        # cleared by a successful dispatch, so a cron that has stopped firing would leave
+        # no mark in this log without it. Asked before the success lookup, so an answer
+        # this cannot read there cannot hide the cron's own age.
+        scan_body, scan_trouble = (request or ask)(
+            schedule_runs_url(args.repo, CODEQL_WORKFLOW), token
+        )
+        if scan_trouble is None and not isinstance(scan_body, dict):
+            scan_trouble = (
+                "api.github.com returned something this cannot read (not a JSON object)"
+            )
+        print(
+            "record "
+            + scan_record_note(
+                CODEQL_WORKFLOW, newest_run(scan_body), scan_trouble, moment_now
+            )
+        )
         codeql_body, codeql_trouble = (request or ask)(
             runs_url(args.repo, CODEQL_WORKFLOW, args.ref), token
         )

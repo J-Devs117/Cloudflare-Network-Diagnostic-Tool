@@ -88,7 +88,10 @@ against the same queries and advisory data, which is why it is a repair here. A 
 failed is not a success, so it does not clear it, and the lookup asks for `status=success` on
 the judged branch so a page of red runs cannot stand in. Any `--max-age-hours` leaves the
 weekly bound where it is, and a workflow with no successful run at all is aged from its own
-start point: `waiting` until its first slot plus the bound, then a failure.
+start point: `waiting` until its first slot plus the bound, then a failure. The cron keeps a
+record line of its own beside that verdict: the newest run `schedule` created is printed with
+its age, whatever it concluded and whatever the line above says, so a dispatch that clears
+the scan leaves a stopped cron visible without failing anything.
 
 The start point is not the nightly's alone. `SCHEDULE_SINCE` records when each other
 `schedule:` reached `main`, and the first slot of the cron each workflow carries is read
@@ -1017,9 +1020,15 @@ class Running(unittest.TestCase):
         urls = [url for url, _ in seen]
         self.assertEqual(
             len(urls),
-            20,
+            21,
             "five successes, five counts, the tip of main, five run lookups, the "
-            "nightly, the weekly scan, and the two schedules with no watch of their own",
+            "nightly, the weekly scan and its own cron record, and the two schedules "
+            "with no watch of their own",
+        )
+        self.assertIn(
+            "https://api.github.com/repos/owner/name/actions/workflows/codeql.yml/runs"
+            "?event=schedule&per_page=1",
+            urls,
         )
         self.assertIn(
             "https://api.github.com/repos/owner/name/actions/workflows/ci.yml/runs"
@@ -1521,6 +1530,60 @@ class Weekly(unittest.TestCase):
         self.assertIn("/workflows/codeql.yml/runs?branch=main&status=success", url)
         self.assertNotIn("event=", url)
         self.assertTrue(url.endswith(self.LOOKUP))
+
+    def test_the_cron_is_recorded_even_when_a_dispatch_clears_the_line(self):
+        # A dispatch success clears the scan's line, so the cron's own age is a record: it
+        # is printed with the newest `schedule` run's age whatever that run concluded, and
+        # neither a stopped cron nor an answer that cannot be read fails the run.
+        stopped = {
+            "total_count": 1,
+            "workflow_runs": [
+                {
+                    "event": "schedule",
+                    "conclusion": "failure",
+                    "updated_at": ago(215),
+                }
+            ],
+        }
+        dispatch = {
+            "total_count": 1,
+            "workflow_runs": [
+                {
+                    "event": "workflow_dispatch",
+                    "conclusion": "success",
+                    "updated_at": ago(2),
+                }
+            ],
+        }
+        status, out, err = run_main(
+            request=self.weekly(
+                **{
+                    self.LOOKUP: (dispatch, None),
+                    "codeql.yml/runs?event=schedule": (stopped, None),
+                }
+            )
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(err, "")
+        self.assertIn("record codeql.yml's `schedule` last fired 215.0h ago", out)
+        self.assertIn(", failure", out)
+        status, out, err = run_main(
+            request=self.weekly(
+                **{
+                    "codeql.yml/runs?event=schedule": (
+                        None,
+                        "api.github.com answered HTTP 500",
+                    ),
+                }
+            )
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(err, "")
+        self.assertIn(
+            "record codeql.yml: the runs `schedule` created could not be read "
+            "(api.github.com answered HTTP 500)",
+            out,
+        )
 
     def test_a_schedule_that_never_fired_waits_rather_than_failing(self):
         status, out, err = run_main(
