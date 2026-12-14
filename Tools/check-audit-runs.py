@@ -741,10 +741,10 @@ def dispatchable(name, directory=WORKFLOWS):
 def newest_run(body):
     """The run the API answered as its newest, or None when it carries none.
 
-    Both callers ask for one run — `status=success` for an audit's last success,
-    `event=schedule` for the nightly — so the first entry is the one to read. `total_count`
-    is not trusted on its own: a body that says 0 while carrying a run would otherwise
-    read as a workflow that has never run.
+    Every caller asks for one run — `status=success` for an audit's last success,
+    `event=schedule` for a cron's own fire, on the nightly or the weekly scan — so the first
+    entry is the one to read. `total_count` is not trusted on its own: a body that says 0
+    while carrying a run would otherwise read as a workflow that has never run.
     """
     runs = body.get("workflow_runs") if isinstance(body, dict) else None
     if not isinstance(runs, list) or not runs:
@@ -757,7 +757,7 @@ def newest_success(body):
     """The newest run a `branch=main&status=success&per_page=1` lookup answered, or None.
 
     The same read as `newest_run`, named for the question its caller asks: an audit's age
-    is measured from its last success, where the nightly's is measured from the newest run
+    is measured from its last success, where a cron's own is measured from the newest run
     its `schedule` created, whatever conclusion that run reached.
     """
     return newest_run(body)
@@ -2560,9 +2560,7 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             file=sys.stderr,
         )
     elif not args.dispatch_stale:
-        # The cron's own firing, recorded beside the line it does not judge: a dispatch
-        # success clears that line, so a stopped cron would leave no mark without this.
-        # Asked first, so an unreadable success answer cannot hide it.
+        # Asked before the success lookup, so an unreadable answer there cannot hide it.
         scan_body, scan_trouble = (request or ask)(
             schedule_runs_url(args.repo, CODEQL_WORKFLOW), token
         )
