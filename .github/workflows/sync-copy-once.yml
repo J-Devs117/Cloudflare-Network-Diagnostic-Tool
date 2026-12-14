@@ -1,0 +1,31 @@
+name: Sync the runbook copies once
+
+on:
+  push:
+    paths:
+      - .github/workflows/sync-copy-once.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: docs/workers-builds-copies-sync
+      - name: Copy the runbook into docs/copies and push
+        run: |
+          set -eu
+          cp docs/Workers-Builds.md docs/copies/Workers-Builds.md
+          if git diff --quiet -- docs/copies/Workers-Builds.md; then
+            echo "the copy already agrees; nothing to commit"
+            exit 0
+          fi
+          git config user.name "Freebuff"
+          git config user.email "freebuff@users.noreply.github.com"
+          git add docs/copies/Workers-Builds.md
+          git commit -m "docs: copy the 2026-12-14 runbook reading into docs/copies"
+          git push origin HEAD:docs/workers-builds-copies-sync
