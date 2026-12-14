@@ -77,6 +77,14 @@ jobs:
       - name: Resolve the version
         shell: bash
         run: |
+          # A dispatch input is text a person can type, and `gh` reads a leading `-` as an
+          # option: `--repo=other/repo` would download and verify another repository's
+          # release. The same expression release.yml applies to a real tag, so only a
+          # vMAJOR.MINOR.PATCH name reaches `gh`.
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid release tag: ${RELEASE_TAG} (expected vMAJOR.MINOR.PATCH with no suffix)" >&2
+            exit 1
+          fi
           echo "VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
           echo "Verifying published release ${RELEASE_TAG}"
 
@@ -131,6 +139,14 @@ jobs:
       - name: Resolve the version
         shell: bash
         run: |
+          # A dispatch input is text a person can type, and `gh` reads a leading `-` as an
+          # option: `--repo=other/repo` would download and verify another repository's
+          # release. The same expression release.yml applies to a real tag, so only a
+          # vMAJOR.MINOR.PATCH name reaches `gh`.
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid release tag: ${RELEASE_TAG} (expected vMAJOR.MINOR.PATCH with no suffix)" >&2
+            exit 1
+          fi
           echo "VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
           echo "Verifying published release ${RELEASE_TAG}"
 
