@@ -1565,8 +1565,11 @@ class Weekly(unittest.TestCase):
         )
         self.assertEqual(status, 0)
         self.assertEqual(err, "")
-        self.assertIn("record codeql.yml's `schedule` last fired 215.0h ago", out)
-        self.assertIn(", failure", out)
+        self.assertIn(
+            "record codeql.yml's `schedule` last fired 215.0h ago "
+            f"({ago(215)}, failure)",
+            out,
+        )
         status, out, err = run_main(
             request=self.weekly(
                 **{

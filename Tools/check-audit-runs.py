@@ -1652,7 +1652,7 @@ def scheduled_note(name, body, problem):
     return f"{name}: {count} runs created by `{SCHEDULE}` so far"
 
 
-def scan_record_note(name, run, problem, now):
+def scan_record_note(name, body, problem, now):
     """The record line for the weekly scan: what its own cron did, aged.
 
     A record, not a judgment. The scan's line is aged from its newest success of any
@@ -1663,6 +1663,12 @@ def scan_record_note(name, run, problem, now):
     """
     if problem:
         return f"{name}: the runs `schedule` created could not be read ({problem})"
+    if not isinstance(body, dict):
+        return (
+            f"{name}: the runs `schedule` created could not be read "
+            "(not a JSON object)"
+        )
+    run = newest_run(body)
     if run is None:
         return f"{name}: no run created by `schedule` so far"
     moment = moment_of(run)
@@ -2530,7 +2536,7 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
     # this is not about a tip going unjudged — it is the only run that re-reads unchanged
     # code, and nothing else would report it stopping. The run aged is the workflow's newest
     # success of any trigger, so a dispatch that read the same code against the same queries
-    # clears this line; the cron's own firing is the press's question, not this one.
+    # clears this line. The cron's own firing is recorded below, not judged here.
     codeql = ""
     codeql_clause = ""
     # The bound is read from the cron this workflow carries now, so a schedule edited to a
@@ -2554,23 +2560,15 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             file=sys.stderr,
         )
     elif not args.dispatch_stale:
-        # The record line: what the cron itself has done, aged whatever its newest run
-        # concluded. A reading and never a failure — the line the scan is judged by is
-        # cleared by a successful dispatch, so a cron that has stopped firing would leave
-        # no mark in this log without it. Asked before the success lookup, so an answer
-        # this cannot read there cannot hide the cron's own age.
+        # The cron's own firing, recorded beside the line it does not judge: a dispatch
+        # success clears that line, so a stopped cron would leave no mark without this.
+        # Asked first, so an unreadable success answer cannot hide it.
         scan_body, scan_trouble = (request or ask)(
             schedule_runs_url(args.repo, CODEQL_WORKFLOW), token
         )
-        if scan_trouble is None and not isinstance(scan_body, dict):
-            scan_trouble = (
-                "api.github.com returned something this cannot read (not a JSON object)"
-            )
         print(
             "record "
-            + scan_record_note(
-                CODEQL_WORKFLOW, newest_run(scan_body), scan_trouble, moment_now
-            )
+            + scan_record_note(CODEQL_WORKFLOW, scan_body, scan_trouble, moment_now)
         )
         codeql_body, codeql_trouble = (request or ask)(
             runs_url(args.repo, CODEQL_WORKFLOW, args.ref), token
