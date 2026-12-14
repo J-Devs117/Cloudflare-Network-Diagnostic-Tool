@@ -1524,18 +1524,27 @@ ISSUE_AUTHOR = (
     'or .author.login == \\"app/github-actions\\" '
     'or .author.login == \\"github-actions\\")'
 )
-def issue_lookup(title, *, json_title=False):
+ISSUE_LOOKUP_ASSIGN = "number=$(gh issue list"
+ISSUE_LIST_ARGS = "--state open --limit 1000 --json number,title,author"
+
+
+def issue_title_literal(title, json_title):
+    """Shell expansion for the title in a jq expression."""
+    return "$" + json_title if json_title else '\\"$' + title + '\\"'
+
+
+def issue_lookup(title, *, json_title=None):
     """The pinned lookup for a step whose search reads the `title` variable."""
 
-    literal = "$" + title if json_title else '\\"$' + title + '\\"'
+    literal = issue_title_literal(title, json_title)
     return (
-        "number=$(gh issue list --state open --limit 1000 --json number,title,author "
+        f"{ISSUE_LOOKUP_ASSIGN} {ISSUE_LIST_ARGS} "
         '--jq ".[] | select(.title == ' + literal + ' and ' + ISSUE_AUTHOR
         + ') | .number" | head -1)'
     )
 
 
-ISSUE_LOOKUP = issue_lookup("AUDIT_ISSUE")
+ISSUE_LOOKUP = issue_lookup(AUDIT_TITLE)
 # What a step that files prints when the lookup above finds nothing, in one line: the open
 # issue that holds the title it searched for, the login that filed it, and the sentence
 # saying the author test is what dropped it. The author test is a guess about how one login
@@ -1552,11 +1561,10 @@ ISSUE_LOOKUP = issue_lookup("AUDIT_ISSUE")
 def issue_miss_logins(title, *, json_title=None):
     """The miss diagnostic for a step whose lookup searches the `title` variable."""
 
-    searched = "$" + title
-    literal = "$" + json_title if json_title else '\\"' + searched + '\\"'
+    literal = issue_title_literal(title, json_title)
     return (
         'if [ -z "$number" ]; then '
-        "if titled=$(gh issue list --state open --limit 1000 --json number,title,author "
+        f"if titled=$(gh issue list {ISSUE_LIST_ARGS} "
         '--jq "first(.[] | select(.title == ' + literal + ') '
         '| \\"#\\(.number) by \\(.author.login // \\"no author\\")\\")"); then '
         "if [ -n \"$titled\" ]; then printf 'an open issue has the title the lookup "
@@ -1571,13 +1579,10 @@ def issue_miss_logins(title, *, json_title=None):
 ISSUE_MISS_LOGINS = issue_miss_logins(AUDIT_TITLE)
 # The release verifier's title includes input from the dispatch or release event.
 RELEASE_TITLE_JSON = """title_json=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')"""
-RELEASE_ISSUE_LOOKUP = issue_lookup("title_json", json_title=True)
+RELEASE_ISSUE_LOOKUP = issue_lookup(AUDIT_TITLE, json_title="title_json")
 RELEASE_ISSUE_MISS_LOGINS = issue_miss_logins(AUDIT_TITLE, json_title="title_json")
-# main-health's three other issues, each with a title of its own: their steps search a
-# different variable, so the line names that one.
+# The deadline escalation check also requires the diagnostic for its own title.
 ISSUE_MISS_LOGINS_DEADLINE = issue_miss_logins("DEADLINE_ISSUE")
-ISSUE_MISS_LOGINS_PR_RUNS = issue_miss_logins("PR_RUNS_ISSUE")
-ISSUE_MISS_LOGINS_DISPATCH = issue_miss_logins("DISPATCH_ISSUE")
 # A pass closes the issue only when no newer run has written on it. An older run can finish
 # after a newer revision has already reported a failure, and closing there would take that
 # report away: every body and comment the audits write names the run that wrote it, and a
@@ -1595,20 +1600,19 @@ ISSUE_REPORTED_RANGE = "length($NF) <= 18 && $NF !~ /^0/"
 # marker is what tells a read that lacks the range from a step with no read at all, so the
 # rule names the right one.
 ISSUE_LAST_RUN_READ = "reported=$(printf '%s"
-ISSUE_LAST_RUN = (
-    "reported=$(printf '%s\\n%s\\n' \"$body\" \"$comments\" | grep -o "
-    "'actions/runs/[0-9]*' | awk -F/ '" + ISSUE_REPORTED_RANGE + " {print $NF}' | "
-    "sort -n | tail -1 || true)"
-)
-# The same read for a step that writes a body of its own: main-health's deadline,
-# pull-request and dispatcher steps compose the text they file in `$body`, so their read
-# keeps the issue's words in `issue_body` and `issue_comments` and leaves that body alone.
-# One read or the other, never neither: both name the newest run the same way.
-ISSUE_LAST_RUN_KEPT = (
-    "reported=$(printf '%s\\n%s\\n' \"$issue_body\" \"$issue_comments\" | grep -o "
-    "'actions/runs/[0-9]*' | awk -F/ '" + ISSUE_REPORTED_RANGE + " {print $NF}' | "
-    "sort -n | tail -1 || true)"
-)
+
+
+def issue_last_run(body, comments):
+    return (
+        f"""{ISSUE_LAST_RUN_READ}\\n%s\\n' "${body}" "${comments}" | grep -o """
+        f"'actions/runs/[0-9]*' | awk -F/ '{ISSUE_REPORTED_RANGE} {{print $NF}}' | "
+        "sort -n | tail -1 || true)"
+    )
+
+
+ISSUE_LAST_RUN = issue_last_run("body", "comments")
+# The steps that compose a body to file read the existing issue into separate variables.
+ISSUE_LAST_RUN_KEPT = issue_last_run("issue_body", "issue_comments")
 ISSUE_LAST_RUN_FORMS = (ISSUE_LAST_RUN, ISSUE_LAST_RUN_KEPT)
 # The id that guard compares against, kept in a shell variable: compared as the expression
 # itself, the value is what shellcheck reads as an invalid number, and an unquoted expansion
@@ -1619,33 +1623,39 @@ ISSUE_RUN_ID = "run_id=${{ github.run_id }}"
 # the guard exists for: the read and the call are two edits, and only the call makes the
 # guard read the issue.
 ISSUE_READ_RUNS = 'read_runs "$number"'
-# The line that sets `$number` from a listing. A closer that closes two issues — a real
-# one and a drill's — has one of these per issue, and `$number` and `$reported` carry both
-# in turn. The call above is what fills `$reported` for the issue just looked up, so each
-# comparison needs the call after its own lookup: one that lost the second call compares
-# the number the first issue's read left behind.
-ISSUE_LOOKUP_ASSIGN = "number=$(gh issue list"
-
-
-def newest_run_calls(script):
-    """The comparisons in `script` with no reader call after their own lookup.
-
-    The call that fills `$reported` is one per issue the closer looks up: a closer with a
-    real issue and a drill issue reads each one before comparing. Judged by the first call
-    alone, a closer that lost the second one passes, and its drill comparison then tests
-    the value the real issue's read left behind.
-    """
-
-    lookups = [m.start() for m in re.finditer(re.escape(ISSUE_LOOKUP_ASSIGN), script)]
-    calls = [m.start() for m in re.finditer(re.escape(ISSUE_READ_RUNS), script)]
-    lost = []
-    for guard in re.finditer(re.escape(ISSUE_NEWER_REPORT), script):
-        call = max((pos for pos in calls if pos < guard.start()), default=-1)
-        lookup = max((pos for pos in lookups if pos < guard.start()), default=-1)
-        if call < 0 or call < lookup:
-            lost.append(guard.group(0))
-    return lost
 ISSUE_NEWER_REPORT = 'if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then'
+
+ISSUE_FRESHNESS_MARKERS = re.compile(
+    "|".join(map(re.escape, (ISSUE_LOOKUP_ASSIGN, ISSUE_READ_RUNS, ISSUE_NEWER_REPORT)))
+)
+
+
+def newest_run_problems(script, messages):
+    """Yield missing freshness checks in diagnostic order."""
+    if ISSUE_LAST_RUN_READ in script and ISSUE_REPORTED_RANGE not in script:
+        yield messages["unbounded"]
+    if not any(form in script for form in ISSUE_LAST_RUN_FORMS):
+        yield messages["unread"]
+    if ISSUE_RUN_ID not in script:
+        yield messages["uncompared"]
+    if ISSUE_NEWER_REPORT not in script:
+        yield messages["unguarded"]
+        return
+
+    # Each lookup invalidates the previous read, including when a step handles a drill
+    # issue after the real one. A comparison must use the read for the current issue.
+    read_current = False
+    for match in ISSUE_FRESHNESS_MARKERS.finditer(script):
+        marker = match.group()
+        if marker == ISSUE_LOOKUP_ASSIGN:
+            read_current = False
+        elif marker == ISSUE_READ_RUNS:
+            read_current = True
+        elif not read_current:
+            yield messages["uncalled"]
+            return
+
+
 # The cap a reporter that writes its own body applies to what it quotes, pinned as the three
 # lines it is. `Tools/cap-issue-body.sh` keeps the first lines of the output, each cut to a
 # width, and says what it left out, because a body past 65,536 characters is refused with a
@@ -3148,30 +3158,8 @@ def check_verify_report(label, data):
             "one lookup pinned as `RELEASE_ISSUE_LOOKUP` (--limit 1000), so a full issue list "
             "leaves the report open"
         )
-    # The title is the tag's, but a pass proves only its own run: an older verification of
-    # the same tag can finish after a newer one has reported a failure, and a close there
-    # takes that report away. Every body and comment this workflow writes names the run
-    # that wrote it, and a run id only grows, so the newest id the issue names is what the
-    # closer compares with its own.
-    # The id the guard compares comes from text anyone can write on the issue, and Bash's
-    # `-gt` compares 64-bit integers: a value past them makes the test fail, and a failed
-    # test is false, so the guard takes its close branch and closes the report a newer run
-    # wrote. The read must drop what it cannot compare, and the program pinned as
-    # `ISSUE_REPORTED_RANGE` is what does it.
-    if ISSUE_LAST_RUN_READ in closed and ISSUE_REPORTED_RANGE not in closed:
-        return fail(f"{label}: the step that closes the issue {NEWEST_RUN['unbounded']}")
-    for forms, lost in (
-        (ISSUE_LAST_RUN_FORMS, NEWEST_RUN["unread"]),
-        ((ISSUE_RUN_ID,), NEWEST_RUN["uncompared"]),
-        ((ISSUE_NEWER_REPORT,), NEWEST_RUN["unguarded"]),
-    ):
-        if not any(form in closed for form in forms):
-            return fail(f"{label}: the step that closes the issue {lost}")
-    # The read is a function, and the call after its own lookup is what fills
-    # `$reported`: a call after the comparison, or none at all, leaves the guard testing a
-    # value the last statement left there.
-    if newest_run_calls(closed):
-        return fail(f"{label}: the step that closes the issue {NEWEST_RUN['uncalled']}")
+    for problem in newest_run_problems(closed, NEWEST_RUN):
+        return fail(f"{label}: the step that closes the issue {problem}")
 
     # The drill is what makes the two steps above reachable on GitHub at all, since the
     # other way is a real broken release on a published tag. It is held to the shape that
@@ -5270,7 +5258,7 @@ past 65,536 characters is refused with a 422 that files nothing.
                 lookups = [
                     line
                     for line in escalating.splitlines()
-                    if line.lstrip().startswith("number=$(gh issue list")
+                    if line.lstrip().startswith(ISSUE_LOOKUP_ASSIGN)
                 ]
                 if not lookups:
                     fail(
@@ -5562,20 +5550,8 @@ past 65,536 characters is refused with a 422 that files nothing.
                 if entry.get("name")
                 else "a step that closes an issue"
             )
-            if ISSUE_LAST_RUN_READ in script and ISSUE_REPORTED_RANGE not in script:
-                fail(f"{label}: {who} {NEWEST_RUN['unbounded']}")
-            for forms, lost in (
-                (ISSUE_LAST_RUN_FORMS, newest["unread"]),
-                ((ISSUE_RUN_ID,), newest["uncompared"]),
-                ((ISSUE_NEWER_REPORT,), newest["unguarded"]),
-            ):
-                if not any(form in script for form in forms):
-                    fail(f"{label}: {who} {lost}")
-            # The read is a function the step calls, once for each issue it looks up: a
-            # step that keeps the call for its real issue and drops the drill's compares
-            # the number the real issue's read left behind.
-            if newest_run_calls(script):
-                fail(f"{label}: {who} {newest['uncalled']}")
+            for problem in newest_run_problems(script, newest):
+                fail(f"{label}: {who} {problem}")
     if len(problems) == before:
         print(
             f"ok {label}: {audit['summary']}, with its own token, reporting its "
