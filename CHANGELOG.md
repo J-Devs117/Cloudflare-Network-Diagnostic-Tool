@@ -23,6 +23,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
   detail is written to stderr only when `CNDT_DEBUG` is set.
 - `Tools/test_check_archive.py` now pins a tampered artefact, after `SHA256SUMS` is
   written, and an invalid checksum at the gate's CLI, beside the valid case.
+- `Tools/check-workflows.py` now fails an `actions/checkout` step that does not set
+  `persist-credentials: false`, so a new workflow cannot put the job's token back into
+  `.git/config`, where every later step can read it. `Tools/test_check_workflows.py`
+  covers a cleared checkout, a missing `with:`, another key alone, a truthy value and a
+  quoted `'false'`, and holds every shipped workflow to the rule. Eight workflows kept
+  the token until this change. This takes the workflow-check count from 30 to 31.
 
 ### Added
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
@@ -60,7 +66,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   green and nothing under it happens. It also reports a mapping that writes one key twice
   at the line of the repeat, because the loader keeps the last and drops the first
   without a word. `Tools/test_check_workflows.py` covers each level, the repeated keys
-  and the shipped workflows. This takes the workflow-check count from 27 to 30.
+  and the shipped workflows. This adds three workflow checks.
 - `Tools/check-workflows.py` now holds the keys under `on:` and under a job's `strategy` to
   the same rule. A misspelled event (`pull_requests:`), a filter GitHub does not read
   (`pull_request: {branch: main}`), a `workflow_dispatch` input key, a `workflow_call`
@@ -1437,7 +1443,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   which are clean today so any finding fails the job. `shellcheck` is installed in the
   job from its pinned release tarball and checked against the asset's SHA-256, so the
   runner image cannot move it
-- `Tools/check-workflows.py` plus a `Validate` step, asserting the 30 rules that fail
+- `Tools/check-workflows.py` plus a `Validate` step, asserting the 31 rules that fail
   silently on GitHub. It fails when `ci.yml`, `codeql.yml`, `dependency-review.yml` or
   `security-scan.yml` puts a `branches`/`branches-ignore` filter back on `pull_request` or
   drops the trigger (a filter only matches a listed base branch, so it skips a pull request

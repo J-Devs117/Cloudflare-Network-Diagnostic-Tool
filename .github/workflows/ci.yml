@@ -230,6 +230,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: *checkout
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: *setup-node
@@ -268,6 +270,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: *checkout
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: *setup-node
@@ -375,6 +379,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: *checkout
+        with:
+          persist-credentials: false
 
       # actionlint from its release tarball, not from `docker://rhysd/actionlint`: this
       # repository's Actions policy allows an action only from a repository the owner

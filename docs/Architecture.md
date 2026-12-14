@@ -147,7 +147,9 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   spellings GitHub accepts, `.yml` and `.yaml`, are enumerated for every generic rule, so
   a renamed file cannot drop out; the named rules keep requiring their exact filenames,
   since callers reach them by path; every pull request
-  triggers a run, every job sets a timeout, every `uses:` is pinned, no `run:` line
+  triggers a run, every job sets a timeout, every `uses:` is pinned, every checkout
+  clears the job token from the clone it made with `persist-credentials: false`, no
+  `run:` line
   hides a continuation character behind whitespace, no bash `run:` block pipes `gh`, `git`,
   `curl`, `npm`, `node`, `python`, `python3`, `pip` or a script run by path — a command
   whose failure the step exists to report — into any second command, `head` or `jq`, `wc`,
