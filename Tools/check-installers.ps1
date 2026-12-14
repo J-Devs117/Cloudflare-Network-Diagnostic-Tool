@@ -221,6 +221,9 @@ function Invoke-OldNodeRefusal {
     }
     finally {
         $env:PATH = $savedPath
+        # The probe exits non-zero on purpose, and `pwsh -Command` reports the last native
+        # exit code. Clear it, or a clean run fails the step after every check passes.
+        $global:LASTEXITCODE = 0
     }
 }
 
