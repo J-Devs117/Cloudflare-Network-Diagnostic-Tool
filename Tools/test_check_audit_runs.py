@@ -1588,6 +1588,22 @@ class Weekly(unittest.TestCase):
             out,
         )
 
+    def test_a_schedule_answer_that_is_not_an_object_is_recorded_as_unreadable(self):
+        # The record line is a reading, so an answer it cannot read is said to be unreadable
+        # and the run still passes: the cron's age is not a verdict here.
+        status, out, err = run_main(
+            request=self.weekly(
+                **{"codeql.yml/runs?event=schedule": (["not an object"], None)}
+            )
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(err, "")
+        self.assertIn(
+            "record codeql.yml: the runs `schedule` created could not be read "
+            "(not a JSON object)",
+            out,
+        )
+
     def test_a_schedule_that_never_fired_waits_rather_than_failing(self):
         status, out, err = run_main(
             request=self.weekly(**{self.LOOKUP: (self.EMPTY, None)})
