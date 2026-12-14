@@ -5438,6 +5438,17 @@ class DeadlineEscalationRule(unittest.TestCase):
         self.assertIn("--limit 1000", problems[0])
 
     @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_lookup_for_another_author_fails(self):
+        data = self.shipped()
+        step = self.escalator(data)
+        step["run"] = step["run"].replace(
+            "github-actions[bot]", "some-other-user", 1
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("name the author", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
     def test_a_step_without_a_token_fails(self):
         data = self.shipped()
         del self.escalator(data)["env"]["GH_TOKEN"]
@@ -5498,6 +5509,17 @@ class PullRequestBodyRule(unittest.TestCase):
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("named nowhere a reader looks", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_lookup_for_another_author_fails(self):
+        data = self.shipped()
+        step = self.filer(data)
+        step["run"] = step["run"].replace(
+            "github-actions[bot]", "some-other-user", 1
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("name the author", problems[0])
 
 
 class CloserClaimRule(unittest.TestCase):
@@ -8522,6 +8544,16 @@ class DispatcherIssueRule(unittest.TestCase):
 
     def test_the_shipped_step_passes(self):
         self.assertEqual(self.failures(self.shipped()), [])
+
+    def test_a_lookup_for_another_author_fails(self):
+        data = self.shipped()
+        step = self.step(data)
+        step["run"] = step["run"].replace(
+            "github-actions[bot]", "some-other-user", 1
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("name the author", problems[0])
 
     def test_a_step_that_does_not_run_the_script_fails(self):
         data = self.shipped()

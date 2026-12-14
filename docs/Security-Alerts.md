@@ -88,11 +88,11 @@ is not any more. Both pull requests are merged, and the fix each row names is th
 commit GitHub put on `main`:
 
 - **`#5`, `#12`** — PR
-  [#215](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0/pull/215),
+  [#215](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/pull/215),
   merged as `57594c0` (2026-12-07): string cells and field names beginning with `=`, `+`,
   `-`, `@`, tab or carriage return are apostrophe-prefixed; numbers are untouched.
 - **`#4`, `#11`** — PR
-  [#220](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0/pull/220),
+  [#220](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/pull/220),
   merged as `d15e635` (2026-12-08): `doh_test` refuses a host that is, or resolves to, a
   loopback, private, link-local, CGNAT or NAT64 range, and no longer follows redirects.
 - **`#7`** — the same commit: Python reads the body against one 5-second deadline instead

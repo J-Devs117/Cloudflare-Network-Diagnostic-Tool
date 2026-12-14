@@ -5,13 +5,13 @@ blank_issues_enabled: false
 
 contact_links:
   - name: Report a security vulnerability
-    url: https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0/security/advisories/new
+    url: https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/security/advisories/new
     about: Please report security issues privately, not as a public issue.
 
   - name: Ask a question or share an idea
-    url: https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0/discussions
+    url: https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/discussions
     about: For usage questions and open-ended discussion, Discussions is a better fit than an issue.
 
   - name: Read the contributing guide
-    url: https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0/blob/main/CONTRIBUTING.md
+    url: https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/blob/main/CONTRIBUTING.md
     about: Setup, local development and the pull request process.

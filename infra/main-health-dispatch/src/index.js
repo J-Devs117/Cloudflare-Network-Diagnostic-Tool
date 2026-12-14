@@ -55,11 +55,13 @@ async function dispatch(env, at) {
     body: JSON.stringify({ ref: REF }),
   });
   if (response.status === 204) {
-    console.log(`dispatched ${WORKFLOW} on ${REF} at ${at.toISOString()}`);
+    console.log(
+      `dispatched ${OWNER}/${REPO} ${WORKFLOW} on ${REF} at ${at.toISOString()}`
+    );
     return;
   }
   const text = (await response.text()).slice(0, 300);
   throw new Error(
-    `could not dispatch ${WORKFLOW} on ${REF}: GitHub answered ${response.status}${text ? `: ${text}` : ""}`
+    `could not dispatch ${OWNER}/${REPO} ${WORKFLOW} on ${REF}: GitHub answered ${response.status}${text ? `: ${text}` : ""}`
   );
 }

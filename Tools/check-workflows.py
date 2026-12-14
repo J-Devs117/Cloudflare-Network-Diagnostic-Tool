@@ -1521,6 +1521,10 @@ ISSUE_LOOKUP = (
     '(.author.login == \\"github-actions[bot]\\" or '
     '.author.login == \\"app/github-actions\\")) | .number" | sort -n | head -1)'
 )
+# The account the audit's issue steps write as. A participant can file an issue with the
+# audit's own title, so a lookup that reads the title alone can write to that issue or close
+# it as the audit's. Every lookup that names an audit issue carries this test.
+ISSUE_AUTHOR = '.author.login == \\"github-actions[bot]\\"'
 # A pass closes the issue only when no newer run has written on it. An older run can finish
 # after a newer revision has already reported a failure, and closing there would take that
 # report away: every body and comment the audits write names the run that wrote it, and a
@@ -4115,6 +4119,26 @@ def audit_body_script(label, body, entry, drill, drift, sources):
             )
 
 
+def require_issue_author(label, script, what):
+    """Every `gh issue list` line in `script` must name the audit's author.
+
+    A participant can file an issue with the audit's own title, so a lookup that reads the
+    title alone can write to that issue or close it as the audit's. The author is part of
+    the lookup, not a comment beside it.
+    """
+    lookups = [line.strip() for line in script.splitlines() if "gh issue list" in line]
+    if not lookups or any(
+        "--json number,title,author" not in line or ISSUE_AUTHOR not in line
+        for line in lookups
+    ):
+        fail(
+            f"{label}: {what} must name the author in every lookup — the real title "
+            "and the drill's — and its script has "
+            f"{len(lookups)} line(s) naming `gh issue list` instead: a title alone can "
+            "write to an issue a participant filed under the audit's title"
+        )
+
+
 def check_dispatcher_issue(label, data, sources=None):
     """The dispatcher watch's issue step, held through the script that composes it.
 
@@ -4163,6 +4187,7 @@ def check_dispatcher_issue(label, data, sources=None):
         )
         return
     reporter = str(call.get("run") or "")
+    require_issue_author(label, reporter, "the step that reports a stopped dispatcher")
     # The invocation and the continuations it is broken across, so an argument named in a
     # comment is not read as one of the step's.
     block = ""
@@ -5409,6 +5434,7 @@ past 65,536 characters is refused with a 422 that files nothing.
                     "full issue list reads as \"no issue open\" and the escalation is "
                     "filed again on every run"
                 )
+            require_issue_author(label, escalating, "the escalation step")
             if 'if [ -z "$number" ]; then' not in escalating:
                 fail(
                     f"{label}: the escalation step files without first checking that no "
@@ -5523,14 +5549,16 @@ past 65,536 characters is refused with a 422 that files nothing.
             and "pr-runs.log" in str(step.get("run") or "")
             and "issue create" in str(step.get("run") or "")
         ):
-            if 'gh issue edit "$number" --body "$body"' not in str(
-                pr_step.get("run") or ""
-            ):
+            pr_script = str(pr_step.get("run") or "")
+            if 'gh issue edit "$number" --body "$body"' not in pr_script:
                 fail(
                     f"{label}: the step that files the pull-request issue leaves an open "
                     "issue's body as it was, so a second head that stalls while the issue "
                     "is open is named nowhere a reader looks"
                 )
+            require_issue_author(
+                label, pr_script, "the step that files the pull-request issue"
+            )
 
     # `gh` with no token refuses the write, so a step that omits it announces nothing and
     # the failure it exists to report never reaches the issue list.
