@@ -846,6 +846,15 @@ jobs:
           # status: without pipefail a refused lookup reads as "no issue open", the step
           # exits 0, and the issue is filed again on the next run.
           set -o pipefail
+          # The same read every closer makes, and for the same reason: a merge whose
+          # message matches closes the issue only when no newer run has written on it, so
+          # a run that finished after a newer report cannot take that report away.
+          run_id=${{ github.run_id }}
+          read_runs() {
+            issue_body=$(gh issue view "$1" --json body --jq '.body')
+            issue_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[].body')
+            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+          }
           problems=$(grep '^FAIL: ' merge-message.log || true)
           state=$(sed -n 's/^state: \([a-z]*\).*/\1/p' merge-message.log | head -1)
           # A drill stages the log this step reads, so it files and keeps an issue of its
@@ -858,7 +867,7 @@ jobs:
             MERGE_MESSAGE_ISSUE="$MERGE_MESSAGE_DRILL_ISSUE"
             drilled='true'
           fi
-          number=$(gh issue list --state open --limit 1000 --json number,title --jq ".[] | select(.title == \"$MERGE_MESSAGE_ISSUE\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$MERGE_MESSAGE_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           if [ -n "$problems" ]; then
             list=$(printf '%s\n' "$problems" | sed 's/^FAIL: /- /')
@@ -886,10 +895,15 @@ jobs:
           elif [ -n "$number" ]; then
             if [ "$state" != 'complete' ]; then
               echo "::notice::the merge message or its rows could not be read on this run, so no mismatch here is not a clear: the merge-message issue stays open for a run that can judge it"
-            elif [ "$drilled" = 'true' ]; then
-              gh issue close "$number" --comment "The main health audit was drilled with simulate_merge_clear on run $run_url: the match it staged was cleared, so the drill's issue closes. No merge message was read by that drill."
             else
-              gh issue close "$number" --comment "The main health audit on run $run_url found the message of the tip of main naming every check row the ruleset requires, so this issue closes. Another merge whose message does not files a new issue."
+              read_runs "$number"
+              if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+                printf 'run %s reported on issue #%s after this run started, so the issue stays open\n' "$reported" "$number"
+              elif [ "$drilled" = 'true' ]; then
+                gh issue close "$number" --comment "The main health audit was drilled with simulate_merge_clear on run $run_url: the match it staged was cleared, so the drill's issue closes. No merge message was read by that drill."
+              else
+                gh issue close "$number" --comment "The main health audit on run $run_url found the message of the tip of main naming every check row the ruleset requires, so this issue closes. Another merge whose message does not files a new issue."
+              fi
             fi
           fi
           # A drill's issue is closed by the next successful run that is not a drill, so one
@@ -897,7 +911,7 @@ jobs:
           # one, by the drill title, and this is the step's second use of it.
           if [ -z "$drilled" ]; then
             MERGE_MESSAGE_ISSUE="$MERGE_MESSAGE_DRILL_ISSUE"
-            number=$(gh issue list --state open --limit 1000 --json number,title --jq ".[] | select(.title == \"$MERGE_MESSAGE_ISSUE\") | .number" | head -1)
+            number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$MERGE_MESSAGE_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
             if [ -n "$number" ]; then
               gh issue close "$number" --comment "A drill's issue is closed by the next successful run that is not a drill: the main health audit on run $run_url judged the message of the tip of main for real, and the drill that filed this staged a mismatch rather than finding one. No message was read by that drill."
             fi

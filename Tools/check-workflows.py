@@ -893,7 +893,7 @@ DRILL_PASS_CLAIM = "A run that passes closes this issue."
 # already reported a failure, and a closer that closes there takes the newer report away.
 # Every step that closes an issue therefore reads the newest run the issue's body and
 # comments name, and closes only when that run is not newer than its own — main-health's
-# four closing steps as well as each audit's pass closer. `unread` is what goes wrong
+# five closing steps as well as each audit's pass closer. `unread` is what goes wrong
 # without the read, `uncompared` without an id to compare against, and `unguarded` without
 # the comparison itself.
 NEWEST_RUN = {

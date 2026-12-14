@@ -3705,6 +3705,7 @@ class MainHealthNewestReportRule(unittest.TestCase):
         "Close the audit issue when the audit passes",
         "File one issue for a non-required check past its deadline",
         "File one issue for a head with no Actions run",
+        "File one issue for a merge message that does not match its rows",
         "File or close the dispatcher issue",
     )
     PATTERN = "check-workflows.py imports PyYAML inside main()"
@@ -3759,7 +3760,7 @@ class MainHealthNewestReportRule(unittest.TestCase):
         self.assertEqual(self.failures(self.shipped()), [])
 
     @unittest.skipUnless(HAVE_YAML, PATTERN)
-    def test_the_workflow_has_four_steps_that_close_an_issue(self):
+    def test_the_workflow_has_five_steps_that_close_an_issue(self):
         self.assertEqual(
             [step.get("name") for step in self.closing_steps(self.shipped())],
             list(self.STEPS),
