@@ -68,6 +68,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
   so one read of the doc re-pins all four.
 
 ### Changed
+- `Tools/check-dispatcher.py`'s `stalled: ` line now takes the secret's name from
+  `infra/main-health-dispatch/src/index.js` instead of holding a copy of its own, so the
+  command it gives a reader cannot name a secret the Worker no longer reads. The copy was
+  the one an instruction is worst to get wrong: it prints exactly when a missing secret is
+  the fault. `Tools/test_check_dispatcher.py` holds the tool's source to that — it fails if
+  the name is written inside the tool again — and a code file built to read another name
+  moves the line with it.
 - `infra/main-health-dispatch/README.md` now names the account that holds the Worker as
   fact, with its id and a link to that Worker's settings page, where step 1 carried a
   `**[unconfirmed: …]**` marker before: nothing in the tree tied the id to this script, so
