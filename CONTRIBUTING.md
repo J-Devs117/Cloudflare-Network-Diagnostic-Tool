@@ -302,10 +302,9 @@ run just filed. Both steps read the title from one job-level `AUDIT_ISSUE` rathe
 keeping a copy, because the title is all either one uses to find the issue: a second copy is
 a second place to edit, and one character apart leaves the closer searching for an issue
 nobody filed, so the rule requires the variable and requires both steps to read it. The
-lookup also takes the author, the Actions bot (`app/github-actions` from `gh issue list
---json author`, `github-actions[bot]` from REST): anyone with permission to file an issue
-can file one under the audit's title, and a lookup that read the title alone would comment
-the report on that issue, or close it as if the audit had filed it. Each of
+lookup also takes the author, `app/github-actions` in GitHub CLI issue results. A
+participant can file an issue under the audit's title, so both steps use the author to
+avoid commenting on or closing that issue. Each of
 those two steps must also set `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}` itself — `gh` with no
 token refuses the write, so an issue step without it reports nothing at all — which is why
 the rule checks the token in both rather than only in the audit step. Both steps also read
@@ -816,18 +815,15 @@ concluded while it waited is dispatched again, as main-health was after finishin
 seconds during the drill, and `cancel-in-progress` is false so no press is stopped with
 part of the five audits dispatched.
 
-The press starts the other schedules too. `codeql.yml`'s weekly scan and every workflow the
-tree schedules that is not an audit — `macos.yml` and `security-scan.yml` today — are judged
-by the newest run their own `schedule` created against the bound that cron allows, the same
-bound the watchdog ages them with, and one past it is started on the press's ref when the
-file carries a `workflow_dispatch`. That trigger is read from the workflow's `on:` block, so
-a workflow without one fails the press and says so instead of being attempted, and
-`codeql.yml` gained one for this. What the press cannot do is make a cron fire: the run it
-starts is a `workflow_dispatch`, the age that failed is read from `schedule` runs, so the
-press prints the finding and the run's address and counts that workflow as started, not
-fresh, and the line names the press while saying the cron's question is still open. `ci.yml`
-is not in the set: the press does not judge the tip of `main`, and the nightly's line is that
-watch's own failure.
+The press starts the other schedules too. For `codeql.yml` it uses the newest successful
+scan on the selected ref and reports the scheduled run history separately. For
+`macos.yml`, `security-scan.yml`, and other schedules, it uses the newest run their
+`schedule` created. Both use the same bound as the watchdog. When a workflow is stale,
+the press starts it on the selected ref if it carries `workflow_dispatch`. Without that
+trigger the press fails and says so. It reports any dispatch as started and names the
+run's address; a hand dispatch cannot make the cron fire. `ci.yml` is not in the set:
+the press does not judge the tip of `main`, and the nightly's line is that watch's own
+failure.
 
 All five audits also run on a push to `main`. A schedule GitHub does not create at its minute
 is what turned that watchdog into a red required check for a fault only a hand dispatch could

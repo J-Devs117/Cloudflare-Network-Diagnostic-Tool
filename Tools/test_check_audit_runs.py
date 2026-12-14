@@ -1690,17 +1690,18 @@ class Weekly(unittest.TestCase):
         self.assertIn("unknown codeql.yml: api.github.com answered HTTP 403", out)
 
     def test_the_repair_mode_reads_the_weekly_scan_to_start_it(self):
-        # It reads the newest `schedule` run to decide whether to start the workflow, not
-        # to age it: a fresh scan is left alone, and a stale one is started.
+        # The success lookup decides whether to start CodeQL; the schedule is a record.
         sent = []
 
         def request(url, token=None):
             if "event=workflow_dispatch" in url:
                 return {"workflow_runs": [{"id": 99}]}, None
+            if self.LOOKUP in url:
+                return answer(361), None
             if "status=success" in url:
                 return answer(), None
             if "event=schedule" in url:
-                return answer(361), None
+                return answer(), None
             if "per_page=10" in url:
                 return {"workflow_runs": []}, None
             raise AssertionError(f"unexpected request: {url}")
@@ -2936,6 +2937,7 @@ class Dispatching(unittest.TestCase):
         self,
         ages=None,
         schedule_ages=None,
+        codeql_success_age=100.0,
         schedule_bodies=None,
         schedule_trouble=None,
         open_body=None,
@@ -3009,6 +3011,10 @@ class Dispatching(unittest.TestCase):
                 return early.pop(0) if early else started
             if query.get("status") == ["success"]:
                 name = parsed.path.split("/workflows/")[-1].split("/")[0]
+                if name == "codeql.yml":
+                    if codeql_success_age is None:
+                        return {"total_count": 0, "workflow_runs": []}, None
+                    return answer(codeql_success_age, event="workflow_dispatch"), None
                 if name not in ages:
                     raise AssertionError(f"unexpected workflow in: {url}")
                 looked.append(name)
@@ -3126,13 +3132,13 @@ class Dispatching(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         self.assertEqual(
             len(self.asked) + len(sent),
-            len(names) + len(schedules) + 3,
-            "twenty requests for five audits and three schedules",
+            len(names) + len(schedules) + 4,
+            "also read the newest CodeQL success separately",
         )
         self.assertEqual(
             sum("status=success" in url for url in self.asked),
-            len(names),
-            "one last-success lookup per audit and no more",
+            len(names) + 1,
+            "one last-success lookup per audit and one for CodeQL",
         )
         self.assertEqual(
             sum("per_page=10" in url and "event=" not in url for url in self.asked),
@@ -3158,7 +3164,7 @@ class Dispatching(unittest.TestCase):
         status, _, _, sent = self.repair(ages=ages)
         self.assertEqual(status, 0)
         self.assertEqual(sent, [])
-        self.assertEqual(len(self.asked), len(ages) + len(self.SCHEDULES))
+        self.assertEqual(len(self.asked), len(ages) + len(self.SCHEDULES) + 1)
         self.assertEqual(self.open_urls, [])
         self.assertEqual(self.listings, [])
 
@@ -3171,8 +3177,8 @@ class Dispatching(unittest.TestCase):
         )
         self.assertEqual(status, 0)
         names = check_audit_runs.audits()
-        self.assertEqual(len(self.asked) + len(sent), len(names) + len(self.SCHEDULES) + 3)
-        # Every audit and every schedule is still read once, so the three are the increase.
+        baseline = len(names) + len(self.SCHEDULES) + 1
+        self.assertEqual(len(self.asked) + len(sent), baseline + 3)
         self.assertEqual(len(self.urls), len(names))
         self.assertEqual(len(self.schedule_urls), len(self.SCHEDULES))
         self.assertEqual(len(sent), 1)
@@ -3798,33 +3804,56 @@ class Dispatching(unittest.TestCase):
         self.assertIn("on main: 1 of 3 scheduled workflow(s) started, 0 left stale", out)
         self.assertIn("on main: 4 of 5 audit(s) fresh, 0 left stale, 1 dispatched", out)
 
-    def test_the_stale_weekly_scan_is_started_against_its_own_cron(self):
+    def test_the_stale_weekly_scan_is_started_against_its_success_bound(self):
         status, out, _, sent = self.repair(
-            ages=self.fresh_audits(), schedule_ages={"codeql.yml": 361.0}
+            ages=self.fresh_audits(), codeql_success_age=361.0
         )
         self.assertEqual(status, 0)
         self.assertEqual(len(sent), 1)
         self.assertIn("/workflows/codeql.yml/dispatches", sent[0][0])
-        self.assertIn("past the 360h bound its own cron allows", out)
+        self.assertIn("past the 360h bound", out)
 
     def test_the_press_forgives_the_week_validate_forgives(self):
         # 200h is past the one-slot bound and inside the two-slot one, so `Validate` called
         # the scan fresh while the press started it on every daily run and named a bound
         # that watch no longer had: the forgiven slot is asked for here as well.
         status, out, _, sent = self.repair(
-            ages=self.fresh_audits(), schedule_ages={"codeql.yml": 200.0}
+            ages=self.fresh_audits(), schedule_ages={"codeql.yml": 400.0}, codeql_success_age=200.0
         )
         self.assertEqual(status, 0)
         self.assertEqual(sent, [])
         line = next(
-            l for l in out.splitlines() if l.startswith("ok codeql.yml's `schedule` ")
+            l for l in out.splitlines() if l.startswith("ok codeql.yml's newest successful scan ")
         )
-        self.assertIn("last fired 200.0h ago", line)
+        self.assertIn("200.0h ago", line)
         # The fresh line names the bound too, so a reader of the press can tell how much of
         # it the scan has left instead of only when it last fired.
-        self.assertIn("inside the 360h bound its own cron allows", line)
+        self.assertIn("inside the 360h bound", line)
         # `security-scan.yml` prints 192h on its own fresh line, so this reads one line.
         self.assertNotIn("192h bound", line)
+
+    def test_a_failed_scheduled_scan_does_not_hold_codeql_repair(self):
+        failed = answer(200.0)
+        failed["workflow_runs"][0]["conclusion"] = "failure"
+        status, out, err, sent = self.repair(
+            ages=self.fresh_audits(),
+            schedule_bodies={"codeql.yml": (failed, None)},
+            codeql_success_age=400.0,
+            argv=("--ref", "repair-branch"),
+        )
+        self.assertEqual((status, err), (0, ""))
+        self.assertIn("record codeql.yml's `schedule` last fired 200.0h ago", out)
+        self.assertIn(", failure)", out)
+        self.assertIn("it last succeeded 400.0h ago", out)
+        self.assertTrue(
+            any(
+                "/workflows/codeql.yml/runs?branch=repair-branch&status=success" in url
+                for url in self.asked
+            )
+        )
+        self.assertEqual(len(sent), 1)
+        self.assertIn("/workflows/codeql.yml/dispatches", sent[0][0])
+        self.assertEqual(sent[0][1], "repair-branch")
 
     def test_the_press_and_the_judged_line_read_one_bound(self):
         # One helper holds the forgiven slot, so the bound the press prints has to be the age
@@ -3833,7 +3862,7 @@ class Dispatching(unittest.TestCase):
         # so a line is printed whatever that number has moved to. The judged line is then
         # run one hour either side of it.
         _, out, _, _ = self.repair(
-            ages=self.fresh_audits(), schedule_ages={"codeql.yml": 1000.0}
+            ages=self.fresh_audits(), codeql_success_age=1000.0
         )
         line = next(
             l for l in out.splitlines() if l.startswith("dispatched codeql.yml on main: ")
@@ -3993,8 +4022,9 @@ class Dispatching(unittest.TestCase):
         )
         self.assertEqual(status, 0)
         self.assertEqual(sent, [])
-        self.assertIn("unknown codeql.yml: api.github.com answered HTTP 500", out)
-        self.assertIn("3 unknown", out)
+        self.assertIn("record codeql.yml: the runs `schedule` created could not be read", out)
+        self.assertIn("ok codeql.yml's newest successful scan", out)
+        self.assertIn("2 unknown", out)
 
     def test_a_cron_the_press_cannot_age_starts_nothing_for_it(self):
         with mock.patch.object(

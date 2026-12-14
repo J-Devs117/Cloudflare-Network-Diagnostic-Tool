@@ -3703,9 +3703,8 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
         # The pinned lookup takes the author as well as the title, so an issue a participant
         # filed under the audit's own title is neither commented on nor closed as the
         # audit's. A step that reads the title alone does not carry the line the rule judged.
-        lookup = check_workflows.ISSUE_LOOKUP
-        title_only = (
-            lookup[: lookup.index(" and (")] + ') | .number" | sort -n | head -1)'
+        run = self.reporter()["run"].replace(
+            ' and .author.login == \\"app/github-actions\\"', "", 1
         )
         run = self.reporter()["run"].replace(lookup, title_only, 1)
         self.assert_fails(
@@ -5442,7 +5441,7 @@ class DeadlineEscalationRule(unittest.TestCase):
         data = self.shipped()
         step = self.escalator(data)
         step["run"] = step["run"].replace(
-            "github-actions[bot]", "some-other-user", 1
+            "app/github-actions", "some-other-user", 1
         )
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
@@ -5515,7 +5514,7 @@ class PullRequestBodyRule(unittest.TestCase):
         data = self.shipped()
         step = self.filer(data)
         step["run"] = step["run"].replace(
-            "github-actions[bot]", "some-other-user", 1
+            "app/github-actions", "some-other-user", 1
         )
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
@@ -8613,7 +8612,7 @@ class DispatcherIssueRule(unittest.TestCase):
         data = self.shipped()
         step = self.step(data)
         step["run"] = step["run"].replace(
-            "github-actions[bot]", "some-other-user", 1
+            "app/github-actions", "some-other-user", 1
         )
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
