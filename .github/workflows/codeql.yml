@@ -9,6 +9,9 @@
 # the `language` matrix defined below to confirm you have the correct set of
 # supported CodeQL languages.
 #
+# The repository's default code-scanning setup must stay off. While it is on, GitHub
+# refuses this workflow's SARIF with "CodeQL analyses from advanced configurations
+# cannot be processed when the default setup is enabled", so every run here fails.
 name: "CodeQL Advanced"
 
 on:
