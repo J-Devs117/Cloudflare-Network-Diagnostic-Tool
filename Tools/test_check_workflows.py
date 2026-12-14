@@ -113,6 +113,7 @@ import contextlib
 import importlib.util
 import io
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -1914,7 +1915,11 @@ class VerifyReportRule(unittest.TestCase):
         self.assert_fails(data, "keeps no `AUDIT_ISSUE` title")
 
     def test_a_filing_step_with_its_own_title_fails(self):
-        script = self.filing().replace("$AUDIT_ISSUE", "Verify release: failed")
+        script = re.sub(
+            r"\$\{AUDIT_ISSUE[^}]*\}|\$AUDIT_ISSUE\b",
+            "Verify release: failed",
+            self.filing(),
+        )
         self.assert_fails(
             self.workflow(filing=script), "names its own copy of the title"
         )

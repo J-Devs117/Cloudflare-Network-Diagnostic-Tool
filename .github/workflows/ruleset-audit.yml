@@ -250,7 +250,7 @@ jobs:
           # comment per run.
           findings=$(sed -n 's/^    //p' ruleset-audit-issue.md)
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number" | head -1)
-          if [ -z "$number" ]; then if titled=$(gh issue list --state open --limit 1000 --json number,title,author --jq "first(.[] | select(.title == \"$AUDIT_ISSUE\") | \"#\(.number) by \(.author.login // \"no author\")\")"); then if [ -n "$titled" ]; then printf 'an open issue has the title the lookup searched for: %s, and the author test dropped it\n' "$titled"; else printf 'no open issue has the title the lookup searched for: %s\n' "$AUDIT_ISSUE"; fi; else printf 'the issue listing failed, so this step cannot explain the miss\n'; fi; fi
+          if [ -z "$number" ]; then if titled=$(gh issue list --state open --limit 1000 --json number,title,author --jq "first(.[] | select(.title == \"$AUDIT_ISSUE\") | \"#\(.number) by \(.author.login // \"no author\")\")"); then if [ -n "$titled" ]; then printf 'an open issue has the title the lookup searched for: %s, and the author test dropped it\n' "$titled"; else printf 'no open issue has the title the lookup searched for: %s\n' "${AUDIT_ISSUE//##\[/##%5B}"; fi; else printf 'the issue listing failed, so this step cannot explain the miss\n'; fi; fi
           if [ -z "$number" ]; then
             gh issue create --title "$AUDIT_ISSUE" --body-file ruleset-audit-issue.md
           else

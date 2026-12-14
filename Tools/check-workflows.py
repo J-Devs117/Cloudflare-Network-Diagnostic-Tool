@@ -1555,7 +1555,7 @@ def issue_miss_logins(title):
         "if [ -n \"$titled\" ]; then printf 'an open issue has the title the lookup "
         "searched for: %s, and the author test dropped it\\n' \"$titled\"; "
         "else printf 'no open issue has the title the lookup searched for: %s\\n' "
-        '"' + searched + "\"; fi; "
+        '"${' + title + '//##\\[/##%5B}"; fi; '
         "else printf 'the issue listing failed, so this step cannot explain the miss\\n'; "
         "fi; fi"
     )
