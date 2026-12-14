@@ -17,6 +17,10 @@ install the Node server instead, because either runtime runs the server. A pass 
 a fake 3.7 first on `PATH` holds that, so an old interpreter cannot block a working
 Node install or leave a config for a server that will not start.
 
+The two unified installers must also give the same error when neither runtime is
+found. The shell one named the 3.8 floor while the Windows one still said "Python 3",
+so the two texts are compared here instead of being trusted to stay equal.
+
 By default the installers in this repository are checked. Pass --installers-root
 to check the copy inside an extracted release archive instead:
 
@@ -28,6 +32,7 @@ to check the copy inside an extracted release archive instead:
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -41,6 +46,12 @@ CLIENT_ENTRY = ("servers", "cloudflare-diagnostics")
 INSTALL_DIR = Path("Cloudflare-MCP") if os.name == "nt" else Path(".local") / "cloudflare-mcp"
 PROTOCOL = "2024-11-05"
 EXPECTED_TOOLS = ["dns_check", "doh_test", "trace_route", "health_score", "export_results"]
+# The line that opens the no-runtime branch of each unified installer. The check finds the
+# message by that branch, so a rewording is compared and not missed by a stale literal.
+NO_RUNTIME_BRANCHES = (
+    ("install-mcp-unified.sh", 'PYTHON_AVAILABLE}" = false ] &&'),
+    ("install-mcp-unified.ps1", "-not $python -and -not $node"),
+)
 SESSION = "".join(
     json.dumps(message) + "\n"
     for message in (
@@ -211,6 +222,37 @@ def run_installer(label, command, home, path=None):
     return config_dir
 
 
+def no_runtime_message(name, anchor):
+    """The text the installer's no-runtime branch prints, taken from its source."""
+    path = tree_root / "installers" / name
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        return fail(f"{name}: cannot read the installer: {error}")
+    for index, line in enumerate(lines):
+        if anchor not in line:
+            continue
+        for following in lines[index + 1 :]:
+            quoted = re.search(r'"([^"]*)"', following)
+            if quoted:
+                return quoted.group(1)
+    return fail(f"{name}: found no message in the no-runtime branch")
+
+
+def check_no_runtime_message_agrees():
+    """Both unified installers must give one no-runtime error, not two that can drift."""
+    messages = [no_runtime_message(name, anchor) for name, anchor in NO_RUNTIME_BRANCHES]
+    if None in messages:
+        return
+    shell, windows = messages
+    if shell != windows:
+        return fail(
+            "install-mcp-unified.sh and install-mcp-unified.ps1 give different "
+            f"no-runtime errors: {shell!r} and {windows!r}"
+        )
+    print(f"ok unified installers: both say {shell!r} when no runtime is found")
+
+
 def check_old_python_falls_back_to_node(workdir):
     """A `python3` older than 3.8 must not stop the unified installer from using Node.
 
@@ -272,6 +314,7 @@ def main():
         print(f"FAIL: {tree_root} has no installers directory", file=sys.stderr)
         return 1
     print(f"checking installers in {tree_root}")
+    check_no_runtime_message_agrees()
 
     installers = [
         ("install-mcp-server.sh", ["bash", "installers/install-mcp-server.sh"]),
