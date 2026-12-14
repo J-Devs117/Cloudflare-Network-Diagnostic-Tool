@@ -131,8 +131,9 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   those rules cannot drift apart, and a mention with no pin at all fails rather than
   resolving to the newest release; `CHANGELOG.md` is skipped because it records what each
   release shipped with. `codeql.yml`'s `init` and `analyze` steps must carry one commit
-  as well: the two actions are released together, so a pair on two releases passes the
-  per-pin audit and fails the CodeQL run.
+  as well: the two actions are released together, so a pair on two releases reads as two
+  sound pins and fails the CodeQL run. `Tools/check-pins.py` compares the pair too, with
+  what the registry answered, and this rule is the one that runs on every pull request.
 - `ci.yml` defines its two matrices once: `validate` anchors the leg list with `&legs` and
   `core-checks` aliases it with `*legs`, so the six shared checks run on exactly the
   runtimes the other job does. GitHub Actions accepts YAML anchors and aliases (but not

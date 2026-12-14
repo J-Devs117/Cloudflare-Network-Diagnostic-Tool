@@ -383,9 +383,12 @@ second sentence that repeats a number cannot hide behind a correct first one.
 resolves to that commit — subpaths such as `github/codeql-action/init` are not part of
 the repository name, and an annotated release tag has to be dereferenced before it can
 be compared — and, for a `docker://image[:tag]@sha256:…` reference, asks Docker Hub
-whether the registry serves that digest, which Dependabot cannot update for you.
-`Tools/test_check_pins.py` pins those rules offline with fake registries and runs in
-`Validate` as `Self-test the pin check`.
+whether the registry serves that digest, which Dependabot cannot update for you. It also
+compares the subpaths of one repository with each other: `github/codeql-action/init` and
+`.../analyze` ship in one release, so a pair on two commits fails the audit and names
+both pins with their file and line, where the per-pin verdict alone reads them as two
+sound pins. `Tools/test_check_pins.py` pins those rules offline with fake registries and
+runs in `Validate` as `Self-test the pin check`.
 Both lookups are retried a bounded five times, with a doubling pause from five seconds,
 when the failure is one another attempt can survive: a connection that does not open, a
 timeout, or a status in `RETRY_STATUSES` — a 5xx, 408, 425, 429, or the bare 400 Docker

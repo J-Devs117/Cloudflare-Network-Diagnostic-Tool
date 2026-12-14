@@ -22,7 +22,8 @@ and `release.yml` included, with the set read from `ci.yml` rather than listed, 
 `actions/upload-artifact` and any pin added later is compared — must pin the commit
 `ci.yml` pins, or a bump reaching one file leaves it on an action no CI run tested.
 `codeql.yml`'s `init` and `analyze` steps are held to one commit too: the two actions are
-released together, so a pair on two releases passes the per-pin audit and fails the run.
+released together, so a pair on two releases reads as two sound pins and fails the run.
+`Tools/check-pins.py` compares the pair as well, and this rule is the offline one.
 So is the PyYAML pin both workflows carry by hand, which its comment claims ci.yml owns,
 and every other hand-typed copy of it, found by scanning the tree for PyYAML installs:
 whatever a doc or a tool message states must be the version ci.yml installs, a command

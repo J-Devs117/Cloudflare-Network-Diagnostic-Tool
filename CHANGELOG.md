@@ -14,6 +14,15 @@ entries have been removed. The first version in this repository is `1.0.0`.
 ## [Unreleased]
 
 ### Added
+- `Tools/check-pins.py` compares the subpaths of one repository with each other, so the
+daily pin audit and the pull request pin review fail a split `github/codeql-action` pair
+and not only `Tools/check-runtimes.py`. Each pin is judged against its own release
+comment, and both comments resolving is exactly how a pair on two releases read as two
+sound pins, so the pair had to be a rule of its own: the subpaths of one repository ship
+in one release, so they must carry one commit, and a third such as `upload-sarif` joins the
+rule by being written. A passing pair is printed with its commit, a split one is a
+`FAIL` naming each pin with its file and line, and `Tools/test_check_pins.py` pins both
+offline, with the per-pin verdicts passing in the split case.
 - `.github/dependabot.yml` groups the CodeQL actions for security updates as well as
   version updates, and `Tools/check-dependabot.py` fails when either group stops covering
   both `github/codeql-action` pins. `groups` defaults to version updates, so a security
