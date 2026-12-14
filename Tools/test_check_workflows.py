@@ -2053,6 +2053,15 @@ class VerifyReportRule(unittest.TestCase):
             "without calling the read of the newest run",
         )
 
+    def test_a_closer_that_compares_any_number_fails(self):
+        # The id comes from text anyone can write on the issue. `-gt` compares 64-bit
+        # integers and errors on a value past them, and a test that errors is false, so
+        # the guard takes its close branch: one comment naming a 20-digit number would
+        # close the report a newer failure wrote.
+        closing = self.closing().replace(check_workflows.ISSUE_REPORTED_RANGE + " ", "", 1)
+        self.assertNotIn(check_workflows.ISSUE_REPORTED_RANGE, closing)
+        self.assert_fails(self.workflow(closing=closing), "past its integer range")
+
     def test_a_closer_guarded_by_success_fails(self):
         # The same mistake from the other side: `success()` is green under `always()`, so
         # the closer closes the report of a verification that just failed.

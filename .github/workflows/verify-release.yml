@@ -355,12 +355,15 @@ jobs:
           # whether anything was written since this run started. The comments are paged
           # through rather than read from `gh issue view`, which answers with the first
           # hundred. A read that fails stops the step, because a report this step cannot
-          # read is not one it may close.
+          # read is not one it may close. The id comes from text anyone can write, and
+          # Bash's `-gt` compares 64-bit integers: a value past them makes the test fail,
+          # and a failed test is false, so the guard would close on it. The read keeps
+          # only values of at most 18 digits, which is under that limit.
           run_id=${{ github.run_id }}
           read_runs() {
             body=$(gh issue view "$1" --json body --jq '.body')
             comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body')
-            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
           }
           if [ -n "$number" ]; then
             read_runs "$number"

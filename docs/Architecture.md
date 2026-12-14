@@ -207,7 +207,9 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   deadline, pull-request and dispatcher steps are held to theirs —
   and every step that can close an issue reads the newest run id
   the issue names and leaves it open when a newer run wrote there, so an older pass cannot
-  close a newer report, and the reporter refreshes
+  close a newer report — keeping only ids of at most 18 digits, because a value past Bash's
+  integer range makes the comparison error, and an error closes the issue — and the
+  reporter refreshes
   it by replacing the body, because a comment per run would bury the set a reader comes
   for; `Tools/check-workflows.py` names each audit's form in its
   `SCHEDULED_AUDITS` entry, fails the other one, and holds an entry that sets

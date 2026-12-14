@@ -909,6 +909,11 @@ NEWEST_RUN = {
         "that set `$number`, so `$reported` holds a value this run never read and the "
         "guard closes the issue it was meant to keep open"
     ),
+    "unbounded": (
+        "reads the newest run id without leaving out a value Bash cannot compare, so a "
+        "comment naming a number past its integer range makes the guard's test fail and "
+        "the guard closes the issue a newer run wrote on"
+    ),
 }
 # The scheduled audits: each asks GitHub what it stores, nothing gates on any of them, so
 # each must keep its triggers, its timeout, its token, its command and — since a red
@@ -1579,9 +1584,21 @@ ISSUE_MISS_LOGINS_DISPATCH = issue_miss_logins("DISPATCH_ISSUE")
 # run id only grows, so the newest id the issue names says whether anything was written
 # since this run started. The read and the guard it feeds are pinned whole, because a
 # closer that dropped either would close a report it never read.
+# The awk program that keeps only the ids the guard can compare. Bash's `-gt` compares
+# 64-bit integers and errors on a value past them, and a test that errors is false, so the
+# guard takes its close branch: one comment naming a 20-digit number would take away the
+# report of a newer failure. A run id is a 10- or 11-digit number, so the read keeps plain
+# decimal values of no more than 18 digits — under the largest 64-bit integer — and drops
+# a leading zero, which a shell can read as an invalid octal number.
+ISSUE_REPORTED_RANGE = "length($NF) <= 18 && $NF !~ /^0/"
+# The start of the read, whatever body it reads. The forms below pin the whole line; this
+# marker is what tells a read that lacks the range from a step with no read at all, so the
+# rule names the right one.
+ISSUE_LAST_RUN_READ = "reported=$(printf '%s"
 ISSUE_LAST_RUN = (
     "reported=$(printf '%s\\n%s\\n' \"$body\" \"$comments\" | grep -o "
-    "'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)"
+    "'actions/runs/[0-9]*' | awk -F/ '" + ISSUE_REPORTED_RANGE + " {print $NF}' | "
+    "sort -n | tail -1 || true)"
 )
 # The same read for a step that writes a body of its own: main-health's deadline,
 # pull-request and dispatcher steps compose the text they file in `$body`, so their read
@@ -1589,7 +1606,8 @@ ISSUE_LAST_RUN = (
 # One read or the other, never neither: both name the newest run the same way.
 ISSUE_LAST_RUN_KEPT = (
     "reported=$(printf '%s\\n%s\\n' \"$issue_body\" \"$issue_comments\" | grep -o "
-    "'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)"
+    "'actions/runs/[0-9]*' | awk -F/ '" + ISSUE_REPORTED_RANGE + " {print $NF}' | "
+    "sort -n | tail -1 || true)"
 )
 ISSUE_LAST_RUN_FORMS = (ISSUE_LAST_RUN, ISSUE_LAST_RUN_KEPT)
 # The id that guard compares against, kept in a shell variable: compared as the expression
@@ -3135,6 +3153,13 @@ def check_verify_report(label, data):
     # takes that report away. Every body and comment this workflow writes names the run
     # that wrote it, and a run id only grows, so the newest id the issue names is what the
     # closer compares with its own.
+    # The id the guard compares comes from text anyone can write on the issue, and Bash's
+    # `-gt` compares 64-bit integers: a value past them makes the test fail, and a failed
+    # test is false, so the guard takes its close branch and closes the report a newer run
+    # wrote. The read must drop what it cannot compare, and the program pinned as
+    # `ISSUE_REPORTED_RANGE` is what does it.
+    if ISSUE_LAST_RUN_READ in closed and ISSUE_REPORTED_RANGE not in closed:
+        return fail(f"{label}: the step that closes the issue {NEWEST_RUN['unbounded']}")
     for forms, lost in (
         (ISSUE_LAST_RUN_FORMS, NEWEST_RUN["unread"]),
         ((ISSUE_RUN_ID,), NEWEST_RUN["uncompared"]),
@@ -5537,6 +5562,8 @@ past 65,536 characters is refused with a 422 that files nothing.
                 if entry.get("name")
                 else "a step that closes an issue"
             )
+            if ISSUE_LAST_RUN_READ in script and ISSUE_REPORTED_RANGE not in script:
+                fail(f"{label}: {who} {NEWEST_RUN['unbounded']}")
             for forms, lost in (
                 (ISSUE_LAST_RUN_FORMS, newest["unread"]),
                 ((ISSUE_RUN_ID,), newest["uncompared"]),

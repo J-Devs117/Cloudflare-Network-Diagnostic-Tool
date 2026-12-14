@@ -124,7 +124,10 @@ entries have been removed. The first version in this repository is `1.0.0`.
   open. The rule also requires the call that runs that read, `ISSUE_READ_RUNS`, after the
   lookup it reads: a closer that defines the reader and never calls it compares a value it
   never read. A closer with a real issue and a drill issue needs one call for each, so
-  losing the second cannot pass on the first.
+  losing the second cannot pass on the first. The read also keeps only ids the guard can
+  compare, `ISSUE_REPORTED_RANGE`: Bash's `-gt` errors past its integer range, and a test
+  that errors closes the issue, so a comment naming a 20-digit number would take away a
+  newer report.
 - The other four audits' closers now leave an issue open when a newer run wrote on it, as
   the key audit's closer already did: `pin-audit.yml`, `ruleset-audit.yml`,
   `verify-release-audit.yml` and each of `main-health-audit.yml`'s four closing steps read

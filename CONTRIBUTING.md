@@ -343,13 +343,14 @@ revision reported a failure cannot take that report away. `ISSUE_LAST_RUN`,
 `ISSUE_RUN_ID`, `ISSUE_READ_RUNS` and `ISSUE_NEWER_REPORT` pin the read, the id it compares
 against, the call that runs the read and the guard, and each comparison needs the call
 after the lookup it reads: a closer that defines the reader and never calls it, or calls it
-only for the first issue it looks up, compares a value it never read. All five
-`SCHEDULED_AUDITS` entries declare them with `newest`, so an audit added without them fails
-`Validate`. The rule holds every step whose script can close an
-issue, `main-health-audit.yml`'s four included: its pass closer reads `$body` and
-`$comments`, and the three steps that compose a body of their own read it through
-`issue_body` and `issue_comments`, so the read never overwrites the body they file. The
-reporter also names `GH_REPO: ${{ github.repository }}` in
+only for the first issue it looks up, compares a value it never read. The read drops a
+value Bash cannot compare (`ISSUE_REPORTED_RANGE`), because a test that errors is false and
+the guard would close on it. All five `SCHEDULED_AUDITS` entries declare them with
+`newest`, so an audit added without them fails `Validate`. The rule holds every step whose
+script can close an issue, `main-health-audit.yml`'s four included: its pass closer reads
+`$body` and `$comments`, and the three steps that compose a body of their own read it
+through `issue_body` and `issue_comments`, so the read never overwrites the body they file.
+The reporter also names `GH_REPO: ${{ github.repository }}` in
 its own env: a failed checkout leaves `gh` no `origin` to infer the repository from, and that
 reporter is the step such a run reaches, so without it the body is written and nothing is
 filed. That report step must survive a failure ahead of the audit too: a checkout or
