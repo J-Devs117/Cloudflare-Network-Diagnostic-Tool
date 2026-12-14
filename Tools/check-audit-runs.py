@@ -222,10 +222,10 @@ listed and scanned so a page of newer runs cannot hide it, plus one for the nigh
 for the weekly scan and one for the cron beside it, and one for each other scheduled
 workflow (`macos.yml` and `security-scan.yml` today) — on each of the two `Validate`
 legs, plus one more when a failure is being confirmed, one when that confirmation cannot
-read the success history it would excuse the audit with, one per audit the file lookup says `main` does not carry, and
-one for the repository's other scheduled runs while the nightly's `schedule` has never
-produced one. `--dispatch-stale` skips the counts, the
-nightly and the tip, and it reads a schedule's
+read the success history it would excuse the audit with, one per audit the file
+lookup says `main` does not carry, and one for the repository's other scheduled runs
+while the nightly's `schedule` has never produced one. `--dispatch-stale` skips the
+counts, the nightly and the tip, and it reads a schedule's
 newest run to start the workflow behind it rather than to age or count it. Its own
 requests are two per audit — its last success, then the runs already on their way to the
 ref — one for each scheduled workflow it judges beside them (`codeql.yml` and every other
