@@ -14,6 +14,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
 ## [Unreleased]
 
 ### Added
+- `Tools/check-counts.py` holds the prose about how many key sets
+  `Tools/check-workflow-keys.py` compares to that tuple: the header twice, the step name
+  and the comment a pass closes the issue with in `.github/workflows/key-drift-audit.yml`,
+  the audit's own description in `Tools/check-workflows.py`, the lines in `CONTRIBUTING.md`,
+  `docs/Architecture.md` and this file, and the five comments that name the sets in
+  `Tools/check-workflow-keys.py`. A fifth set now fails the check instead of leaving
+  thirteen sentences, one of them inside a closed issue, claiming a count that is gone.
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
   `infra/main-health-dispatch/` last started it with `workflow_dispatch`, and files one
   issue when that is older than three hours, rather than leaving the fault in the Worker's
@@ -49,7 +56,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   green and nothing under it happens. It also reports a mapping that writes one key twice
   at the line of the repeat, because the loader keeps the last and drops the first
   without a word. `Tools/test_check_workflows.py` covers each level, the repeated keys
-  and the shipped workflows. This takes the workflow-check count from 27 to 30.
+  and the shipped workflows. This takes the workflow-check count from 27 to 31.
 - `Tools/check-workflows.py` now holds the keys under `on:` and under a job's `strategy` to
   the same rule. A misspelled event (`pull_requests:`), a filter GitHub does not read
   (`pull_request: {branch: main}`), a `workflow_dispatch` input key, a `workflow_call`
@@ -66,8 +73,29 @@ entries have been removed. The first version in this repository is `1.0.0`.
   a live read. An outline that moved alone is refused like a record that did, on the
   state's own line. `Tools/pin-runbook.py` writes the file and the digest with the copies,
   so one read of the doc re-pins all four.
+- `Tools/check-counts.py` now measures a sixth subject: the concurrency groups that do not
+  name `github.run_id`. A group that names it is unique to one run, so nothing waits behind
+  it, and every other group is shared by the runs of its workflow. The count is read from
+  the workflow files, and the two sentences that state it — the rule in
+  `Tools/check-workflows.py` and the header of `dispatch-stale-audits.yml` — are claims
+  against it, so a new audit with a shared group fails there instead of leaving the prose
+  stale. `Tools/test_check_counts.py` pins the claim and the count's reading.
 
 ### Changed
+- `Tools/check-audit-runs.py` ages `codeql.yml`'s weekly scan from the newest *successful*
+  run on `main`, whatever trigger created it, instead of the newest run the cron created. A
+  hand dispatch can now clear the `Validate` line a dropped weekly cron leaves red, since no
+  request creates a `schedule` run; only a `schedule` proves the cron fires, so each line
+  names the event it read. A push to `main` also clears it, which is the price of reading any
+  trigger, so the newest run the cron itself created is read beside it and its age is named
+  on every line: a line a push or a dispatch cleared still says whether the cron fires.
+- `Tools/check-counts.py` reads a `.yaml` workflow file as well as a `.yml` one when it
+  counts the shared concurrency groups, so the suffix GitHub also accepts cannot hide a
+  group from the count. Its claim on the key-set bullet above names the `## [Unreleased]`
+  section, so only the copies still inside it are checked: on release day that bullet moves
+  under a dated heading, where a shipped release's notes describe the version they shipped,
+  and the claim stops reading a number that is no longer this tree's. A reworded sentence
+  still fails, because no copy of it would be left anywhere in the file.
 - Every audit's issue lookup now takes the author as well as the title: the pinned
   `ISSUE_LOOKUP` reads `--json number,title,author` and keeps the issue that
   `github-actions[bot]` filed, so an issue a participant files under an audit's title is
@@ -185,6 +213,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- Each of the five audit workflows carries a concurrency group, one per audit and named
+  after its file, so two runs of one audit cannot both rewrite the one issue body it keeps:
+  both looked the issue up, both wrote, and the older judgement could land last. The wait
+  costs no judgement, since each run reads GitHub's stored state as it stands rather than
+  one commit, and `cancel-in-progress` stays false in all five. `Tools/check-workflows.py`
+  fails an audit whose group is missing, keyed on anything else, or set to cancel the run
+  in flight, and `Tools/test_check_workflows.py` pins each of those.
 - `Tools/check-dispatcher.py` no longer reads a hand dispatch as the Cloudflare Worker
   starting the audit. A press of **Run workflow** and a drill create the same
   `workflow_dispatch` event the Worker's dispatch creates, and GitHub records no account on
@@ -1391,7 +1426,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   which are clean today so any finding fails the job. `shellcheck` is installed in the
   job from its pinned release tarball and checked against the asset's SHA-256, so the
   runner image cannot move it
-- `Tools/check-workflows.py` plus a `Validate` step, asserting the 30 rules that fail
+- `Tools/check-workflows.py` plus a `Validate` step, asserting the 31 rules that fail
   silently on GitHub. It fails when `ci.yml`, `codeql.yml`, `dependency-review.yml` or
   `security-scan.yml` puts a `branches`/`branches-ignore` filter back on `pull_request` or
   drops the trigger (a filter only matches a listed base branch, so it skips a pull request

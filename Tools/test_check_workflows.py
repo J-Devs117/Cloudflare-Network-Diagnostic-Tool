@@ -33,7 +33,8 @@ filter on tags alone, a `paths:` or `paths-ignore:` filter that can skip a merge
 `push:` that is neither a mapping nor null, while a bare `push:`, a glob covering it, a `+`
 quantifier
 naming it and a re-inclusion after an exclusion pass),
-`workflow_dispatch`, a timeout, its token, a step that invokes its script, and one issue
+`workflow_dispatch`, a timeout, its token, a step that invokes its script, a concurrency
+group that is not the one every run of it shares, and one issue
 whose title lives in the job-level `AUDIT_ISSUE`: a dropped reporter or closer, a reporter
 without `if: failure()`, a closer without `if: success()`, a missing `GH_TOKEN` or
 `set -o pipefail`, and a reporter that names no `GH_REPO` or one from another context each
@@ -1575,6 +1576,53 @@ class ConcurrencyRule(unittest.TestCase):
 
     def test_empty_group_fails(self):
         self.assert_fails({"group": "  "}, "must be an expression")
+
+
+class AuditConcurrencyRule(unittest.TestCase):
+    """One group per audit, shared by every run: two runs must not write the one body."""
+
+    AUDIT = {
+        "workflow": "pin-audit.yml",
+        "missing": "nothing would audit a pin against the release its comment names",
+    }
+
+    def setUp(self):
+        check_workflows.problems.clear()
+
+    def problems(self, block):
+        data = {} if block is None else {"concurrency": block}
+        quiet(check_workflows.check_audit_concurrency, "probe.yml", data, self.AUDIT)
+        return [
+            problem for problem in check_workflows.problems if "concurrency" in problem
+        ]
+
+    def test_the_shared_group_passes(self):
+        self.assertEqual(
+            self.problems({"group": "pin-audit", "cancel-in-progress": False}), []
+        )
+
+    def test_a_group_without_cancel_in_progress_passes(self):
+        self.assertEqual(self.problems({"group": "pin-audit"}), [])
+
+    def test_a_missing_group_fails(self):
+        problems = self.problems(None)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("has no concurrency group", problems[0])
+
+    def test_a_group_keyed_on_the_run_id_fails(self):
+        problems = self.problems({"group": "pin-audit-${{ github.run_id }}"})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("shared by every run", problems[0])
+
+    def test_a_shorthand_group_fails(self):
+        problems = self.problems("pin-audit")
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("must be a mapping", problems[0])
+
+    def test_cancelling_the_run_in_flight_fails(self):
+        problems = self.problems({"group": "pin-audit", "cancel-in-progress": True})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("half written", problems[0])
 
 
 class ReleaseDispatchRule(unittest.TestCase):
@@ -8164,6 +8212,15 @@ class Wiring(unittest.TestCase):
         for name in check_workflows.CONCURRENCY_WORKFLOWS:
             text = (root / name).read_text(encoding="utf-8")
             self.assertIn("github.run_id", text, name)
+
+    def test_every_audit_carries_the_group_its_runs_share(self):
+        root = pathlib.Path(__file__).resolve().parent.parent / ".github" / "workflows"
+        for audit in check_workflows.SCHEDULED_AUDITS:
+            name = audit["workflow"]
+            text = (root / name).read_text(encoding="utf-8")
+            group = name.rsplit(".", 1)[0]
+            shared = f"concurrency:\n  group: {group}\n  cancel-in-progress: false"
+            self.assertIn(shared, text, name)
 
 
 if __name__ == "__main__":

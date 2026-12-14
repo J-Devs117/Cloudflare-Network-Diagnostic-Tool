@@ -73,13 +73,26 @@ The weekly `codeql.yml` scan is watched for a different reason, one step further
 `schedule` is not the only run that judges `main`: every push and pull request scans the
 change, so a cron GitHub stops creating runs for leaves nothing unjudged. What it leaves is
 the tree unscanned against CodeQL's current queries and advisory data, which no other run
-here does, and that failure is silent — a red weekly scan opens no issue, and the Security
-tab keeps the last upload either way. So the newest run that workflow's `schedule` created
-is aged against the longest slot its own cron allows plus a day, whatever its conclusion: a
-scan that failed still answers whether the cron fired, and its red is reported on the run
-itself. The bound is read from the cron in `codeql.yml` rather than written beside it: the
-shipped `37 21 * * 5` is a week, so the bound is eight days, and an edit that made that cron
-daily would move the bound to two days with it. That is the difference between a watch that
+here does, and that failure is silent — a red scan opens no issue, and the Security tab
+keeps the last upload either way. So the newest *successful* run of that workflow on `main`
+is aged against the longest slot its own cron allows plus a day, whatever trigger created
+it: a run by `schedule`, by a push to `main` or by a hand dispatch all prove the scan still
+completes against today's queries, and the line names the event it read, because only a
+`schedule` proves the cron fires. A success is read rather than any conclusion, since a
+scan that failed is not a scan of this tree. Reading any trigger is what lets a dispatch
+clear the line: no request creates a `schedule` run, so a cron GitHub has stopped creating
+runs for would otherwise leave a red line that nothing can clear. That is also why the cron
+is read a second time: the newest run its own `schedule` created is asked beside the
+success, whatever it concluded, and every line that reports an age names it, so a line a
+push or a dispatch cleared still says whether the cron fires — the one thing that fresh
+success cannot answer, since neither of those triggers creates a `schedule` run. It costs
+one request and it fails nothing: no dispatch can make a stopped cron fire, so a red line
+for it would have no repair. The ref is filtered for
+the reason the audits' successes are: every pull request runs this workflow, so its newest
+success unfiltered would be a copy on a branch rather than the scan this watches. The bound
+is read from the cron in `codeql.yml` rather than written beside it: the shipped
+`37 21 * * 5` is a week, so the bound is eight days, and an edit that made that cron daily
+would move the bound to two days with it. That is the difference between a watch that
 follows the schedule and one that certifies a cadence nobody checked. `--max-age-hours`
 does not move it, since that flag is the audits' daily threshold.
 
@@ -203,16 +216,16 @@ blocked by an outage in the API that reports on the audits when nothing in the c
 wrong. A stale date is something the API said; no answer is not.
 
 `GITHUB_TOKEN` lifts the unauthenticated quota, which is 60 requests an hour per address;
-this makes seventeen — the tip of `main`, then per audit its newest success, the count of
+this makes twenty-one — the tip of `main`, then per audit its newest success, the count of
 the runs `schedule` created and its run at the tip, filtered by that tip's sha rather than
 listed and scanned so a page of newer runs cannot hide it, plus one for the nightly, one
-for the weekly scan and one for each other scheduled workflow (`macos.yml` and
-`security-scan.yml` today) — on each of the two `Validate` legs, plus one more when a
-failure is being confirmed, one when that confirmation cannot read the success history it
-would excuse the audit with, one per audit the file lookup says `main` does not carry, and
-one for the repository's other scheduled runs while the nightly's `schedule` has never
-produced one. `--dispatch-stale` skips the counts, the
-nightly and the tip, and it reads a schedule's
+for the weekly scan and one for the cron beside it, and one for each other scheduled
+workflow (`macos.yml` and `security-scan.yml` today) — on each of the two `Validate`
+legs, plus one more when a failure is being confirmed, one when that confirmation cannot
+read the success history it would excuse the audit with, one per audit the file
+lookup says `main` does not carry, and one for the repository's other scheduled runs
+while the nightly's `schedule` has never produced one. `--dispatch-stale` skips the
+counts, the nightly and the tip, and it reads a schedule's
 newest run to start the workflow behind it rather than to age or count it. Its own
 requests are two per audit — its last success, then the runs already on their way to the
 ref — one for each scheduled workflow it judges beside them (`codeql.yml` and every other
@@ -228,9 +241,10 @@ branch anyone pushes, so that job keeps `actions: read`: enough to notice a stal
 not enough to start one with the token of a required check. This mode is run by
 `dispatch-stale-audits.yml`, on a hand dispatch, and nothing else calls it. A stale audit
 is judged and dispatched on `--ref` (`main` by default) unless a run of it is already
-queued or working on that same ref: a second run would conclude as well, and no audit
-carries a `concurrency:` group to stop it, so both would comment on the one issue that
-records how long a fault lasted. A run on another ref is not that run — it would leave
+queued or working on that same ref: a second run would conclude as well — an audit's
+concurrency group makes the two take turns rather than stop the second — so it would
+rewrite the one issue that records how long a fault lasted, a moment after the first. A
+run on another ref is not that run — it would leave
 this one stale while the lookup read as taken — so the lookup is filtered by the ref as
 well. A refused dispatch fails the run, since that is the one outcome this mode exists to
 prevent; a request that cannot be answered is still `unknown` and passes, with nothing
@@ -275,8 +289,8 @@ no repair behind it: this mode started the five audits and nothing else, so a sc
 of those lines reported could only be cleared from the Actions tab. So the press judges
 those too — `codeql.yml`'s weekly scan and every other workflow the tree schedules, which is
 `other_scheduled()` rather than a list, so a cron that lands tomorrow is here without a name
-being added — each by the question its own line asks: the newest run its `schedule` created,
-whatever it concluded, against the longest slot its cron allows plus a day. One the file
+being added — each by the newest run its `schedule` created, whatever it concluded, against
+the longest slot its cron allows plus a day. One the file
 starts by hand (a `workflow_dispatch` under its `on:`, read from the file) is dispatched on
 `--ref` like an audit, with the same lookup for a run already on its way; one without that
 trigger fails the press and says so, because that red line really can only be cleared in the
@@ -1230,7 +1244,16 @@ def repair_clause(name):
     )
 
 
-def absence_verdict(name, now, bound, since, due, elsewhere):
+def absence_verdict(
+    name,
+    now,
+    bound,
+    since,
+    due,
+    elsewhere,
+    absent="no run has ever been created by its `schedule` event",
+    repair=None,
+):
     """(state, message) for one of the other schedules that has produced no run at all.
 
     An absence is only decidable against a start, so this reads the one `schedule_start`
@@ -1245,7 +1268,7 @@ def absence_verdict(name, now, bound, since, due, elsewhere):
     """
     if since is None:
         return "unstarted", (
-            f"{name}: no run has ever been created by its `schedule` event, so there is "
+            f"{name}: {absent}, so there is "
             "nothing to age, and no start point can be read for it: a cron whose first "
             "slot has not come round and one GitHub is dropping look the same from here, "
             "so this cannot say when the wait ends. A start is the cron's own arrival: "
@@ -1260,7 +1283,7 @@ def absence_verdict(name, now, bound, since, due, elsewhere):
         )
     if due is None:
         return "unstarted", (
-            f"{name}: no run has ever been created by its `schedule` event, and no first "
+            f"{name}: {absent}, and no first "
             "slot could be read from the cron it carries, so the wait has no end: the cron "
             "itself is reported above rather than guessed at, and "
             "`Tools/check-workflows.py` can hold it in place"
@@ -1268,19 +1291,20 @@ def absence_verdict(name, now, bound, since, due, elsewhere):
     red = due + timedelta(hours=bound)
     if now > red:
         return "overdue", (
-            f"{name}: no run has ever been created by its `schedule` event, and the cron "
+            f"{name}: {absent}, and the cron "
             f"has had a slot since its schedule reached `main` at {since.strftime(STAMP)} "
             f"— its first was {due.strftime(STAMP)} — and the {bound:g}h bound from it ran "
             f"out at {red.strftime(STAMP)}. A `schedule` in a public repository is disabled "
             "after sixty days without activity, and a run is dropped whenever the "
             "dispatcher skips its slot, with no row left to say so: this cannot read as "
             "'it has not come round yet' for good. "
-            f"{repair_clause(name)}; if the schedule was removed and re-added since, record "
-            "the new moment, its cron and the full sha of the commit that landed it in "
+            f"{repair or repair_clause(name)}; if the schedule was removed and re-added "
+            "since, record the new moment, its cron and the full sha of the commit that "
+            "landed it in "
             "`SCHEDULE_SINCE`, the moment being that commit's own UTC committer date"
         )
     return "waiting", (
-        f"{name}: no run has ever been created by its `schedule` event, so there is "
+        f"{name}: {absent}, so there is "
         "nothing to age: a cron whose first slot has not come round and one GitHub is "
         f"dropping look the same from here. The schedule reached `main` at "
         f"{since.strftime(STAMP)} and its first slot is {due.strftime(STAMP)}, so "
@@ -1288,21 +1312,49 @@ def absence_verdict(name, now, bound, since, due, elsewhere):
     )
 
 
-def weekly_verdict(name, run, now, bound, since=None, due=None):
-    """(state, message) for the weekly `schedule` this ages, whatever its run concluded.
+def cron_age(run, now):
+    """How long ago `codeql.yml`'s own `schedule` last created a run, as one clause.
 
-    The same question the nightly's line asks — whether the cron fired — put to a workflow
-    that runs every day on pushes and pull requests too, which is why the run is the newest
-    one the `schedule` event created rather than the workflow's newest run: the latter
-    answers a different question and would read as a fresh cron forever. The conclusion is
-    carried as text rather than judged, because a red scan answers whether the cron fired
-    and its red is already on the run, in the Security tab.
+    The success the weekly line ages can be a push to `main` or a hand dispatch, and neither
+    creates a `schedule` run, so that age answers whether this tree is scanned rather than
+    whether the cron fires. This is the other half: the newest run the cron itself created,
+    whatever it concluded, because a red run still answers whether it fired, and a cron that
+    has stopped is named on a line another trigger made green. Nothing here passes or fails
+    the run: no dispatch creates a `schedule` run, so the repair this file offers cannot
+    clear a stopped cron, and a red line for one would have no way out.
+    """
+    if run is None:
+        return "its own `schedule` has produced no run yet"
+    moment = moment_of(run)
+    if moment is None:
+        return "the newest run its own `schedule` created carries no readable date"
+    age = (now - moment).total_seconds() / 3600.0
+    conclusion = run.get("conclusion")
+    by = f", {conclusion}" if isinstance(conclusion, str) and conclusion else ""
+    return f"its own `schedule` last fired {age:.1f}h ago ({moment.strftime(STAMP)}{by})"
 
-    A `schedule` that has never produced a run is aged from its recorded start in
+
+def weekly_verdict(name, run, now, bound, since=None, due=None, cron=None):
+    """(state, message) for the weekly scan, aged from its newest success on `main`.
+
+    The question is whether the tree is still scanned against CodeQL's current queries and
+    advisory data, which nothing else answers: the workflow's pushes and pull requests
+    scan a change, so a cron GitHub has stopped creating runs for leaves the tree unscanned
+    with nothing reported. So the run read is the newest *successful* one on `main`,
+    whatever created it — a `schedule`, a push to `main` or a hand dispatch all prove the
+    scan completes — and the event is named in the line, because only a `schedule` proves
+    the cron fires. A success is read rather than any conclusion, because a scan that
+    failed does not leave this tree scanned and its red is already on the run.
+
+    A workflow that has never succeeded is aged from its recorded start in
     `SCHEDULE_SINCE`, the way the nightly's is from `NIGHTLY_SINCE`: `waiting` until the
     first slot its cron allows plus the bound, a failure past that, and a failure at once
     when no start is recorded, because an absence nothing can age is watched by nothing.
     The wait's line also notes the runs that do not depend on the cron.
+
+    `cron` is `cron_age`'s clause for the newest run the workflow's own `schedule` created,
+    and it is carried on both lines that report an age. That is what keeps a push, which
+    clears the line, from hiding a cron that has stopped: the age above can be that push's.
     """
     if run is None:
         return absence_verdict(
@@ -1311,28 +1363,45 @@ def weekly_verdict(name, run, now, bound, since=None, due=None):
             bound,
             since,
             due,
-            "the weekly scan is not the only run of this workflow — every push and pull "
-            "request runs it",
+            "every push, pull request and dispatch of it would have to succeed for this "
+            "line to clear, so no success at all is not a silent cron alone",
+            absent="no run of it has ever succeeded",
+            repair=(
+                "Dispatch `.github/workflows/dispatch-stale-audits.yml` once from the "
+                "Actions tab, which starts this workflow on `main` now: a run it creates "
+                "that succeeds clears this line, since a success from any trigger counts "
+                "here. Only a `schedule` proves the cron fires, so if the line stays red "
+                "after that, confirm this workflow's schedule is still enabled"
+            ),
         )
     moment = moment_of(run)
     if moment is None:
         return "unknown", (
-            f"{name}: the run the API returned for its `schedule` carries no readable "
+            f"{name}: the run the API returned for its weekly scan carries no readable "
             "date, so its age is unknown"
         )
     age = (now - moment).total_seconds() / 3600.0
     stamp = moment.strftime(STAMP)
-    conclusion = run.get("conclusion")
-    by = f", {conclusion}" if isinstance(conclusion, str) and conclusion else ""
+    event = run.get("event")
+    by = f", by {event}" if isinstance(event, str) and event else ""
+    tail = f"; {cron}" if cron else ""
     if age > bound:
         return "missed", (
-            f"{name}'s weekly scan last fired {age:.1f}h ago ({stamp}{by}), more than the "
-            f"{bound:g}h bound. A `schedule` here is dropped whenever the dispatcher skips "
-            "its slot, most of them, and the tab keeps the last run either way; nothing "
-            "else re-reads unchanged code against new queries and advisory data, and a red "
-            f"scan opens no issue. {repair_clause(name)}"
+            f"{name}'s weekly scan last succeeded {age:.1f}h ago ({stamp}{by}), more than "
+            f"the {bound:g}h bound. A `schedule` here is dropped whenever the dispatcher "
+            "skips its slot, most of them, and the tab keeps the last run either way; "
+            "nothing else re-reads unchanged code against new queries and advisory data, "
+            "and a red scan opens no issue. A success from any trigger on `main` clears "
+            "this line, so start one: dispatch "
+            "`.github/workflows/dispatch-stale-audits.yml` once from the Actions tab, which "
+            "starts this workflow on `main` now, or run `codeql.yml` itself on `main`; only "
+            "a `schedule` proves the cron fires, and this line names the trigger it read"
+            + tail
         )
-    return "fired", f"{name}'s weekly scan last fired {age:.1f}h ago ({stamp}{by})"
+    return (
+        "fired",
+        f"{name}'s weekly scan last succeeded {age:.1f}h ago ({stamp}{by})" + tail,
+    )
 
 
 def other_verdict(name, run, now, bound, since=None, due=None):
@@ -1550,6 +1619,23 @@ def schedule_runs_url(repo, workflow=NIGHTLY_WORKFLOW):
     )
 
 
+def weekly_runs_url(repo, workflow=CODEQL_WORKFLOW):
+    """The newest successful run of the weekly scan on `main`, whatever created it.
+
+    `branch=main` for the reason `success_url` filters by it: every pull request runs
+    `codeql.yml`, so the newest success unfiltered would be a copy of the file running on a
+    branch rather than the scan this watches. The event is not filtered, which is what lets
+    a hand dispatch clear the line: a `schedule`, a push to `main` and a `workflow_dispatch`
+    each prove the scan completes against today's queries, and only a `schedule` proves the
+    cron fires, so `weekly_verdict` names the event it read. `status=success` because a scan
+    that failed does not leave this tree scanned, and its red is already on the run.
+    """
+    return (
+        f"https://api.github.com/repos/{repo}/actions/workflows/{workflow}/runs"
+        f"?branch={MAIN}&status=success&per_page=1"
+    )
+
+
 def any_schedule_runs_url(repo):
     """The newest run any workflow in the repository created from a `schedule`.
 
@@ -1643,10 +1729,10 @@ def dispatch_url(repo, workflow):
 def open_runs(body):
     """Every run of a workflow that is waiting or working, newest first as listed.
 
-    A dispatch beside one is another run of the same audit: none of the five carries a
-    `concurrency:` group, so both conclude, and both report on the one issue — the record
-    of how long a fault lasted, doubled. The newest few are read rather than only the
-    first, because a run that queued behind one that has since finished will still
+    A dispatch beside one is another run of the same audit: the audit's concurrency group
+    makes the two take turns, and both conclude, so both rewrite the one issue — the record
+    of how long a fault lasted, written twice over. The newest few are read rather than
+    only the first, because a run that queued behind one that has since finished will still
     conclude, and every one of them is returned rather than the first: it is the whole set
     a press leaves the audit to, which is what its line has to name. A body that carries no
     run list is read as no open run: whether the audit is stale has already been answered,
@@ -2437,8 +2523,11 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
 
     # A step out again: the weekly scan. Its cron is not the only run of that workflow, so
     # this is not about a tip going unjudged — it is the only run that re-reads unchanged
-    # code, and nothing else would report it stopping. Filtered by the event for the same
-    # reason as the nightly: the workflow runs all day on pushes and pull requests.
+    # code, and nothing else would report it stopping. Read as the newest success on `main`
+    # whatever the event: a dispatch or a push there proves the scan still completes, and
+    # only a `schedule` proves the cron fires, which is why the cron's own newest run is
+    # read beside it and named on every line that reports an age. Filtered by the ref
+    # because every pull request runs this workflow.
     codeql = ""
     codeql_clause = ""
     # The bound is read from the cron this workflow carries now, so a schedule edited to a
@@ -2463,7 +2552,7 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
         )
     elif not args.dispatch_stale:
         codeql_body, codeql_trouble = (request or ask)(
-            schedule_runs_url(args.repo, CODEQL_WORKFLOW), token
+            weekly_runs_url(args.repo), token
         )
         if codeql_trouble is None and not isinstance(codeql_body, dict):
             codeql_trouble = (
@@ -2479,6 +2568,26 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             codeql_since, codeql_due = schedule_start(
                 CODEQL_WORKFLOW, scheduled.get(CODEQL_WORKFLOW) or []
             )
+            # The cron's own age is a second read, because the success above can be a push
+            # or a dispatch: neither creates a `schedule` run, so neither answers whether
+            # the cron still fires. Filtered by the event and not by conclusion, since a
+            # red run still answers that question; an answer this cannot read is named on
+            # the line rather than failing the run, as every other unreadable one is.
+            codeql_cron_body, codeql_cron_trouble = (request or ask)(
+                schedule_runs_url(args.repo, CODEQL_WORKFLOW), token
+            )
+            if codeql_cron_trouble is None and not isinstance(codeql_cron_body, dict):
+                codeql_cron_trouble = (
+                    "api.github.com returned something this cannot read (not a JSON "
+                    "object)"
+                )
+            if codeql_cron_trouble:
+                codeql_cron = (
+                    "the age of its own `schedule` could not be read "
+                    f"({codeql_cron_trouble})"
+                )
+            else:
+                codeql_cron = cron_age(newest_run(codeql_cron_body), moment_now)
             codeql, codeql_line = weekly_verdict(
                 CODEQL_WORKFLOW,
                 newest_run(codeql_body),
@@ -2486,19 +2595,22 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
                 weekly_bound,
                 codeql_since,
                 codeql_due,
+                codeql_cron,
             )
             if codeql == "fired":
-                codeql_clause = f"the weekly {CODEQL_WORKFLOW} scan fired"
+                codeql_clause = f"the weekly {CODEQL_WORKFLOW} scan succeeded"
                 print(f"ok {codeql_line}")
             elif codeql == "missed":
                 missed += 1
-                codeql_clause = f"the weekly {CODEQL_WORKFLOW} scan has stopped firing"
+                codeql_clause = (
+                    f"the weekly {CODEQL_WORKFLOW} scan has no success inside its bound"
+                )
                 print(f"FAIL: {codeql_line}", file=sys.stderr)
             elif codeql == "unknown":
                 codeql_clause = f"nothing is known about the weekly {CODEQL_WORKFLOW} scan"
                 print(f"unknown {codeql_line}")
             elif codeql == "waiting":
-                codeql_clause = f"the weekly {CODEQL_WORKFLOW} scan has never fired here"
+                codeql_clause = f"the weekly {CODEQL_WORKFLOW} scan has no success here yet"
                 print(f"waiting {codeql_line}")
             else:
                 # `overdue` and `unstarted`: a cron that has had its first slot and the
@@ -2507,7 +2619,7 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
                 # nothing.
                 missed += 1
                 codeql_clause = (
-                    f"the weekly {CODEQL_WORKFLOW} scan has produced no run since its "
+                    f"the weekly {CODEQL_WORKFLOW} scan has had no success since its "
                     "schedule reached main"
                     if codeql == "overdue"
                     else f"the weekly {CODEQL_WORKFLOW} scan has no start point to age"
