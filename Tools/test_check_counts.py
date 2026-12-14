@@ -256,6 +256,28 @@ class SharedGroupCounts(unittest.TestCase):
             )
             self.assertEqual(check_counts.shared_groups(root), 1)
 
+    def test_a_group_in_a_yaml_workflow_is_counted_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            workflows = root / ".github" / "workflows"
+            workflows.mkdir(parents=True)
+            (workflows / "a.yaml").write_text(
+                "concurrency:\n  group: a\n  cancel-in-progress: false\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(check_counts.shared_groups(root), 1)
+
+    def test_both_suffixes_are_counted_together(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            workflows = root / ".github" / "workflows"
+            workflows.mkdir(parents=True)
+            for name in ("a.yml", "b.yaml"):
+                (workflows / name).write_text(
+                    "concurrency:\n  group: shared\n", encoding="utf-8"
+                )
+            self.assertEqual(check_counts.shared_groups(root), 2)
+
 
 class KeySetCounts(unittest.TestCase):
     """A prose count of the key sets the schema audit compares is a claim like any other."""
@@ -283,7 +305,9 @@ class KeySetCounts(unittest.TestCase):
             ("docs/Architecture.md", r"keys with the (\w+) sets", "key sets"),
             claims,
         )
-        self.assertIn(("CHANGELOG.md", r"with the (\w+) sets", "key sets"), claims)
+        self.assertIn(
+            ("CHANGELOG.md", r"with the (\w+) sets", "key sets", "Unreleased"), claims
+        )
 
     def test_the_rule_comments_are_claimed_and_checked(self):
         claims = [
@@ -330,10 +354,52 @@ class KeySetCounts(unittest.TestCase):
         self.assertEqual(measured["key sets"], len(module.THE_GROUPS))
 
 
+class UnreleasedClaim(unittest.TestCase):
+    """A claim on a sentence in the Unreleased notes ends when that section ships."""
+
+    CLAIM = ("CHANGELOG.md", r"with the (\w+) sets", "key sets", "Unreleased")
+    RELEASED = "## [Unreleased]\n\n## [1.0.2] - 2026-12-01\n\n- with the five sets\n"
+    UNRELEASED = "## [Unreleased]\n\n- with the five sets\n\n## [1.0.2] - 2026-12-01\n"
+
+    def test_the_count_in_the_unreleased_notes_is_checked(self):
+        problems = run([self.CLAIM], {"key sets": 4}, {"CHANGELOG.md": self.UNRELEASED})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("'with the five sets'", problems[0])
+        self.assertIn("4 key sets", problems[0])
+
+    def test_a_matching_count_in_the_unreleased_notes_stays_quiet(self):
+        text = "## [Unreleased]\n\n- with the four sets\n"
+        self.assertEqual(run([self.CLAIM], {"key sets": 4}, {"CHANGELOG.md": text}), [])
+
+    def test_the_same_sentence_under_a_dated_heading_is_not_checked(self):
+        self.assertEqual(
+            run([self.CLAIM], {"key sets": 4}, {"CHANGELOG.md": self.RELEASED}), []
+        )
+
+    def test_a_reworded_sentence_still_fails(self):
+        text = "## [Unreleased]\n\n- holds every set to one tuple\n"
+        problems = run([self.CLAIM], {"key sets": 4}, {"CHANGELOG.md": text})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("no longer states key sets", problems[0])
+
+    def test_a_shipped_copy_beside_the_unreleased_one_stays_quiet(self):
+        text = (
+            "## [Unreleased]\n\n- with the four sets\n\n"
+            "## [1.0.2] - 2026-12-01\n\n- with the three sets\n"
+        )
+        self.assertEqual(run([self.CLAIM], {"key sets": 4}, {"CHANGELOG.md": text}), [])
+
+    def test_a_missing_unreleased_heading_fails(self):
+        text = "## [1.0.2] - 2026-12-01\n\n- with the four sets\n"
+        problems = run([self.CLAIM], {"key sets": 4}, {"CHANGELOG.md": text})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("no `## [Unreleased]` section", problems[0])
+
+
 class Repository(unittest.TestCase):
     def test_measurements_cover_every_subject_in_the_claims(self):
         measured = check_counts.measure(check_counts.ROOT)
-        claimed = {subject for _, _, subject in check_counts.CLAIMS}
+        claimed = {claim[2] for claim in check_counts.CLAIMS}
         self.assertEqual(sorted(claimed - set(measured)), [])
 
     def test_repository_claims_hold(self):

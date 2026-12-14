@@ -15,14 +15,18 @@ matches nothing fails too, so rewording cannot quietly retire the claim.
 Every subject is measured from the code instead of written down a second time: the
 conformance cases, version sites, required checks and scheduled audits by importing their
 modules, the key sets from `THE_GROUPS` in `Tools/check-workflow-keys.py`, the shared
-concurrency groups by reading the workflow files, the tool
-count from a `tools/list` request to `server/index.py`, the workflow-rule count from the
-rule functions in `Tools/check-workflows.py`, and the shell-script count from the paths on
-disk. The required checks are the tuple `Tools/check-workflows.py` recomputes the names
-from, so the prose that counts them cannot go stale the way it did when the check first
-became required. A shipped release's notes are deliberately not claims: they describe the
-version they shipped, not today's code. The Unreleased section is claimed, since it
-describes the code in the tree, and so are the comments that name the key sets inside
+concurrency groups by reading the workflow files, under either suffix GitHub reads them
+(`.yml` and `.yaml`), the tool count from a `tools/list` request to `server/index.py`, the
+workflow-rule count from the rule functions in `Tools/check-workflows.py`, and the
+shell-script count from the paths on disk. The required checks are the tuple
+`Tools/check-workflows.py` recomputes the names from, so the prose that counts them cannot
+go stale the way it did when the check first became required. A shipped release's notes are
+deliberately not claims: they describe the version they shipped, not today's code. So a
+claim on a sentence in the Unreleased notes names that section, and only the copies still
+inside it are checked: on release day the sentence moves under a dated heading and the
+claim stops reading it, while a reworded sentence still fails, because no copy of it is
+left anywhere in the file. The Unreleased section is claimed because it describes the code
+in the tree, and so are the comments that name the key sets inside
 `Tools/check-workflow-keys.py`.
 
 Stdlib only, and nothing here reaches the network — the tool count comes from the server's
@@ -63,7 +67,8 @@ WORDS = {
     "twenty": 20,
 }
 
-# (file, pattern with one group around the number, what the number counts)
+# (file, pattern with one group around the number, what the number counts[, section])
+# A fourth element names the section the count belongs to; see `section()` below.
 CLAIMS = [
     ("Tools/test_parity.py", r"pins (\w+) hand-written cases", "conformance cases"),
     ("Tools/check-version.py", r"each of the (\w+) sites", "version sites"),
@@ -123,7 +128,10 @@ CLAIMS = [
     ("CONTRIBUTING.md", r"The (\w+) key sets in", "key sets"),
     ("Tools/check-workflows.py", r"audits the (\w+) key sets daily", "key sets"),
     ("docs/Architecture.md", r"keys with the (\w+) sets", "key sets"),
-    ("CHANGELOG.md", r"with the (\w+) sets", "key sets"),
+    # The one claim that ends when its sentence ships: the bullet moves under a dated
+    # heading on release day, and a shipped release's notes describe the version they
+    # shipped, so a fifth set must not fail a number that is no longer this tree's.
+    ("CHANGELOG.md", r"with the (\w+) sets", "key sets", "Unreleased"),
     ("Tools/check-workflow-keys.py", r"the same (\w+) sets", "key sets"),
     ("Tools/check-workflow-keys.py", r"Where each of the (\w+) sets lives", "key sets"),
     (
@@ -179,10 +187,12 @@ def shared_groups(root):
     A group that names `github.run_id` is unique to one run, so nothing queues behind it.
     Every other group is shared by the runs of its workflow, and the prose counts those:
     the audits' own groups and the dispatcher's. The files are read rather than imported,
-    since a workflow is YAML and this check stays stdlib-only.
+    since a workflow is YAML and this check stays stdlib-only. Both suffixes GitHub reads
+    a workflow under are read, so a group in a `.yaml` file is counted like one in a
+    `.yml` file and cannot hide from the count.
     """
     groups = 0
-    for path in sorted((root / ".github" / "workflows").glob("*.yml")):
+    for path in workflow_files(root):
         concurrency = None
         for line in path.read_text(encoding="utf-8").splitlines():
             text = line.strip()
@@ -227,10 +237,32 @@ def measure(root):
     }
 
 
+def workflow_files(root):
+    """Every workflow file, whichever of the two suffixes GitHub reads it under."""
+    directory = root / ".github" / "workflows"
+    return sorted([*directory.glob("*.yml"), *directory.glob("*.yaml")])
+
+
+def section(text, name):
+    """The span of the `## [name]` section, or None when there is no such heading."""
+    heading = re.search(rf"(?m)^## \[{re.escape(name)}\]", text)
+    if heading is None:
+        return None
+    following = re.compile(r"(?m)^## ").search(text, heading.end())
+    return heading.start(), following.start() if following else len(text)
+
+
 def check(claims, measurements, read):
-    """Return one problem per claim that cannot be read or disagrees, at every match."""
+    """Return one problem per claim that cannot be read or disagrees, at every match.
+
+    A claim whose fourth element names a section is checked only where it sits in that
+    section. Its pattern must still match somewhere, so rewording the sentence fails, but
+    a copy that has left the section is a shipped note and is not read as this tree's.
+    """
     problems = []
-    for path, pattern, subject in claims:
+    for claim in claims:
+        path, pattern, subject = claim[:3]
+        only_in = claim[3] if len(claim) > 3 else None
         try:
             text = read(path)
         except OSError as error:
@@ -243,6 +275,14 @@ def check(claims, measurements, read):
                 f"(/{pattern}/); update the pattern when the wording changes"
             )
             continue
+        if only_in is not None:
+            span = section(text, only_in)
+            if span is None:
+                problems.append(
+                    f"{path}: no `## [{only_in}]` section, so this claim cannot be read"
+                )
+                continue
+            matches = [match for match in matches if span[0] <= match.start() < span[1]]
         if subject not in measurements:
             problems.append(f"{path}: nothing measures {subject}")
             continue
@@ -276,7 +316,7 @@ def main():
         return f"{len(problems)} documented count(s) disagree with the code"
 
     for subject, value in measurements.items():
-        claims = sum(1 for _, _, name in CLAIMS if name == subject)
+        claims = sum(1 for claim in CLAIMS if claim[2] == subject)
         print(f"ok {claims} claim(s) about {subject}: the code has {value}")
     return 0
 

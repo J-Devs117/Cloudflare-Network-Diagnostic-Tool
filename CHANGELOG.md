@@ -82,6 +82,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
   stale. `Tools/test_check_counts.py` pins the claim and the count's reading.
 
 ### Changed
+- `Tools/check-counts.py` reads a `.yaml` workflow file as well as a `.yml` one when it
+  counts the shared concurrency groups, so the suffix GitHub also accepts cannot hide a
+  group from the count. Its claim on the key-set bullet above names the `## [Unreleased]`
+  section, so only the copies still inside it are checked: on release day that bullet moves
+  under a dated heading, where a shipped release's notes describe the version they shipped,
+  and the claim stops reading a number that is no longer this tree's. A reworded sentence
+  still fails, because no copy of it would be left anywhere in the file.
 - Every audit's issue lookup now takes the author as well as the title: the pinned
   `ISSUE_LOOKUP` reads `--json number,title,author` and keeps the issue that
   `github-actions[bot]` filed, so an issue a participant files under an audit's title is
