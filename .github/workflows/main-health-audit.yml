@@ -582,7 +582,7 @@ jobs:
             echo "::notice::the main health audit was drilled with simulate_partial: no escalation and no walk were read, so this step files and closes nothing"
             exit 0
           fi
-          number=$(gh issue list --state open --limit 1000 --json number,title --jq ".[] | select(.title == \"$DEADLINE_ISSUE\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DEADLINE_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           if [ -n "$escalated" ]; then
             # One issue, not one per run, and no comment on an open one: a comment per run
@@ -622,7 +622,7 @@ jobs:
           # by the drill title, and this is the step's second use of it.
           if [ -z "$drilled" ]; then
             DEADLINE_ISSUE="$DEADLINE_DRILL_ISSUE"
-            number=$(gh issue list --state open --limit 1000 --json number,title --jq ".[] | select(.title == \"$DEADLINE_ISSUE\") | .number" | head -1)
+            number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DEADLINE_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
             if [ -n "$number" ]; then
               read_runs "$number"
               if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
@@ -707,7 +707,7 @@ jobs:
             PR_RUNS_ISSUE="$PR_RUNS_DRILL_ISSUE"
             drilled='true'
           fi
-          number=$(gh issue list --state open --limit 1000 --json number,title --jq ".[] | select(.title == \"$PR_RUNS_ISSUE\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$PR_RUNS_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           if [ -n "$stalled" ]; then
             # One issue, not one per run, and no comment on an open one: a comment per run
@@ -759,7 +759,7 @@ jobs:
           # the drill title, and this is the step's second use of it.
           if [ -z "$drilled" ]; then
             PR_RUNS_ISSUE="$PR_RUNS_DRILL_ISSUE"
-            number=$(gh issue list --state open --limit 1000 --json number,title --jq ".[] | select(.title == \"$PR_RUNS_ISSUE\") | .number" | head -1)
+            number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$PR_RUNS_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
             if [ -n "$number" ]; then
               read_runs "$number"
               if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
@@ -857,7 +857,7 @@ jobs:
           # The listing answers with the 30 newest issues unless it is told otherwise, so
           # an issue open since the first failure would fall off that page and read as
           # missing: the limit is far past any list this repository is likely to hold.
-          number=$(gh issue list --state open --limit 1000 --json number,title --jq ".[] | select(.title == \"$DISPATCH_ISSUE\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DISPATCH_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
           case $action in
             file)
               if [ -n "$number" ]; then
@@ -894,7 +894,7 @@ jobs:
           # the drill title, and this is the step's second use of it.
           if [ "$cleanup" = 'yes' ]; then
             DISPATCH_ISSUE="$DISPATCH_DRILL_ISSUE"
-            number=$(gh issue list --state open --limit 1000 --json number,title --jq ".[] | select(.title == \"$DISPATCH_ISSUE\") | .number" | head -1)
+            number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DISPATCH_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
             if [ -n "$number" ]; then
               read_runs "$number"
               if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
