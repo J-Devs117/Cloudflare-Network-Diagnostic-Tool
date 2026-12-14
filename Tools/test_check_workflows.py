@@ -2043,7 +2043,7 @@ class VerifyReportRule(unittest.TestCase):
         )
         self.assert_fails(
             self.workflow(closing=closing),
-            "never calls it before the comparison",
+            "without calling the read of the newest run",
         )
 
     def test_a_closer_guarded_by_success_fails(self):
@@ -3788,7 +3788,8 @@ class KeyAuditNewestReportRule(unittest.TestCase):
         # closer that keeps the definition and drops the call compares nothing.
         problems = self.problems_for(self.closer(self.close(call=False)))
         self.assertTrue(
-            any("never calls it before the comparison" in p for p in problems), problems
+            any("without calling the read of the newest run" in p for p in problems),
+            problems,
         )
 
     def test_a_closer_that_reads_the_run_and_never_compares_it_fails(self):
@@ -3940,6 +3941,30 @@ class MainHealthNewestReportRule(unittest.TestCase):
                     f"the step {name!r} does not read the newest run",
                     "\n".join(self.failures(data)),
                 )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_a_step_that_drops_only_the_second_call_fails(self):
+        # This step looks up the pull-request issue, then the drill's, and reads each
+        # one's runs before comparing: the same `$number` and `$reported` carry both. A
+        # rule that matched the first call would pass a step that lost the second, and
+        # that comparison would then read the number the real issue's read left behind.
+        name = "File one issue for a head with no Actions run"
+        data = self.shipped()
+        step = self.step(data, name)
+        lines = step["run"].splitlines()
+        calls = [
+            index
+            for index, line in enumerate(lines)
+            if check_workflows.ISSUE_READ_RUNS in line
+        ]
+        self.assertEqual(len(calls), 2)
+        del lines[calls[1]]
+        step["run"] = "\n".join(lines)
+        self.assertIn(
+            f"the step {name!r} closes the issue without calling the read of the newest "
+            "run",
+            "\n".join(self.failures(data)),
+        )
 
     @unittest.skipUnless(HAVE_YAML, PATTERN)
     def test_a_step_without_an_id_of_its_own_fails(self):

@@ -341,10 +341,11 @@ the newest run id the issue's body and comments name, since a run id only grows,
 closes only when that run is not newer than itself, so a pass that finishes after a newer
 revision reported a failure cannot take that report away. `ISSUE_LAST_RUN`,
 `ISSUE_RUN_ID`, `ISSUE_READ_RUNS` and `ISSUE_NEWER_REPORT` pin the read, the id it compares
-against, the call that runs the read and the guard, and the call must come first: a closer
-that defines the reader and never calls it, or calls it after the comparison, tests a value
-it never read. All five `SCHEDULED_AUDITS` entries declare them with `newest`, so an audit
-added without them fails `Validate`. The rule holds every step whose script can close an
+against, the call that runs the read and the guard, and each comparison needs the call
+after the lookup it reads: a closer that defines the reader and never calls it, or calls it
+only for the first issue it looks up, compares a value it never read. All five
+`SCHEDULED_AUDITS` entries declare them with `newest`, so an audit added without them fails
+`Validate`. The rule holds every step whose script can close an
 issue, `main-health-audit.yml`'s four included: its pass closer reads `$body` and
 `$comments`, and the three steps that compose a body of their own read it through
 `issue_body` and `issue_comments`, so the read never overwrites the body they file. The

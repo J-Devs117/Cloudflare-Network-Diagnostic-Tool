@@ -905,9 +905,9 @@ NEWEST_RUN = {
         "finished after a newer revision reported takes that report away"
     ),
     "uncalled": (
-        "defines the read of the newest run but never calls it before the comparison, "
-        "so `$reported` holds a value this run never read and the guard closes the issue "
-        "it was meant to keep open"
+        "closes the issue without calling the read of the newest run after the lookup "
+        "that set `$number`, so `$reported` holds a value this run never read and the "
+        "guard closes the issue it was meant to keep open"
     ),
 }
 # The scheduled audits: each asks GitHub what it stores, nothing gates on any of them, so
@@ -1595,6 +1595,32 @@ ISSUE_RUN_ID = "run_id=${{ github.run_id }}"
 # the guard exists for: the read and the call are two edits, and only the call makes the
 # guard read the issue.
 ISSUE_READ_RUNS = 'read_runs "$number"'
+# The line that sets `$number` from a listing. A closer that closes two issues — a real
+# one and a drill's — has one of these per issue, and `$number` and `$reported` carry both
+# in turn. The call above is what fills `$reported` for the issue just looked up, so each
+# comparison needs the call after its own lookup: one that lost the second call compares
+# the number the first issue's read left behind.
+ISSUE_LOOKUP_ASSIGN = "number=$(gh issue list"
+
+
+def newest_run_calls(script):
+    """The comparisons in `script` with no reader call after their own lookup.
+
+    The call that fills `$reported` is one per issue the closer looks up: a closer with a
+    real issue and a drill issue reads each one before comparing. Judged by the first call
+    alone, a closer that lost the second one passes, and its drill comparison then tests
+    the value the real issue's read left behind.
+    """
+
+    lookups = [m.start() for m in re.finditer(re.escape(ISSUE_LOOKUP_ASSIGN), script)]
+    calls = [m.start() for m in re.finditer(re.escape(ISSUE_READ_RUNS), script)]
+    lost = []
+    for guard in re.finditer(re.escape(ISSUE_NEWER_REPORT), script):
+        call = max((pos for pos in calls if pos < guard.start()), default=-1)
+        lookup = max((pos for pos in lookups if pos < guard.start()), default=-1)
+        if call < 0 or call < lookup:
+            lost.append(guard.group(0))
+    return lost
 ISSUE_NEWER_REPORT = 'if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then'
 # The cap a reporter that writes its own body applies to what it quotes, pinned as the three
 # lines it is. `Tools/cap-issue-body.sh` keeps the first lines of the output, each cut to a
@@ -3110,11 +3136,10 @@ def check_verify_report(label, data):
     ):
         if not any(form in closed for form in forms):
             return fail(f"{label}: the step that closes the issue {lost}")
-    # The read is a function, and a closer that defines it but never calls it compares a
-    # value it never read. The call must also come first: after the comparison, the guard
-    # tests the value the last statement left there.
-    called = closed.find(ISSUE_READ_RUNS)
-    if called < 0 or called > closed.find(ISSUE_NEWER_REPORT):
+    # The read is a function, and the call after its own lookup is what fills
+    # `$reported`: a call after the comparison, or none at all, leaves the guard testing a
+    # value the last statement left there.
+    if newest_run_calls(closed):
         return fail(f"{label}: the step that closes the issue {NEWEST_RUN['uncalled']}")
 
     # The drill is what makes the two steps above reachable on GitHub at all, since the
@@ -5513,10 +5538,10 @@ past 65,536 characters is refused with a 422 that files nothing.
             ):
                 if not any(form in script for form in forms):
                     fail(f"{label}: {who} {lost}")
-            # The read is a function the step calls, and the call is what makes the guard
-            # read the issue: one that defines it and never calls it compares nothing.
-            called = script.find(ISSUE_READ_RUNS)
-            if called < 0 or called > script.find(ISSUE_NEWER_REPORT):
+            # The read is a function the step calls, once for each issue it looks up: a
+            # step that keeps the call for its real issue and drops the drill's compares
+            # the number the real issue's read left behind.
+            if newest_run_calls(script):
                 fail(f"{label}: {who} {newest['uncalled']}")
     if len(problems) == before:
         print(

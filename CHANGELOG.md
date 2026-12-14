@@ -121,9 +121,10 @@ entries have been removed. The first version in this repository is `1.0.0`.
   requires the title to carry the tag from both ways a verification starts, and the closer
   to read the newest run from the body and the paged comments, keep an id of its own and
   compare the two, so an older verification that finishes late leaves the newer report
-  open. The rule also requires the call that runs that read before the comparison,
-  `ISSUE_READ_RUNS`: a closer that defines the reader and never calls it compares a value
-  it never read.
+  open. The rule also requires the call that runs that read, `ISSUE_READ_RUNS`, after the
+  lookup it reads: a closer that defines the reader and never calls it compares a value it
+  never read. A closer with a real issue and a drill issue needs one call for each, so
+  losing the second cannot pass on the first.
 - The other four audits' closers now leave an issue open when a newer run wrote on it, as
   the key audit's closer already did: `pin-audit.yml`, `ruleset-audit.yml`,
   `verify-release-audit.yml` and each of `main-health-audit.yml`'s four closing steps read
