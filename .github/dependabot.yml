@@ -10,6 +10,12 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # One pull request for both codeql-action pins: init and analyze ship together, and
+    # `Tools/check-runtimes.py` fails a pair left on two commits.
+    groups:
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
 
   # Neither package.json has a dependency today, but both lockfiles are committed, so
   # this is where a dependency would be added or bumped, and where an advisory would
