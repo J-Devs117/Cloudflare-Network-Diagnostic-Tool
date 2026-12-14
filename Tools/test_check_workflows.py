@@ -1771,13 +1771,27 @@ class VerifyReportRule(unittest.TestCase):
         )
 
     def closing(self):
+        # The closer carries the newest-run read and its guard, as every closer in the
+        # repository does: a report a newer verification wrote on stays open here too.
         return "\n".join(
             [
                 "set -o errexit",
                 "set -o pipefail",
                 check_workflows.ISSUE_LOOKUP,
+                check_workflows.ISSUE_RUN_ID,
+                "read_runs() {",
+                '  body=$(gh issue view "$1" --json body --jq \'.body\')',
+                '  comments=$(gh api --paginate "repos/o/r/issues/$1/comments" '
+                "--jq '.[].body')",
+                "  " + check_workflows.ISSUE_LAST_RUN,
+                "}",
                 'if [ -n "$number" ]; then',
-                '  gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again"',
+                '  read_runs "$number"',
+                "  " + check_workflows.ISSUE_NEWER_REPORT,
+                "    printf 'a newer run reported, so the report stays open\\n'",
+                "  else",
+                '    gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again"',
+                "  fi",
                 "fi",
             ]
         )
@@ -1793,7 +1807,8 @@ class VerifyReportRule(unittest.TestCase):
             "permissions": {"contents": "read", "issues": "write"},
             "env": {
                 "RELEASE_TAG": "${{ github.event.release.tag_name || inputs.tag }}",
-                "AUDIT_ISSUE": "Verify release: a published release failed verification",
+                "AUDIT_ISSUE": "Verify release: a published release failed verification "
+                "(${{ github.event.release.tag_name || inputs.tag }})",
             },
             "steps": [
                 {
@@ -1909,6 +1924,15 @@ class VerifyReportRule(unittest.TestCase):
         data["jobs"]["report"]["env"]["RELEASE_TAG"] = "${{ github.ref_name }}"
         self.assert_fails(data, "does not carry the tag")
 
+    def test_one_title_for_every_tag_fails(self):
+        # A title without the tag is one issue for every release, so a failure on one tag
+        # is closed by a pass on another and reports the wrong release.
+        data = self.workflow()
+        data["jobs"]["report"]["env"]["AUDIT_ISSUE"] = (
+            "Verify release: a published release failed verification"
+        )
+        self.assert_fails(data, "keeps one `AUDIT_ISSUE` for every release")
+
     def test_a_filing_step_without_a_token_fails(self):
         data = self.workflow()
         data["jobs"]["report"]["steps"][0]["env"].pop("GH_TOKEN")
@@ -1967,6 +1991,26 @@ class VerifyReportRule(unittest.TestCase):
         self.assert_fails(
             data,
             "never reads 'needs.verify.result', 'needs.verify-windows.result'",
+        )
+
+    def test_a_closer_without_the_newest_run_read_fails(self):
+        closing = self.closing().replace(check_workflows.ISSUE_LAST_RUN + "\n", "")
+        self.assert_fails(
+            self.workflow(closing=closing), "does not read the newest run"
+        )
+
+    def test_a_closer_without_an_id_of_its_own_fails(self):
+        closing = self.closing().replace(check_workflows.ISSUE_RUN_ID + "\n", "")
+        self.assert_fails(
+            self.workflow(closing=closing), "compares the newest report with no id"
+        )
+
+    def test_a_closer_that_never_compares_the_run_fails(self):
+        closing = self.closing().replace(
+            "  " + check_workflows.ISSUE_NEWER_REPORT + "\n", ""
+        )
+        self.assert_fails(
+            self.workflow(closing=closing), "without comparing that run"
         )
 
     def test_a_closer_guarded_by_success_fails(self):
@@ -3870,6 +3914,97 @@ class MainHealthNewestReportRule(unittest.TestCase):
                     f"the step {name!r} closes the issue without comparing that run",
                     "\n".join(self.failures(data)),
                 )
+
+
+class MainHealthMissLineRule(unittest.TestCase):
+    """Every main-health step that files an issue prints what the listing returned.
+
+    main-health files four issues in four steps, and the miss-line rule read only the two
+    steps of the audit's own pair: the deadline, pull-request and dispatcher steps could
+    lose the line, and a refused listing there read as an empty page with nothing said.
+    Each step's line names the title it files under, so each is held to its own.
+    """
+
+    LABEL = ".github/workflows/main-health-audit.yml"
+    STEPS = (
+        ("Open or refresh the audit issue", "AUDIT_ISSUE"),
+        ("File one issue for a non-required check past its deadline", "DEADLINE_ISSUE"),
+        ("File one issue for a head with no Actions run", "PR_RUNS_ISSUE"),
+        ("File or close the dispatcher issue", "DISPATCH_ISSUE"),
+    )
+    EXTRA = STEPS[1:]
+    PATTERN = "check-workflows.py imports PyYAML inside main()"
+
+    def setUp(self):
+        check_workflows.problems.clear()
+
+    def shipped(self):
+        """The audit as GitHub reads it, with the `on:` key spelled the way YAML 1.1
+        does."""
+        import yaml
+
+        path = pathlib.Path(__file__).resolve().parent.parent / self.LABEL
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if True in data:  # PyYAML resolves the bare key `on` as the boolean True.
+            data["on"] = data.pop(True)
+        return data
+
+    def failures(self, data):
+        quiet(
+            check_workflows.check_scheduled_audit,
+            self.LABEL,
+            data,
+            check_workflows.SCHEDULED_AUDITS[2],
+        )
+        return check_workflows.problems
+
+    def step(self, data, name):
+        return next(
+            step
+            for job in data["jobs"].values()
+            for step in job.get("steps") or []
+            if step.get("name") == name
+        )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_each_filing_step_carries_the_miss_line_for_its_title(self):
+        for name, title in self.STEPS:
+            with self.subTest(step=name):
+                self.assertIn(
+                    check_workflows.issue_miss_logins(title),
+                    self.step(self.shipped(), name)["run"],
+                )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_a_filing_step_without_the_miss_line_fails(self):
+        # The pair's two steps are reported by the lookup rule; the three steps that file
+        # a second issue are reported here, by name.
+        for name, title in self.EXTRA:
+            with self.subTest(step=name):
+                data = self.shipped()
+                step = self.step(data, name)
+                step["run"] = "\n".join(
+                    line
+                    for line in step["run"].splitlines()
+                    if check_workflows.issue_miss_logins(title) not in line
+                )
+                self.assertIn(
+                    f"the step {name!r} files an issue under ${title}",
+                    "\n".join(self.failures(data)),
+                )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_a_filing_step_without_the_miss_line_is_reported_wherever_it_files(self):
+        # The audit's own step is the pair's, so the lookup rule reports it; the point here
+        # is that no filing step is left out of a rule at all.
+        data = self.shipped()
+        step = self.step(data, self.STEPS[0][0])
+        step["run"] = "\n".join(
+            line
+            for line in step["run"].splitlines()
+            if check_workflows.issue_miss_logins(self.STEPS[0][1]) not in line
+        )
+        self.assertTrue(self.failures(data))
 
 
 class VerifyReleaseAuditRule(PinAuditRule):

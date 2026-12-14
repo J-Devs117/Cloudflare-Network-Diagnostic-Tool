@@ -201,7 +201,10 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   login of the one open issue holding the title it searched for and the sentence saying the
   author test dropped it, pinned whole as `ISSUE_MISS_LOGINS` right after the lookup, so the
   next miss names the form `gh` printed rather than costing another guess, and a listing
-  that fails gets a sentence of its own rather than reading as an empty page,
+  that fails gets a sentence of its own rather than reading as an empty page, and every
+  step that files an issue carries that line rather than only the two of an audit's pair,
+  each with the title it passes `--title` — main-health files four issues, so its
+  deadline, pull-request and dispatcher steps are held to theirs —
   and every step that can close an issue reads the newest run id
   the issue names and leaves it open when a newer run wrote there, so an older pass cannot
   close a newer report, and the reporter refreshes

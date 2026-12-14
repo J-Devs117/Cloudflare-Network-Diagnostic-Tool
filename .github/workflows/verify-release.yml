@@ -213,9 +213,11 @@ jobs:
       issues: write
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
-      # One title for both steps. Each finds the issue by it, so a second copy in a step
-      # could drift by a character and leave the closer looking for nothing.
-      AUDIT_ISSUE: 'Verify release: a published release failed verification'
+      # One title for both steps, and the tag is part of it. Each step finds the issue by
+      # it, so a second copy could drift by a character and leave the closer looking for
+      # nothing; and a title without the tag let a pass on one release close the report
+      # another release's failed verification had filed.
+      AUDIT_ISSUE: 'Verify release: a published release failed verification (${{ github.event.release.tag_name || inputs.tag }})'
     steps:
       - name: Checkout the reporter
         uses: *checkout
@@ -344,6 +346,25 @@ jobs:
           # over a release that verifies again.
           set -o pipefail
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number" | head -1)
+          # A pass proves only its own run. An older verification of this tag can finish
+          # after a newer one has reported a failure, and closing here would take that
+          # report away: every body and comment this workflow writes names the run that
+          # wrote it, and a run id only grows, so the newest id the issue names says
+          # whether anything was written since this run started. The comments are paged
+          # through rather than read from `gh issue view`, which answers with the first
+          # hundred. A read that fails stops the step, because a report this step cannot
+          # read is not one it may close.
+          run_id=${{ github.run_id }}
+          read_runs() {
+            body=$(gh issue view "$1" --json body --jq '.body')
+            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[].body')
+            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+          }
           if [ -n "$number" ]; then
-            gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again as of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, so both jobs applied the release contract to the bytes GitHub serves. The next failure opens this again."
+            read_runs "$number"
+            if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+              printf 'run %s reported on issue #%s after this pass started, so the report stays open\n' "$reported" "$number"
+            else
+              gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again as of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, so both jobs applied the release contract to the bytes GitHub serves. The next failure opens this again."
+            fi
           fi

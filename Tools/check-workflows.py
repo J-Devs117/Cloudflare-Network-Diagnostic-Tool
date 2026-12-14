@@ -249,7 +249,9 @@ dropped it, pinned whole as `ISSUE_MISS_LOGINS` right after the lookup, because 
 is a guess about how one login renders: the next miss then names the form `gh` printed
 instead of costing another guess at it. That line also tells a listing that failed from a
 page that held no issue, since an empty answer to a refused read would name the wrong
-cause. Each claim the issue opens with also names how the run was started —
+cause. Every step that files an issue carries it, not only the two of the audit's own
+pair: main-health's deadline, pull-request and dispatcher steps file three more, each
+under a title of its own, and each is held to the line for the title it passes `--title`. Each claim the issue opens with also names how the run was started —
 `scheduled`, `push-triggered` or `dispatch-triggered`, from `github.event_name` in one
 `trigger` value — rather than calling every run scheduled, which is what a push to `main`
 and a hand dispatch used to be filed as; a body composed in a Tools script is handed the
@@ -2837,6 +2839,12 @@ def check_verify_report(label, data):
     files a second issue; an uncapped body GitHub refuses with a 422; and no closer, which
     leaves the issue open over a release that verifies again.
 
+    The title carries the tag, so one release's failure files a report of its own and a
+    pass on another release cannot close it. The closer also reads the newest run the
+    report's body and comments name and closes only when that run is not newer than its
+    own, since an older verification of the same tag can finish after a newer one has
+    reported a failure, and the report that failure left behind must stay open.
+
     The report names the tag, so `tag` is the one input a dispatch has to carry: an optional
     input lets a dispatch start with none, verify nothing and file an issue naming no
     release, so it must still be `required: true`.
@@ -2948,6 +2956,14 @@ def check_verify_report(label, data):
             "`github.event.release.tag_name` and `inputs.tag`, so one of the two ways a "
             "verification starts reports no tag"
         )
+    title = str(env.get(AUDIT_TITLE) or "")
+    if "event.release.tag_name" not in title or "inputs.tag" not in title:
+        return fail(
+            f"{label}: job '{name}' keeps one `{AUDIT_TITLE}` for every release, so a "
+            "failure on one tag closes the report another tag's verification filed; the "
+            "title must carry the tag from both `github.event.release.tag_name` and "
+            "`inputs.tag`"
+        )
     if not AUDIT_TITLE_USE.search(script):
         return fail(
             f"{label}: the step that files the issue names its own copy of the title "
@@ -3041,6 +3057,18 @@ def check_verify_report(label, data):
             "one lookup pinned as `ISSUE_LOOKUP` (--limit 1000), so a full issue list "
             "leaves the report open"
         )
+    # The title is the tag's, but a pass proves only its own run: an older verification of
+    # the same tag can finish after a newer one has reported a failure, and a close there
+    # takes that report away. Every body and comment this workflow writes names the run
+    # that wrote it, and a run id only grows, so the newest id the issue names is what the
+    # closer compares with its own.
+    for forms, lost in (
+        (ISSUE_LAST_RUN_FORMS, NEWEST_RUN["unread"]),
+        ((ISSUE_RUN_ID,), NEWEST_RUN["uncompared"]),
+        ((ISSUE_NEWER_REPORT,), NEWEST_RUN["unguarded"]),
+    ):
+        if not any(form in closed for form in forms):
+            return fail(f"{label}: the step that closes the issue {lost}")
 
     # The drill is what makes the two steps above reachable on GitHub at all, since the
     # other way is a real broken release on a published tag. It is held to the shape that
@@ -5363,11 +5391,45 @@ past 65,536 characters is refused with a 422 that files nothing.
                 "page misses the audit issue — open since the first failure — and the step "
                 "files a second issue, or closes nothing, while exiting 0; and the pinned "
                 "line names the author, so a lookup that reads the title alone can write to "
-                "an issue a participant filed under the audit's title; and a step that "
-                "files on a missing issue must print the login of the open issue holding "
-                "its title, as `ISSUE_MISS_LOGINS` right after `ISSUE_LOOKUP`, so the next "
-                "miss names the form `gh` printed instead of another guess at it"
+                "an issue a participant filed under the audit's title"
             )
+
+    # Every step that files an issue prints what the listing returned when its lookup
+    # keeps none, and a sentence of its own when the listing failed. This rule once read
+    # only the two steps of the audit's own pair, so main-health's deadline, pull-request
+    # and dispatcher steps — which file three more issues — could lose the line, and a
+    # refused listing there read as an empty page with nothing said. The title the step
+    # passes `--title` is the variable its lookup searched, so that is the line it must
+    # carry; a step whose title is not a variable cannot be judged and is named instead.
+    covered = {entry["script"] for _, entry in pair}
+    for job in jobs.values():
+        if not isinstance(job, dict):
+            continue
+        for step in job.get("steps") or ():
+            if not isinstance(step, dict):
+                continue
+            body = step.get("run")
+            if not isinstance(body, str) or body in covered:
+                continue
+            if "gh issue create" not in body:
+                continue
+            who = str(step.get("name") or "")
+            created = re.search(r'--title\s+"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?"', body)
+            if created is None:
+                fail(
+                    f"{label}: the step {who!r} files an issue and does not take its "
+                    "title from a shell variable with `--title \"$NAME\"`, so the miss "
+                    "line it carries cannot be judged"
+                )
+                continue
+            if issue_miss_logins(created.group(1)) not in body:
+                fail(
+                    f"{label}: the step {who!r} files an issue under "
+                    f"${created.group(1)} and does not print the login of the open issue "
+                    "holding that title, as `ISSUE_MISS_LOGINS` right after its lookup, "
+                    "so a miss names no form `gh` printed and a refused listing reads as "
+                    "an empty page"
+                )
 
     # A pass proves only its own checkout. An older run can finish after a newer one has
     # reported a failure, and a closer that closes there takes the newer report away. An

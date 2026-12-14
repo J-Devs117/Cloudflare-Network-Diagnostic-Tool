@@ -329,9 +329,10 @@ how one login renders, and on 2026-12-14 the log named no form at all, so the ne
 names the form `gh` printed instead of costing another guess at it. It also prints a
 sentence of its own when the listing fails, so a refused read is not read as an empty page.
 The line is pinned whole as `ISSUE_MISS_LOGINS`, right after the lookup, so it reads the
-number that lookup set; main-health's deadline, pull-request and dispatcher steps get the
-same line with the
-title variable they search. Every
+number that lookup set. Every step that files an issue must carry it, not only the two
+steps of an audit's pair: main-health's deadline, pull-request and dispatcher steps get the
+same line with the title variable they search, and each is held to the line for the title
+it passes `--title`, so a step added later cannot file under a new title without one. Every
 step that closes an issue also leaves it open when a newer run has written on it: it reads
 the newest run id the issue's body and comments name, since a run id only grows, and
 closes only when that run is not newer than itself, so a pass that finishes after a newer

@@ -104,7 +104,21 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `ISSUE_MISS_LOGINS` right after the lookup: that test is a guess about how one login
   renders, so the next miss names the form `gh` printed instead of costing another guess
   at it. The same line prints a sentence of its own when the listing fails, so an empty
-  answer to a refused read does not read as an empty page.
+  answer to a refused read does not read as an empty page. The rule requires that line of
+  every step that files an issue, not only the two steps of an audit's pair:
+  `main-health-audit.yml` files four issues, so its deadline, pull-request and dispatcher
+  steps could lose the line while the rule read only the pair, and a refused listing there
+  read as an empty page with nothing said. Each is held to the line for the title it passes
+  `--title`, and `Tools/test_check_workflows.py` drops the line from each of the three and
+  expects the rule to name that step.
+- `verify-release.yml` now puts the tag in its issue title and reads the newest run the
+  report names before it closes: one title for every release let a pass on one tag close a
+  report another tag's failed verification filed, and the closer could close a report a
+  newer verification of the same tag wrote after it started. `Tools/check-workflows.py`
+  requires the title to carry the tag from both ways a verification starts, and the closer
+  to read the newest run from the body and the paged comments, keep an id of its own and
+  compare the two, so an older verification that finishes late leaves the newer report
+  open.
 - The other four audits' closers now leave an issue open when a newer run wrote on it, as
   the key audit's closer already did: `pin-audit.yml`, `ruleset-audit.yml`,
   `verify-release-audit.yml` and each of `main-health-audit.yml`'s four closing steps read
