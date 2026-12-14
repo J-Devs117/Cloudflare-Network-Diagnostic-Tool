@@ -329,18 +329,21 @@ how one login renders, and on 2026-12-14 the log named no form at all, so the ne
 names the form `gh` printed instead of costing another guess at it. It also prints a
 sentence of its own when the listing fails, so a refused read is not read as an empty page.
 The line is pinned whole as `ISSUE_MISS_LOGINS`, right after the lookup, so it reads the
-number that lookup set. Every step that files an issue must carry it, not only the two
-steps of an audit's pair: main-health's deadline, pull-request and dispatcher steps get the
-same line with the title variable they search, and each is held to the line for the title
-it passes `--title`, so a step added later cannot file under a new title without one.
-`verify-release.yml`'s report step is held to it too, by
-`check_verify_report`. Every
+number that lookup set, and the rule requires it there: a copy moved above the lookup tests
+an empty `$number` and reports a title that was never searched for. Every step that files
+an issue must carry it, not only the two steps of an audit's pair: main-health's deadline,
+pull-request and dispatcher steps get the same line with the title variable they search,
+and each is held to the line for the title it passes `--title`, so a step added later
+cannot file under a new title without one. `verify-release.yml`'s report step is held to
+it too, by `check_verify_report`. Every
 step that closes an issue also leaves it open when a newer run has written on it: it reads
 the newest run id the issue's body and comments name, since a run id only grows, and
 closes only when that run is not newer than itself, so a pass that finishes after a newer
 revision reported a failure cannot take that report away. `ISSUE_LAST_RUN`,
-`ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` pin the read, the id it compares against and the
-guard, and all five `SCHEDULED_AUDITS` entries declare them with `newest`, so an audit
+`ISSUE_RUN_ID`, `ISSUE_READ_RUNS` and `ISSUE_NEWER_REPORT` pin the read, the id it compares
+against, the call that runs the read and the guard, and the call must come first: a closer
+that defines the reader and never calls it, or calls it after the comparison, tests a value
+it never read. All five `SCHEDULED_AUDITS` entries declare them with `newest`, so an audit
 added without them fails `Validate`. The rule holds every step whose script can close an
 issue, `main-health-audit.yml`'s four included: its pass closer reads `$body` and
 `$comments`, and the three steps that compose a body of their own read it through

@@ -904,6 +904,11 @@ NEWEST_RUN = {
         "closes the issue without comparing that run with this one, so a run that "
         "finished after a newer revision reported takes that report away"
     ),
+    "uncalled": (
+        "defines the read of the newest run but never calls it before the comparison, "
+        "so `$reported` holds a value this run never read and the guard closes the issue "
+        "it was meant to keep open"
+    ),
 }
 # The scheduled audits: each asks GitHub what it stores, nothing gates on any of them, so
 # each must keep its triggers, its timeout, its token, its command and — since a red
@@ -1514,11 +1519,17 @@ ISSUE_AUTHOR = (
     'or .author.login == \\"app/github-actions\\" '
     'or .author.login == \\"github-actions\\")'
 )
-ISSUE_LOOKUP = (
-    "number=$(gh issue list --state open --limit 1000 --json number,title,author "
-    '--jq ".[] | select(.title == \\"$AUDIT_ISSUE\\" and ' + ISSUE_AUTHOR
-    + ') | .number" | head -1)'
-)
+def issue_lookup(title):
+    """The pinned lookup for a step whose search reads the `title` variable."""
+
+    return (
+        "number=$(gh issue list --state open --limit 1000 --json number,title,author "
+        '--jq ".[] | select(.title == \\"$' + title + '\\" and ' + ISSUE_AUTHOR
+        + ') | .number" | head -1)'
+    )
+
+
+ISSUE_LOOKUP = issue_lookup("AUDIT_ISSUE")
 # What a step that files prints when the lookup above finds nothing, in one line: the open
 # issue that holds the title it searched for, the login that filed it, and the sentence
 # saying the author test is what dropped it. The author test is a guess about how one login
@@ -1579,6 +1590,11 @@ ISSUE_LAST_RUN_FORMS = (ISSUE_LAST_RUN, ISSUE_LAST_RUN_KEPT)
 # itself, the value is what shellcheck reads as an invalid number, and an unquoted expansion
 # there is the one place the step could compare the wrong thing.
 ISSUE_RUN_ID = "run_id=${{ github.run_id }}"
+# The call that runs the read above on the number the lookup set. A closer that keeps the
+# read but never calls it compares whatever `$reported` held, which is nothing on the run
+# the guard exists for: the read and the call are two edits, and only the call makes the
+# guard read the issue.
+ISSUE_READ_RUNS = 'read_runs "$number"'
 ISSUE_NEWER_REPORT = 'if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then'
 # The cap a reporter that writes its own body applies to what it quotes, pinned as the three
 # lines it is. `Tools/cap-issue-body.sh` keeps the first lines of the output, each cut to a
@@ -3022,6 +3038,15 @@ def check_verify_report(label, data):
             "nothing, so a report the author test dropped reads as an issue nobody filed "
             "and the run never says which login filed it"
         )
+    # The line tests `$number`, so it has to run after the lookup sets it: a line moved
+    # above the lookup always reads an empty value and says the title was missing when the
+    # listing was never asked.
+    if script.find(ISSUE_MISS_LOGINS) < script.find(ISSUE_LOOKUP):
+        return fail(
+            f"{label}: the step that files the issue prints its miss line before the "
+            "lookup, so it tests `$number` before the lookup sets it and always reads an "
+            "empty value; the line must follow `ISSUE_LOOKUP`"
+        )
     if not all(line in script for line in ISSUE_CAP_LINES):
         return fail(
             f"{label}: the step that files the issue quotes its body without capping it "
@@ -3085,6 +3110,12 @@ def check_verify_report(label, data):
     ):
         if not any(form in closed for form in forms):
             return fail(f"{label}: the step that closes the issue {lost}")
+    # The read is a function, and a closer that defines it but never calls it compares a
+    # value it never read. The call must also come first: after the comparison, the guard
+    # tests the value the last statement left there.
+    called = closed.find(ISSUE_READ_RUNS)
+    if called < 0 or called > closed.find(ISSUE_NEWER_REPORT):
+        return fail(f"{label}: the step that closes the issue {NEWEST_RUN['uncalled']}")
 
     # The drill is what makes the two steps above reachable on GitHub at all, since the
     # other way is a real broken release on a published tag. It is held to the shape that
@@ -5438,13 +5469,26 @@ past 65,536 characters is refused with a 422 that files nothing.
                     "line it carries cannot be judged"
                 )
                 continue
-            if issue_miss_logins(created.group(1)) not in body:
+            title = created.group(1)
+            lookup = issue_lookup(title)
+            line = issue_miss_logins(title)
+            if line not in body:
                 fail(
                     f"{label}: the step {who!r} files an issue under "
-                    f"${created.group(1)} and does not print the login of the open issue "
+                    f"${title} and does not print the login of the open issue "
                     "holding that title, as `ISSUE_MISS_LOGINS` right after its lookup, "
                     "so a miss names no form `gh` printed and a refused listing reads as "
                     "an empty page"
+                )
+            elif body.find(lookup) >= 0 and body.find(line) < body.find(lookup):
+                # The line tests `$number`, so it has to run after the lookup sets it. A
+                # step whose lookup is missing, or reads another page, is reported by the
+                # rule that judges that lookup: its line has no place to follow.
+                fail(
+                    f"{label}: the step {who!r} prints the miss line for ${title} before "
+                    "the lookup that sets `$number`, so it tests an empty value and says "
+                    "the title was missing when the listing was never asked; the line "
+                    "must follow `ISSUE_LOOKUP`"
                 )
 
     # A pass proves only its own checkout. An older run can finish after a newer one has
@@ -5469,6 +5513,11 @@ past 65,536 characters is refused with a 422 that files nothing.
             ):
                 if not any(form in script for form in forms):
                     fail(f"{label}: {who} {lost}")
+            # The read is a function the step calls, and the call is what makes the guard
+            # read the issue: one that defines it and never calls it compares nothing.
+            called = script.find(ISSUE_READ_RUNS)
+            if called < 0 or called > script.find(ISSUE_NEWER_REPORT):
+                fail(f"{label}: {who} {newest['uncalled']}")
     if len(problems) == before:
         print(
             f"ok {label}: {audit['summary']}, with its own token, reporting its "

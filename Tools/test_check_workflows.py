@@ -1982,6 +1982,18 @@ class VerifyReportRule(unittest.TestCase):
             "prints no line when its lookup finds nothing",
         )
 
+    def test_a_report_that_prints_the_miss_line_before_the_lookup_fails(self):
+        # The line tests `$number`, so one placed above the lookup always reads an empty
+        # value: it says the title was missing when the listing was never asked.
+        lines = self.filing().splitlines()
+        lines.remove(check_workflows.ISSUE_MISS_LOGINS)
+        at = lines.index(check_workflows.ISSUE_LOOKUP)
+        lines.insert(at, check_workflows.ISSUE_MISS_LOGINS)
+        self.assert_fails(
+            self.workflow(filing="\n".join(lines)),
+            "prints its miss line before the lookup",
+        )
+
     def test_a_report_that_does_not_cap_its_body_fails(self):
         script = self.filing().replace(
             "\n".join(check_workflows.ISSUE_CAP_LINES), ""
@@ -2021,6 +2033,17 @@ class VerifyReportRule(unittest.TestCase):
         )
         self.assert_fails(
             self.workflow(closing=closing), "without comparing that run"
+        )
+
+    def test_a_closer_that_never_calls_the_read_fails(self):
+        # The read is a function; a closer that defines it and never calls it compares a
+        # value it never read, and closes over the report a newer run wrote.
+        closing = self.closing().replace(
+            "  " + check_workflows.ISSUE_READ_RUNS + "\n", ""
+        )
+        self.assert_fails(
+            self.workflow(closing=closing),
+            "never calls it before the comparison",
         )
 
     def test_a_closer_guarded_by_success_fails(self):
@@ -2642,13 +2665,15 @@ class ScheduledAuditRule:
             "if": "success()",
             "run": run
             or ("set -o pipefail\n" if pipefail else "")
+            + "read_runs() {\n  "
             + check_workflows.ISSUE_LAST_RUN
-            + "\n"
+            + "\n}\n"
             + check_workflows.ISSUE_RUN_ID
             + "\n"
             + LOOKUP
-            + '\nif [ -n "$number" ]; then\n'
-            '  if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then\n'
+            + '\nif [ -n "$number" ]; then\n  '
+            + check_workflows.ISSUE_READ_RUNS
+            + '\n  if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then\n'
             '    printf \'a newer run reported, so the issue stays open\\n\'\n'
             "  else\n"
             '    gh issue close "$number" --comment "$AUDIT_ISSUE"\n'
@@ -3250,9 +3275,12 @@ class ScheduledAuditRule:
         and `assert_fails` holds each case to one problem.
         """
         return (
-            check_workflows.ISSUE_LAST_RUN
-            + "\n"
+            "read_runs() {\n  "
+            + check_workflows.ISSUE_LAST_RUN
+            + "\n}\n"
             + check_workflows.ISSUE_RUN_ID
+            + "\n"
+            + check_workflows.ISSUE_READ_RUNS
             + "\n"
             + 'if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then\n'
             + '  printf \'a newer run reported, so the issue stays open\\n\'\n'
@@ -3722,12 +3750,14 @@ class KeyAuditNewestReportRule(unittest.TestCase):
             "run": "set -o pipefail\n" + run,
         }
 
-    def close(self, read=True, guard=True):
+    def close(self, read=True, guard=True, call=True):
         """A closer that reads the newest run and compares it, as far as the flags say."""
         run = ""
         if read:
-            run += check_workflows.ISSUE_LAST_RUN + "\n"
+            run += "read_runs() {\n  " + check_workflows.ISSUE_LAST_RUN + "\n}\n"
         run += LOOKUP + '\nif [ -n "$number" ]; then\n'
+        if call:
+            run += "  " + check_workflows.ISSUE_READ_RUNS + "\n"
         if guard:
             run += (
                 check_workflows.ISSUE_RUN_ID
@@ -3751,6 +3781,14 @@ class KeyAuditNewestReportRule(unittest.TestCase):
         problems = self.problems_for(self.closer(self.close(read=False)))
         self.assertTrue(
             any("does not read the newest run" in problem for problem in problems), problems
+        )
+
+    def test_a_closer_that_never_calls_the_read_fails(self):
+        # The read is a function, and only the call makes the guard read the issue: a
+        # closer that keeps the definition and drops the call compares nothing.
+        problems = self.problems_for(self.closer(self.close(call=False)))
+        self.assertTrue(
+            any("never calls it before the comparison" in p for p in problems), problems
         )
 
     def test_a_closer_that_reads_the_run_and_never_compares_it_fails(self):
@@ -4000,6 +4038,30 @@ class MainHealthMissLineRule(unittest.TestCase):
                 )
                 self.assertIn(
                     f"the step {name!r} files an issue under ${title}",
+                    "\n".join(self.failures(data)),
+                )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_a_miss_line_before_the_lookup_fails(self):
+        # The line tests `$number`, so one placed above the lookup always reads an empty
+        # value and says the title was never filed.
+        for name, title in self.EXTRA:
+            with self.subTest(step=name):
+                data = self.shipped()
+                step = self.step(data, name)
+                line = check_workflows.issue_miss_logins(title)
+                lines = step["run"].splitlines()
+                lookup = check_workflows.issue_lookup(title)
+                lines.remove(next(other for other in lines if line in other))
+                at = next(
+                    index
+                    for index, other in enumerate(lines)
+                    if lookup in other
+                )
+                lines.insert(at, line)
+                step["run"] = "\n".join(lines)
+                self.assertIn(
+                    f"the step {name!r} prints the miss line for ${title} before",
                     "\n".join(self.failures(data)),
                 )
 

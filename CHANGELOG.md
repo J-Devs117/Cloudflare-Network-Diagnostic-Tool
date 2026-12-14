@@ -111,7 +111,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
   read as an empty page with nothing said. Each is held to the line for the title it passes
   `--title`, and `Tools/test_check_workflows.py` drops the line from each of the three and
   expects the rule to name that step. `check_verify_report` now requires the same line of
-  `verify-release.yml`'s report step, which the rule did not read before.
+  `verify-release.yml`'s report step, which the rule did not read before. Both rules also
+  require the line after that step's lookup, since it tests `$number` and a copy moved
+  above the lookup always reads an empty value.
 - `verify-release.yml` now puts the tag in its issue title and reads the newest run the
   report names before it closes: one title for every release let a pass on one tag close a
   report another tag's failed verification filed, and the closer could close a report a
@@ -119,7 +121,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
   requires the title to carry the tag from both ways a verification starts, and the closer
   to read the newest run from the body and the paged comments, keep an id of its own and
   compare the two, so an older verification that finishes late leaves the newer report
-  open.
+  open. The rule also requires the call that runs that read before the comparison,
+  `ISSUE_READ_RUNS`: a closer that defines the reader and never calls it compares a value
+  it never read.
 - The other four audits' closers now leave an issue open when a newer run wrote on it, as
   the key audit's closer already did: `pin-audit.yml`, `ruleset-audit.yml`,
   `verify-release-audit.yml` and each of `main-health-audit.yml`'s four closing steps read
