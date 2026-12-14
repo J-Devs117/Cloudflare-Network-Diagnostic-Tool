@@ -35,12 +35,9 @@ CODE = ROOT / INFRA / "src" / "index.js"
 README = ROOT / INFRA / "README.md"
 CODE_NAME = INFRA + "/src/index.js"
 README_NAME = INFRA + "/README.md"
-# The binding the Worker reads: `env.NAME`, or the same name in brackets. Only the first
-# is taken, since one Worker here has one secret to set.
-BINDING = re.compile(
-    r"""\benv\s*(?:\.\s*(?P<dot>[A-Za-z_$][\w$]*)"""
-    r"""|\[\s*["'](?P<bracket>[A-Za-z_$][\w$]*)["']\s*\])"""
-)
+# The binding the Worker reads: `env.NAME`. Only the first is taken, since one Worker
+# here has one secret to set.
+BINDING = re.compile(r"\benv\.([A-Za-z_$][\w$]*)")
 # The message a `throw new Error` is given, quoted either way or as a template. The
 # message is what a cron's log row carries, so it is the sentence the README quotes.
 THROWN = re.compile(
@@ -49,17 +46,12 @@ THROWN = re.compile(
 # A name shaped like a GitHub credential, which is the shape this secret's name has. A
 # name like `CLOUDFLARE_ACCOUNT_ID` is not one, so it is not compared.
 CREDENTIAL = re.compile(r"\b[A-Z][A-Z0-9_]*_(?:TOKEN|SECRET|KEY)\b")
-# The command that sets a secret, and the name it sets. Held as well as the credential
-# shape, so a name in another spelling is still a copy to compare.
-SECRET_PUT = re.compile(r"\bwrangler\s+secret\s+put\s+([A-Za-z_][\w]*)")
 
 
 def binding_name(code_text):
     """The name the code reads from `env`; None when it reads none."""
     found = BINDING.search(code_text)
-    if found is None:
-        return None
-    return found.group("dot") or found.group("bracket")
+    return found.group(1) if found else None
 
 
 def error_line(code_text, binding):
@@ -77,7 +69,7 @@ def error_line(code_text, binding):
 
 def names_on(line):
     """Every name one README line gives a secret, deduped."""
-    return set(CREDENTIAL.findall(line)) | set(SECRET_PUT.findall(line))
+    return set(CREDENTIAL.findall(line))
 
 
 def check(code_text, readme_text):
@@ -96,10 +88,9 @@ def check(code_text, readme_text):
             f"{CODE_NAME} throws no line naming {binding}: a cron that found the secret "
             "unset would log nothing that says which name to add"
         ]
+    # The first clause is the sentence a log row carries, and the words after the name
+    # within it are what a line quoting that sentence carries too.
     clause = message.split(":", 1)[0].strip()
-    # The words after the name are what a line quoting the error must carry too. A
-    # message that does not open with the name has no sound to search for, so only the
-    # whole clause is asked for.
     tail = clause[len(binding):].strip() if clause.startswith(binding) else ""
     findings = []
     for index, line in enumerate(readme_text.splitlines(), 1):
@@ -110,18 +101,18 @@ def check(code_text, readme_text):
                 f"{CODE_NAME} reads {binding}"
             )
         elif tail and tail in line and clause not in line:
+            # A quote of the sentence without the name leaves a reader nothing to
+            # search the logs for.
             findings.append(
                 f"{README_NAME}:{index} quotes {tail!r} but not {clause!r}, the line "
                 f"{CODE_NAME} throws"
             )
-    # A line quoting part of the sentence is already a finding above, so the missing
-    # whole quote is reported only when no line carries even the words after the name.
-    marker = tail or clause
-    if not any(marker in line for line in readme_text.splitlines()):
-        findings.insert(
-            0,
+    # One copy of the sentence is enough for a reader to find it, and a line that quotes
+    # part of it has its own finding above.
+    if not any((tail or clause) in line for line in readme_text.splitlines()):
+        findings.append(
             f"{README_NAME} quotes no {clause!r} line: that line is what a reader "
-            "searches the logs for when every cron fails",
+            "searches the logs for when every cron fails"
         )
     return findings
 

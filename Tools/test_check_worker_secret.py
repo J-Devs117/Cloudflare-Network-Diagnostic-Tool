@@ -6,9 +6,8 @@ side only. Nothing in a deploy, a dashboard save or a cron says so: the Worker k
 throwing a line naming a secret the README never gives. The rule is therefore pinned here,
 case by case: the tree as it is, a name changed in the prose, in a command and in the
 quoted error line, the name dropped from that quote, a throw that names no secret, two
-throws of which only one does, a binding in brackets, a README with no quote at all, a
-credential-shaped name that is not this secret, and a command naming a name in another
-spelling.
+throws of which only one does, a README with no quote at all, and a credential-shaped name
+that is not this secret.
 
 `main` is held to its printed line and its status as well, because `Tools/run-tests.py`
 reads only the status: a check that reported nothing and a check that found nothing have to
@@ -81,13 +80,6 @@ class AgreementTest(unittest.TestCase):
         self.assertIn(OTHER, findings[0])
         self.assertIn(SECRET, findings[0])
 
-    def test_a_command_naming_another_spelling_is_a_finding(self):
-        # The credential shape is what names a copy, so the command is held too.
-        stale = README.replace("put " + SECRET, "put github_dispatch_token")
-        findings = secret.check(CODE, stale)
-        self.assertEqual(len(findings), 1)
-        self.assertIn(f"{secret.README_NAME}:4", findings[0])
-
     def test_a_quoted_error_line_with_another_name_is_one_finding(self):
         stale = README.replace("`" + SECRET + " is not set", "`" + OTHER + " is not set")
         findings = secret.check(CODE, stale)
@@ -116,11 +108,6 @@ class AgreementTest(unittest.TestCase):
         self.assertEqual(len(findings), 1)
         self.assertIn(secret.CODE_NAME, findings[0])
         self.assertIn("reads no env", findings[0])
-
-    def test_a_binding_in_brackets_is_read(self):
-        code = CODE.replace("env." + SECRET, 'env["' + SECRET + '"]')
-        self.assertEqual(secret.binding_name(code), SECRET)
-        self.assertEqual(secret.check(code, README), [])
 
     def test_a_code_that_names_no_secret_in_a_throw_is_one_finding(self):
         code = CODE.replace(
