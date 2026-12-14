@@ -4139,6 +4139,27 @@ def require_issue_author(label, script, what):
         )
 
 
+def require_runs_after_failure(label, step, what):
+    """A step that carries a stopped timer must run when the audit step failed.
+
+    A red tip is the state a stopped timer is found in: the audit's own cron is the run
+    that still arrives, and it can fail on a required check while the timer is the thing
+    that stopped. `success()` then skips the only reporter that stop has, so the fault
+    stays in the Worker's logs; `!cancelled()` runs after that failure and still stops a
+    cancelled job.
+    """
+    condition = str(step.get("if") or "")
+    after_failure = "success()" not in condition and (
+        "!cancelled()" in condition or "always()" in condition
+    )
+    if not after_failure:
+        fail(
+            f"{label}: {what} is gated on {condition.strip()!r}, so a run whose audit "
+            "step failed files nothing and a stopped timer stays in the Worker's logs "
+            "behind a red tip; the guard is `!cancelled()`, not `success()`"
+        )
+
+
 def check_dispatcher_issue(label, data, sources=None):
     """The dispatcher watch's issue step, held through the script that composes it.
 
@@ -4158,6 +4179,9 @@ def check_dispatcher_issue(label, data, sources=None):
     `Tools/run-tests.py`. The file must be there, name the script, and launch it with
     `subprocess`: a test that only mentions it leaves the branches green whatever the
     script does.
+
+    Both steps that carry the finding — the read and the issue step — must also survive a
+    failed audit, since a red tip is where a stopped timer is found.
     """
     if data is None:
         return
@@ -4188,6 +4212,22 @@ def check_dispatcher_issue(label, data, sources=None):
         return
     reporter = str(call.get("run") or "")
     require_issue_author(label, reporter, "the step that reports a stopped dispatcher")
+    reader = next(
+        (
+            step
+            for step in steps
+            if "Tools/check-dispatcher.py" in str(step.get("run") or "")
+        ),
+        None,
+    )
+    if reader is None:
+        fail(
+            f"{label}: no step runs Tools/check-dispatcher.py, so the issue step below "
+            "reads a log nothing wrote and reports no timer at all"
+        )
+    else:
+        require_runs_after_failure(label, reader, "the read of the timer")
+    require_runs_after_failure(label, call, "the issue step")
     # The invocation and the continuations it is broken across, so an argument named in a
     # comment is not read as one of the step's.
     block = ""

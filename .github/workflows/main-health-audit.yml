@@ -785,8 +785,11 @@ jobs:
       # dispatch, and GitHub records no account on it, so one run inside the bound clears
       # nothing: a clear needs two, which is a clock asking every fifteen minutes and not
       # one press. On 2026-12-12 a drill's two-minute-old press closed a 44.6h finding.
+      # This read and the issue step below run after a failed audit too, and neither is
+      # gated on `success()`: a red tip and a stopped timer are two faults, and the audit's
+      # own issue names only the first. A run that finds both files both issues.
       - name: Judge whether the dispatcher is still starting this workflow
-        if: ${{ github.event_name != 'workflow_dispatch' }}
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -796,9 +799,10 @@ jobs:
       # The finding step's filing branch is the one a settled `main` never reaches, so it
       # carries a drill of its own: this stages the log that step reads, after the read and
       # with no failure. A dispatch-only input, and the read above is skipped on it, since
-      # a dispatch could not judge the timer that a dispatch created.
+      # a dispatch could not judge the timer that a dispatch created. It stages after a
+      # failed audit as well, since the filing branch is now reached on a red `main` too.
       - name: Stage a stopped dispatcher for the issue step
-        if: ${{ inputs.simulate_dispatcher }}
+        if: ${{ !cancelled() && inputs.simulate_dispatcher }}
         run: |
           # canned dispatcher stall: this line is staged, not read from the Actions API
           printf 'stalled: canned dispatcher stall: this line was asked for with workflow_dispatch, no dispatch was read, and no timer was judged\nstate: complete\n' > dispatcher-watch.log
@@ -807,8 +811,10 @@ jobs:
       # finding is the age of a dispatch, so an issue open for hours would otherwise name a
       # dispatch that has long been superseded. A run that finds the timer on time closes
       # it, and an answer that could not be read leaves it open, because that is not a
-      # clear. A drill files under a title of its own, chosen before the lookup, so canned
-      # output never replaces the body of a real finding.
+      # clear. It runs after a failed audit too, so a red tip cannot keep a stopped timer
+      # out of the issue list: one run can then file this issue and the audit's. A drill
+      # files under a title of its own, chosen before the lookup, so canned output never
+      # replaces the body of a real finding.
       #
       # Which of the three happens, and every sentence each one files, is decided in
       # `Tools/dispatcher-issue.sh`, so `Tools/test_dispatcher_issue.py` runs all three
@@ -817,7 +823,7 @@ jobs:
       # script writes the body and the two comments to files and prints that plan, and this
       # step is left with the `gh` calls it cannot make.
       - name: File or close the dispatcher issue
-        if: ${{ success() && (github.event_name != 'workflow_dispatch' || inputs.simulate_dispatcher) }}
+        if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.simulate_dispatcher) }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}

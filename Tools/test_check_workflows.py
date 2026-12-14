@@ -8545,6 +8545,29 @@ class DispatcherIssueRule(unittest.TestCase):
     def test_the_shipped_step_passes(self):
         self.assertEqual(self.failures(self.shipped()), [])
 
+    def test_a_read_gated_on_success_fails(self):
+        # A red tip is where a stopped timer is found: the audit's cron is the run that
+        # still arrives, and `success()` there would skip the read that reports the stop.
+        data = self.shipped()
+        step = next(
+            step
+            for job in data["jobs"].values()
+            for step in job.get("steps") or []
+            if "Tools/check-dispatcher.py" in str(step.get("run") or "")
+        )
+        step["if"] = "${{ success() && github.event_name != 'workflow_dispatch' }}"
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("the read of the timer is gated on", problems[0])
+
+    def test_an_issue_step_gated_on_success_fails(self):
+        data = self.shipped()
+        step = self.step(data)
+        step["if"] = step["if"].replace("!cancelled()", "success()")
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("the issue step is gated on", problems[0])
+
     def test_a_lookup_for_another_author_fails(self):
         data = self.shipped()
         step = self.step(data)
