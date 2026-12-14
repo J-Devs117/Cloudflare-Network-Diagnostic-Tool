@@ -320,7 +320,11 @@ way — a second issue filed, or nothing closed. The rule pins that lookup whole
 `ISSUE_LOOKUP` in `Tools/check-workflows.py`: every line of either step that names
 `gh issue list` must be that exact `--limit 1000` command, so a comment cannot stand in for
 it, a command wrapped over two lines is not it, and a second lookup beside it fails rather
-than borrowing its arguments, and a line that drops the author is not it either. Every
+than borrowing its arguments, and a line that drops the author is not it either. A step that
+files also prints every open issue and the login that filed it when its lookup keeps none,
+pinned whole as `ISSUE_MISS_LOGINS` right after the lookup: the author test is a guess about
+how one login renders, and on 2026-12-14 the log named no form at all, so the next miss
+names the form `gh` printed instead of costing another guess at it. Every
 step that closes an issue also leaves it open when a newer run has written on it: it reads
 the newest run id the issue's body and comments name, since a run id only grows, and
 closes only when that run is not newer than itself, so a pass that finishes after a newer

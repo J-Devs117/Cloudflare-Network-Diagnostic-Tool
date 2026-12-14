@@ -204,6 +204,7 @@ jobs:
           # comment per run.
           findings=$(sed -n 's/^    //p' verify-release-audit-issue.md)
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login // \"\" | test(\"github-actions\"))) | .number" | head -1)
+          if [ -z "$number" ]; then printf 'the lookup found no open issue it could write to; the open issues were:\n'; gh issue list --state open --limit 1000 --json number,title,author --jq '.[0:50][] | "#\(.number) \(.author.login // "") \(.title)"' || true; fi
           if [ -z "$number" ]; then
             gh issue create --title "$AUDIT_ISSUE" --body-file verify-release-audit-issue.md
           else

@@ -132,6 +132,7 @@ SPEC.loader.exec_module(check_workflows)
 # applies to what it quotes: both are pinned whole in `Tools/check-workflows.py`, so the
 # fixtures carry them word for word.
 LOOKUP = check_workflows.ISSUE_LOOKUP
+MISS = check_workflows.ISSUE_MISS_LOGINS
 DRILL_ISSUE = "Audit drill: nothing was judged"
 CAP = (
     "if [ -f " + check_workflows.ISSUE_CAP + " ]; then\n"
@@ -147,6 +148,8 @@ def body_refresh(path):
     run, and a step that always edited would rewrite the same set every night.
     """
     return (
+        MISS
+        + "\n"
         f"findings=$(sed -n 's/^    //p' {path})\n"
         'if [ -z "$number" ]; then\n'
         f'  gh issue create --title "$AUDIT_ISSUE" --body-file {path}\n'
@@ -1758,6 +1761,7 @@ class VerifyReportRule(unittest.TestCase):
                 'actual=$(sha256sum dist/report/mcp-installer-pack.tar.gz | cut -d " " -f 1)',
                 *check_workflows.ISSUE_CAP_LINES,
                 check_workflows.ISSUE_LOOKUP,
+                check_workflows.ISSUE_MISS_LOGINS,
                 'if [ -n "$number" ]; then',
                 '  gh issue comment "$number" --body-file verify-report-issue.md',
                 "else",
@@ -3117,6 +3121,27 @@ class ScheduledAuditRule:
             "the step that closes the issue on a pass must find the issue through",
         )
 
+    def test_a_report_without_the_miss_diagnostic_fails(self):
+        # The author the lookup tests is a guess about one login's rendering, so a step that
+        # keeps no issue prints what the listing held: the next miss then names the form
+        # `gh` printed instead of costing another guess at it.
+        run = self.reporter()["run"].replace(MISS + "\n", "", 1)
+        self.assert_fails(
+            self.workflow(env=self.token(), reporter=self.reporter(run=run)),
+            "must find the issue through exactly one `gh issue list` line",
+        )
+
+    def test_a_miss_diagnostic_before_the_lookup_fails(self):
+        # The diagnostic reads the number the lookup set, so it has to follow that line: one
+        # moved above it prints a list for a lookup that had not run yet.
+        run = self.reporter()["run"].replace(MISS + "\n", "", 1).replace(
+            LOOKUP, MISS + "\n" + LOOKUP, 1
+        )
+        self.assert_fails(
+            self.workflow(env=self.token(), reporter=self.reporter(run=run)),
+            "must find the issue through exactly one `gh issue list` line",
+        )
+
     def test_a_lookup_at_ghs_default_limit_fails(self):
         # A limit at the default reads the same page, so the audit issue is still the first
         # to drop; the pinned line carries 1000.
@@ -3130,7 +3155,7 @@ class ScheduledAuditRule:
         # A lookup added beside the pinned one is not covered by its arguments, and the rule
         # stops at the pin rather than guessing what the second line meant.
         run = self.reporter()["run"].replace(
-            LOOKUP, "gh issue list --state open | head -1\n" + LOOKUP, 1
+            MISS, "gh issue list --state open | head -1", 1
         )
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run)),
@@ -3159,7 +3184,7 @@ class ScheduledAuditRule:
         )
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run)),
-            "has 2 line(s) naming it",
+            "has 3 line(s) naming it",
         )
 
     def newest(self, close):
@@ -3560,6 +3585,8 @@ class KeyAuditNewestReportRule(unittest.TestCase):
             '  AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"\n'
             "fi\n"
             + LOOKUP
+            + "\n"
+            + MISS
             + '\nif [ -n "$number" ]; then\n'
             '  gh issue comment "$number" --body-file key-audit-issue.md\n'
             "else\n"
@@ -4955,8 +4982,10 @@ class DeadlineEscalationRule(unittest.TestCase):
     def test_a_step_that_files_per_run_fails(self):
         data = self.shipped()
         step = self.escalator(data)
+        # The branch that files, not the miss diagnostic above it: both open with the same
+        # test, and only the one with a line after it files.
         step["run"] = step["run"].replace(
-            'if [ -z "$number" ]; then', "if true; then", 1
+            'if [ -z "$number" ]; then\n', "if true; then\n", 1
         )
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)

@@ -242,7 +242,10 @@ issue left exactly as it was. And each reads that number through the one lookup 
 whole in `ISSUE_LOOKUP`, whose `--limit 1000` is what keeps the audit issue on the page as
 a list fills, while a reporter that writes its own body caps what it quotes through
 `ISSUE_CAP` before `gh` reads it, since a body past 65,536 characters is refused with a 422
-that files nothing. Each claim the issue opens with also names how the run was started —
+that files nothing. A step that files also prints the open issues and their logins when
+that lookup keeps none, pinned whole as `ISSUE_MISS_LOGINS` right after the lookup, because
+the author test is a guess about how one login renders: the next miss then names the form
+`gh` printed instead of costing another guess at it. Each claim the issue opens with also names how the run was started —
 `scheduled`, `push-triggered` or `dispatch-triggered`, from `github.event_name` in one
 `trigger` value — rather than calling every run scheduled, which is what a push to `main`
 and a hand dispatch used to be filed as; a body composed in a Tools script is handed the
@@ -1501,6 +1504,20 @@ ISSUE_LOOKUP = (
     "number=$(gh issue list --state open --limit 1000 --json number,title,author "
     '--jq ".[] | select(.title == \\"$AUDIT_ISSUE\\" and (.author.login // '
     '\\"\\" | test(\\"github-actions\\"))) | .number" | head -1)'
+)
+# What a step that files prints when the lookup above finds nothing: the open issues it
+# read, each with the login that filed it. The author test is a guess about how one login
+# renders, and on 2026-12-14 nothing in the run log said which form came back, so the fix
+# had to accept every known one. This line answers that from the run itself, so the next
+# miss names the form `gh` printed instead of costing another guess. It is pinned whole and
+# sits right after the lookup, so `$number` is the one that lookup set and the list is the
+# page the lookup read. The `|| true` keeps a refused listing from stopping the step before
+# it files the issue: this line reports the miss, and the filing is what the step is for.
+ISSUE_MISS_LOGINS = (
+    "if [ -z \"$number\" ]; then printf 'the lookup found no open issue it could write "
+    "to; the open issues were:\\n'; gh issue list --state open --limit 1000 --json "
+    "number,title,author --jq '.[0:50][] | \"#\\(.number) \\(.author.login // \"\") "
+    "\\(.title)\"' || true; fi"
 )
 # A pass closes the issue only when no newer run has written on it. An older run can finish
 # after a newer revision has already reported a failure, and closing there would take that
@@ -3928,9 +3945,12 @@ of `gh issue list | head -1`, whose status is `head`'s alone: a failed `gh` woul
 as "no issue" and the step would pass with the issue untouched; and each must read it
 through the one lookup pinned whole in `ISSUE_LOOKUP`, whose `--limit 1000` is past `gh`'s
 default of 30, since the listing is the 30 newest issues and an audit issue open since the
-first failure is the first to fall off that page, which reads the same way: a second issue
-filed, or nothing closed. The line is pinned rather than parsed, so a comment cannot stand
-in for it and a second lookup beside it is not covered by the first one's arguments; and a
+    first failure is the first to fall off that page, which reads the same way: a second issue
+    filed, or nothing closed. The line is pinned rather than parsed, so a comment cannot stand
+    in for it and a second lookup beside it is not covered by the first one's arguments; and a
+    step that files on a missing issue prints every open issue with the login that filed it,
+    pinned whole as `ISSUE_MISS_LOGINS` right after the lookup, so the next miss names the
+    form `gh` printed instead of costing another guess at it; and a
 reporter that writes its own body must cap what it quotes through `ISSUE_CAP`, since a body
 past 65,536 characters is refused with a 422 that files nothing.
 
@@ -5070,7 +5090,10 @@ past 65,536 characters is refused with a 422 that files nothing.
                     "full issue list reads as \"no issue open\" and the escalation is "
                     "filed again on every run"
                 )
-            if 'if [ -z "$number" ]; then' not in escalating:
+            # The test and the line after it: the miss diagnostic above this branch opens
+            # with the same test and then prints, so a bare substring would accept a step
+            # that files on every run beside a guarded diagnostic.
+            if 'if [ -z "$number" ]; then\n' not in escalating:
                 fail(
                     f"{label}: the escalation step files without first checking that no "
                     "issue is open, so a run every fifteen minutes files ninety-six "
@@ -5245,6 +5268,12 @@ past 65,536 characters is refused with a 422 that files nothing.
             if "gh issue list" in line
         ]
         allowed = [ISSUE_LOOKUP]
+        if "gh issue create" in entry["script"]:
+            # A step that files on a missing lookup prints the logins the listing
+            # returned, so the next miss names the form `gh` printed rather than needing
+            # another guess at it: the diagnostic is the second pinned line, and it
+            # follows the lookup because it reads the number that lookup set.
+            allowed = [ISSUE_LOOKUP, ISSUE_MISS_LOGINS]
         if (
             audit.get("drill_issue")
             and when == "closes the issue on a pass"
@@ -5264,7 +5293,10 @@ past 65,536 characters is refused with a 422 that files nothing.
                 "page misses the audit issue — open since the first failure — and the step "
                 "files a second issue, or closes nothing, while exiting 0; and the pinned "
                 "line names the author, so a lookup that reads the title alone can write to "
-                "an issue a participant filed under the audit's title"
+                "an issue a participant filed under the audit's title; and a step that "
+                "files on a missing issue must print the login each open issue came back "
+                "with, as `ISSUE_MISS_LOGINS` right after `ISSUE_LOOKUP`, so the next miss "
+                "names the form `gh` printed instead of another guess at it"
             )
 
     # A pass proves only its own checkout. An older run can finish after a newer one has
