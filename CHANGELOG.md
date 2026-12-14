@@ -101,6 +101,12 @@ offline, with the per-pin verdicts passing in the split case.
   so one read of the doc re-pins all four.
 
 ### Changed
+- `Tools/check-audit-runs.py` counts a `workflow_dispatch` run of `codeql.yml` started on
+  `main` as a refresh of its weekly line, beside the newest run the cron created, since a
+  dispatch re-reads the same unchanged code. The line names the event behind the run it
+  counted, so a scan kept fresh by hand reads `by workflow_dispatch` and never as a cron
+  that fired; the lookup is filtered by `main`, an answer it cannot read leaves the cron's
+  run judged alone, and `Tools/test_check_audit_runs.py` pins each of those.
 - Every audit's issue lookup now takes the author as well as the title: the pinned
   `ISSUE_LOOKUP` reads `--json number,title,author` and keeps the issue that
   `github-actions[bot]` filed, so an issue a participant files under an audit's title is

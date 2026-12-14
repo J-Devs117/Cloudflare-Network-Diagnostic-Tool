@@ -636,7 +636,10 @@ at all. It also ages `codeql.yml`'s weekly `schedule` against the longest slot i
 allows plus a day — eight days for the shipped Friday cron, two if the file were edited to a
 daily one — whatever its run concluded: that cron is not the workflow's only run — every push
 and pull request scans — but it is the only one that re-reads unchanged code against CodeQL's
-current queries, and a red weekly scan opens no issue. That watch reads a workflow's cron,
+current queries, and a red weekly scan opens no issue. A `workflow_dispatch` run started on
+`main` counts as a refresh of that line too, since it re-reads the same code, and the line
+names the event behind the run it counted, so a scan kept fresh by hand never reads as a
+cron that fired. That watch reads a workflow's cron,
 its bound and its start point from the file, so a removed `schedule` fails its judged run too
 — one `ci.yml` run later, though, and not on the edit. So `Tools/check-workflows.py` is what
 holds the schedule in place, on the pull request itself: it fails a `codeql.yml` whose

@@ -505,6 +505,13 @@ def healthy(**overrides):
         "/contents/.github/workflows/": (carried("any-audit.yml"), None),
         "ci.yml/runs?event=schedule": (answer(2), None),
         "codeql.yml/runs?event=schedule": (answer(100), None),
+        # No dispatch of the weekly scan on `main`, which is what a repository running on
+        # its cron alone answers: a dispatch counts as a refresh, so a fixture that left
+        # this unanswered would pass or fail on the fallback rather than on the case.
+        "codeql.yml/runs?branch=main&event=workflow_dispatch&per_page=1": (
+            {"total_count": 0, "workflow_runs": []},
+            None,
+        ),
         "macos.yml/runs?event=schedule": (answer(3), None),
         "security-scan.yml/runs?event=schedule": (answer(30), None),
         "actions/runs?event=schedule": (answer(3), None),
@@ -576,6 +583,10 @@ def healthy_at(now, nightly=None):
         **{name: (audit, None) for name in check_audit_runs.audits()},
         "ci.yml/runs?event=schedule": (nightly, None),
         "codeql.yml/runs?event=schedule": (weekly, None),
+        "codeql.yml/runs?branch=main&event=workflow_dispatch&per_page=1": (
+            {"total_count": 0, "workflow_runs": []},
+            None,
+        ),
         "macos.yml/runs?event=schedule": (elsewhere, None),
         "security-scan.yml/runs?event=schedule": (elsewhere, None),
         "actions/runs?event=schedule": (elsewhere, None),
@@ -1013,9 +1024,10 @@ class Running(unittest.TestCase):
         urls = [url for url, _ in seen]
         self.assertEqual(
             len(urls),
-            20,
+            21,
             "five successes, five counts, the tip of main, five run lookups, the "
-            "nightly, the weekly scan, and the two schedules with no watch of their own",
+            "nightly, the weekly scan's own run and the run a dispatch on main created, "
+            "and the two schedules with no watch of their own",
         )
         self.assertIn(
             "https://api.github.com/repos/owner/name/actions/workflows/ci.yml/runs"
@@ -1420,7 +1432,7 @@ class Weekly(unittest.TestCase):
         status, out, err = run_main(request=self.weekly())
         self.assertEqual(status, 0)
         self.assertEqual(err, "")
-        self.assertIn("ok codeql.yml's weekly scan last fired 100.0h ago", out)
+        self.assertIn("ok codeql.yml's weekly scan last ran 100.0h ago", out)
         self.assertIn("the weekly codeql.yml scan fired", out)
 
     def test_a_scan_past_eight_days_fails_and_names_the_bound(self):
@@ -1434,7 +1446,7 @@ class Weekly(unittest.TestCase):
             request=self.weekly(**{"codeql.yml/runs?event=schedule": (stale, None)})
         )
         self.assertEqual(status, 1)
-        self.assertIn("codeql.yml's weekly scan last fired 200.0h ago", err)
+        self.assertIn("codeql.yml's weekly scan last ran 200.0h ago", err)
         self.assertIn("192h bound", err)
         self.assertIn(
             "Dispatch `.github/workflows/dispatch-stale-audits.yml` once from the Actions "
@@ -1479,15 +1491,15 @@ class Weekly(unittest.TestCase):
         )
         self.assertEqual(status, 0)
         self.assertEqual(err, "")
-        self.assertIn("ok codeql.yml's weekly scan last fired 100.0h ago", out)
-        self.assertIn(", failure)", out)
+        self.assertIn("ok codeql.yml's weekly scan last ran 100.0h ago", out)
+        self.assertIn(", failure, by schedule)", out)
 
     def test_the_flag_does_not_move_the_weekly_bound(self):
         # `--max-age-hours` is the daily bound: a day and a half would call every ordinary
         # skipped weekly slot a stopped cron.
         status, out, _ = run_main(["--max-age-hours", "0.5"], request=self.weekly())
         self.assertEqual(status, 1)
-        self.assertIn("ok codeql.yml's weekly scan last fired 100.0h ago", out)
+        self.assertIn("ok codeql.yml's weekly scan last ran 100.0h ago", out)
 
     def test_the_lookup_filters_the_schedule_event_for_this_workflow(self):
         url = check_audit_runs.schedule_runs_url(
@@ -1498,6 +1510,93 @@ class Weekly(unittest.TestCase):
         self.assertNotEqual(
             url, check_audit_runs.schedule_runs_url("owner/name")
         )
+
+    def test_the_dispatch_lookup_is_filtered_to_main(self):
+        url = check_audit_runs.dispatch_runs_url(
+            "owner/name", check_audit_runs.CODEQL_WORKFLOW
+        )
+        self.assertIn(
+            "/workflows/codeql.yml/runs?branch=main&event=workflow_dispatch&per_page=1",
+            url,
+        )
+
+    def test_a_dispatch_run_on_main_refreshes_a_cron_past_its_bound(self):
+        # The cron's own run is past the bound and the dispatch is not. The scan the press
+        # started re-read the same code on the same branch, so the line is fresh — and it
+        # names the event behind the run it counted, so it cannot read as a fired cron.
+        stale = {
+            "total_count": 1,
+            "workflow_runs": [
+                {"event": "schedule", "updated_at": ago(200), "conclusion": "success"}
+            ],
+        }
+        started = {
+            "total_count": 1,
+            "workflow_runs": [
+                {
+                    "event": "workflow_dispatch",
+                    "updated_at": ago(10),
+                    "conclusion": "success",
+                }
+            ],
+        }
+        status, out, err = run_main(
+            request=self.weekly(
+                **{
+                    "codeql.yml/runs?event=schedule": (stale, None),
+                    "codeql.yml/runs?branch=main&event=workflow_dispatch&per_page=1": (
+                        started,
+                        None,
+                    ),
+                }
+            )
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(err, "")
+        self.assertIn("ok codeql.yml's weekly scan last ran 10.0h ago", out)
+        self.assertIn("by workflow_dispatch", out)
+        # The summary is a claim about the cron: a dispatch kept the line fresh, so it
+        # cannot say the cron fired.
+        self.assertIn("the weekly codeql.yml scan ran by dispatch", out)
+        self.assertNotIn("the weekly codeql.yml scan fired", out)
+
+    def test_the_newer_of_the_two_runs_is_the_one_counted(self):
+        # An older dispatch does not replace a newer cron run, and the line says which
+        # event produced the run it counted.
+        older = {
+            "total_count": 1,
+            "workflow_runs": [{"event": "workflow_dispatch", "updated_at": ago(150)}],
+        }
+        status, out, err = run_main(
+            request=self.weekly(
+                **{
+                    "codeql.yml/runs?branch=main&event=workflow_dispatch&per_page=1": (
+                        older,
+                        None,
+                    )
+                }
+            )
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(err, "")
+        self.assertIn("ok codeql.yml's weekly scan last ran 100.0h ago", out)
+        self.assertIn("by schedule", out)
+
+    def test_an_unreadable_dispatch_answer_leaves_the_schedule_judged(self):
+        status, out, err = run_main(
+            request=self.weekly(
+                **{
+                    "codeql.yml/runs?branch=main&event=workflow_dispatch&per_page=1": (
+                        None,
+                        "api.github.com answered HTTP 403",
+                    )
+                }
+            )
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(err, "")
+        self.assertIn("so only the run its `schedule` created is counted", out)
+        self.assertIn("ok codeql.yml's weekly scan last ran 100.0h ago", out)
 
     def test_a_schedule_that_never_fired_waits_rather_than_failing(self):
         status, out, err = run_main(
@@ -1726,7 +1825,7 @@ class OtherSchedules(unittest.TestCase):
                 )
             )
         self.assertEqual(status, 1)
-        self.assertIn("codeql.yml's weekly scan last fired 100.0h ago", err)
+        self.assertIn("codeql.yml's weekly scan last ran 100.0h ago", err)
         self.assertIn("48h bound", err)
 
     def test_the_weekly_scan_is_still_judged_against_a_week_of_its_own(self):
@@ -3917,6 +4016,8 @@ class Dispatching(unittest.TestCase):
         def request(url, token=None):
             if "/commits" in url:
                 return commits((TIP, 1.0)), None
+            if "event=workflow_dispatch" in url:
+                return {"total_count": 0, "workflow_runs": []}, None
             if "event=schedule" in url:
                 return answer(2), None
             if "head_sha=" in url:
