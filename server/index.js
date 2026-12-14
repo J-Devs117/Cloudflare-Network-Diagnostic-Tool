@@ -447,7 +447,7 @@ class DiagnosticServer {
       }
       // The detail stays out of the caller's answer: it names the endpoint, the
       // certificate and the platform. CNDT_DEBUG puts it on stderr for an operator.
-      if (process.env.CNDT_DEBUG) log(`doh_test: ${error?.name || 'Error'}: ${error?.message || error}`);
+      if ((process.env.CNDT_DEBUG || '').trim()) log(`doh_test: ${error?.name || 'Error'}: ${error?.message || error}`);
       return { tool: 'doh_test', url: input, status: 'error', error: DOH_REQUEST_FAILED_MESSAGE, timestamp: timestamp() };
     }
   }

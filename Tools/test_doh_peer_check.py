@@ -306,11 +306,10 @@ class Resolution:
 
 
 def with_origin(origin, test_env=True):
-    """Set the fixture switches for one call, and restore them whatever the call does."""
+    """Set the fixture switches for one call, and unset them whatever the call does."""
 
     class Switch:
         def __enter__(self):
-            self.previous = {name: os.environ.get(name) for name in ("CNDT_ENV", "CNDT_DOH_TEST_ORIGIN")}
             os.environ["CNDT_DOH_TEST_ORIGIN"] = origin
             if test_env:
                 os.environ["CNDT_ENV"] = "test"
@@ -318,11 +317,8 @@ def with_origin(origin, test_env=True):
                 os.environ.pop("CNDT_ENV", None)
 
         def __exit__(self, *exception):
-            for name, value in self.previous.items():
-                if value is None:
-                    os.environ.pop(name, None)
-                else:
-                    os.environ[name] = value
+            os.environ.pop("CNDT_DOH_TEST_ORIGIN", None)
+            os.environ.pop("CNDT_ENV", None)
 
     return Switch()
 
@@ -573,7 +569,8 @@ def check_doh_test_origin_requires_test_env(module, port, fixture):
     """The origin switch grants nothing unless CNDT_ENV=test is also set."""
     before = len(fixture.hits)
     with with_origin(f"http://127.0.0.1:{port}", test_env=False):
-        expect(module.doh_test_origin() is None, "the origin is ignored outside a test run", repr(module.doh_test_origin()))
+        opened = module.doh_test_origin()
+        expect(opened is None, "the origin is ignored outside a test run", repr(opened))
         _elapsed, error, result = timed(module, f"http://127.0.0.1:{port}/host")
     expect(
         isinstance(error, ValueError) and str(error) == module.DOH_BLOCKED_MESSAGE,
@@ -587,10 +584,11 @@ def check_doh_test_origin_allowed_in_test_env(module, port, fixture):
     """The same origin is reachable when the run says it is a test."""
     before = len(fixture.hits)
     with with_origin(f"http://127.0.0.1:{port}"):
+        opened = module.doh_test_origin()
         expect(
-            module.doh_test_origin() == ("http", "127.0.0.1", port),
+            opened == ("http", "127.0.0.1", port),
             "a test run opens the named origin",
-            repr(module.doh_test_origin()),
+            repr(opened),
         )
         _elapsed, error, result = timed(module, f"http://127.0.0.1:{port}/host")
     expect(
@@ -601,11 +599,8 @@ def check_doh_test_origin_allowed_in_test_env(module, port, fixture):
     expect(fixture.hits[before:] == ["/host"], "the fixture is reached once in a test run", repr(fixture.hits[before:]))
 
 
-def node_doh(env, request_id, url):
+def node_doh(node, env, request_id, url):
     """Run the real Node server for one `doh_test` call and return its answer, or None."""
-    node = shutil.which("node")
-    if node is None:
-        return None
     request = {
         "jsonrpc": "2.0",
         "id": request_id,
@@ -637,13 +632,14 @@ def node_doh(env, request_id, url):
 
 def check_node_test_origin_gate(module, port, fixture):
     """The Node server ignores the origin switch outside CNDT_ENV=test as well."""
-    if shutil.which("node") is None:
+    node = shutil.which("node")
+    if node is None:
         expect(False, "node is on PATH for the Node origin gate", "node was not found")
         return
     origin = f"http://127.0.0.1:{port}"
     closed = dict(os.environ, CNDT_DOH_TEST_ORIGIN=origin)
     closed.pop("CNDT_ENV", None)
-    answer = node_doh(closed, "node-origin-closed", f"{origin}/host")
+    answer = node_doh(node, closed, "node-origin-closed", f"{origin}/host")
     expect(
         ((answer or {}).get("error") or {}).get("message") == module.DOH_BLOCKED_MESSAGE,
         "the Node server refuses the fixture origin when CNDT_ENV is not test",
@@ -651,7 +647,7 @@ def check_node_test_origin_gate(module, port, fixture):
     )
     before = len(fixture.hits)
     opened = dict(closed, CNDT_ENV="test")
-    answer = node_doh(opened, "node-origin-open", f"{origin}/host")
+    answer = node_doh(node, opened, "node-origin-open", f"{origin}/host")
     result = ((answer or {}).get("result") or {}).get("structuredContent") or {}
     expect(
         result.get("status") == "ok" and fixture.hits[before:] == ["/host"],

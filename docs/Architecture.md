@@ -34,7 +34,8 @@ planned work in [docs/ROADMAP.md](./ROADMAP.md). AppMaker has its own
 - Error codes: `-32700` parse error, `-32600` invalid request, `-32601` method not
   found, `-32602` invalid parameters. Notifications never receive a response.
 - stdout carries protocol frames only. The servers make no logging calls, so
-  stderr stays empty unless startup fails.
+  stderr stays empty unless startup fails, or `CNDT_DEBUG` is set for a `doh_test`
+  that never completed.
 
 ## Tool dispatch
 

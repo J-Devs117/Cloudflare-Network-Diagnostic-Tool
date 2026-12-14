@@ -441,6 +441,8 @@ def main():
             # The origin switch is test-only, so this session names itself a test run.
             CNDT_ENV="test",
         )
+        # A developer's CNDT_DEBUG would put a line on stderr, which this session pins empty.
+        env.pop("CNDT_DEBUG", None)
         thread = threading.Thread(target=listener.serve_forever)
         thread.start()
         try:
