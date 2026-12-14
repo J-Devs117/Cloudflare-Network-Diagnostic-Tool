@@ -82,6 +82,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
   stale. `Tools/test_check_counts.py` pins the claim and the count's reading.
 
 ### Changed
+- `Tools/check-audit-runs.py` ages `codeql.yml`'s weekly scan from the newest *successful*
+  run on `main`, whatever trigger created it, instead of the newest run the cron created. A
+  hand dispatch can now clear the `Validate` line a dropped weekly cron leaves red, since no
+  request creates a `schedule` run; only a `schedule` proves the cron fires, so each line
+  names the event it read. A push to `main` also clears it, which is the price of reading any
+  trigger, so the newest run the cron itself created is read beside it and its age is named
+  on every line: a line a push or a dispatch cleared still says whether the cron fires.
 - `Tools/check-counts.py` reads a `.yaml` workflow file as well as a `.yml` one when it
   counts the shared concurrency groups, so the suffix GitHub also accepts cannot hide a
   group from the count. Its claim on the key-set bullet above names the `## [Unreleased]`

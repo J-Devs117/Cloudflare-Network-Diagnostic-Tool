@@ -619,11 +619,17 @@ proves that copy runs and not that the audit still runs — from inside `ci.yml`
 job — a check required on `main`, so the next pull request reports it — and fails when that
 run is older than a day and a half (`--max-age-hours`, exclusive: a run exactly that old
 still passes), when the audit has never succeeded, or when no `*-audit.yml` is found to watch
-at all. It also ages `codeql.yml`'s weekly `schedule` against the longest slot its own cron
-allows plus a day — eight days for the shipped Friday cron, two if the file were edited to a
-daily one — whatever its run concluded: that cron is not the workflow's only run — every push
-and pull request scans — but it is the only one that re-reads unchanged code against CodeQL's
-current queries, and a red weekly scan opens no issue. That watch reads a workflow's cron,
+at all. It also ages `codeql.yml`'s newest *successful* run on `main` against the longest
+slot its own cron allows plus a day — eight days for the shipped Friday cron, two if the
+file were edited to a daily one — whatever trigger created it: a `schedule`, a push to
+`main` or a hand dispatch all prove the scan still runs, and each line names the event it
+read, because only a `schedule` proves the cron fires. Any trigger counting is what lets a
+hand dispatch clear a cron GitHub has stopped creating runs for, which no request of its own
+can do. The newest run that workflow's own `schedule` created is read beside it, and its age
+is named on every line that reports one: a push or a dispatch cannot create a `schedule`
+run, so that age is what still says whether the cron fires when the line is green. That scan
+is the only run of the workflow that re-reads unchanged code against CodeQL's current
+queries, and a red one opens no issue. That watch reads a workflow's cron,
 its bound and its start point from the file, so a removed `schedule` fails its judged run too
 — one `ci.yml` run later, though, and not on the edit. So `Tools/check-workflows.py` is what
 holds the schedule in place, on the pull request itself: it fails a `codeql.yml` whose
