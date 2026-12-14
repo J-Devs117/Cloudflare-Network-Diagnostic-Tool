@@ -85,11 +85,14 @@ entries have been removed. The first version in this repository is `1.0.0`.
   multi-byte line whose byte count is past the cap while its character count is not, on
   both servers. The performance guide no longer says there is no cap.
 - Every audit's issue lookup now takes the author as well as the title: the pinned
-  `ISSUE_LOOKUP` reads `--json number,title,author` and keeps the issue that
-  `github-actions[bot]` filed, so an issue a participant files under an audit's title is
-  neither commented on nor closed as the audit's own, and all six workflows' steps carry
-  the line. The key audit's closer also leaves an open issue alone when a newer run has
-  written on it, since an older run can finish after a newer one reported a failure: it
+  `ISSUE_LOOKUP` reads `--json number,title,author` and keeps an issue that a login naming
+  the `github-actions` app filed — that login renders as `app/github-actions` or as
+  `github-actions[bot]`, and an equality on the second one made every issue step file a
+  second issue instead of refreshing the open one on 2026-12-14 — so an issue a
+  participant files under an audit's title is neither commented on nor closed as the
+  audit's own, and all six workflows' steps carry the line. The key audit's closer also
+  leaves an open issue alone when a newer run has written on it, since an older run can
+  finish after a newer one reported a failure: it
   reads the newest run id the issue's body and comments name, paging through the comments
   so a long thread's last report is read too, and closes only when that run is not newer
   than itself. `ISSUE_LAST_RUN`, `ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` pin the read, the

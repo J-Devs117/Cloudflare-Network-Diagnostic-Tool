@@ -70,9 +70,9 @@ jobs:
     env:
       # One title for both issue steps. Each finds the issue by it, and by the account that
       # filed it, so a second copy in a step could drift by a character and leave the closer
-      # with nothing to find. The author is `github-actions[bot]`, which is who both steps
-      # write as: a participant can file an issue with this title, and neither step may
-      # comment on it or close it as if the audit had filed it.
+      # with nothing to find. The author is a login naming the `github-actions` app, which
+      # is who both steps write as: a participant can file an issue with this title, and
+      # neither step may comment on it or close it as if the audit had filed it.
       AUDIT_ISSUE: 'Workflow key audit: a key the schema reads is missing from the rule'
       # A drill exercises the issue steps, not the fault they report: with one title, a
       # `simulate_failure` dispatch while a set really had grown commented its canned body
@@ -189,7 +189,7 @@ jobs:
           if [ "${{ inputs.simulate_failure }}" = 'true' ]; then
             AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
           fi
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login // \"\" | test(\"github-actions\"))) | .number" | head -1)
           if [ -n "$number" ]; then
             gh issue comment "$number" --body-file key-audit-issue.md
           else
@@ -230,7 +230,7 @@ jobs:
           # The lookup reads the same page: without a limit of its own, `gh` answers with
           # the 30 newest issues, the audit issue falls off that page, and this step closes
           # nothing while staying green.
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login // \"\" | test(\"github-actions\"))) | .number" | head -1)
           if [ -n "$number" ]; then
             read_runs "$number"
             if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
@@ -244,7 +244,7 @@ jobs:
           # same lookup by the drill title, which is this step's second, and the same read of
           # the newest report: an issue a newer run has written on stays open here too.
           AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login // \"\" | test(\"github-actions\"))) | .number" | head -1)
           if [ -n "$number" ]; then
             read_runs "$number"
             if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then

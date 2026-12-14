@@ -3517,7 +3517,7 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
         # filed under the audit's own title is neither commented on nor closed as the
         # audit's. A step that reads the title alone does not carry the line the rule judged.
         run = self.reporter()["run"].replace(
-            ' and .author.login == \\"github-actions[bot]\\"', "", 1
+            ' and (.author.login // \\"\\" | test(\\"github-actions\\"))', "", 1
         )
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run)),
