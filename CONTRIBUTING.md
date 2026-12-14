@@ -648,7 +648,13 @@ leaves no cron to age and a slower one would be due less often than its bound. W
 schedules it watches is read from the tree as well: every workflow carrying a `schedule:` is
 judged, so `macos.yml`'s daily macOS checks and `security-scan.yml`'s weekly scan are watched
 without being named in the tool, and a cron that lands on a new workflow is aged by its own
-cron on the next run. Each of those schedules is also aged from a recorded start, and so is
+cron on the next run. GitHub starts a `schedule` slot hours late or drops it and reports
+neither, so a stale schedule line is the scheduler before it is a fault here: on
+2026-12-14 this tree's daily crons had started up to sixteen hours after their minute, and
+the weekly `codeql.yml` slot due on the Friday before produced no run at all while other
+crons in the tree still fired. A cron, a `schedule:` trigger and `state: active` that read
+right do not prove the slot was started, so chase the dispatch named below before the cron
+or the bound. Each of those schedules is also aged from a recorded start, and so is
 the nightly: `NIGHTLY_SINCE` holds the moment `ci.yml`'s `schedule:` reached `main` beside
 the daily cron that landed with it and the commit that set that cron, and each
 `SCHEDULE_SINCE` entry holds the same three for its own file. The first slot of that cron is
