@@ -6,13 +6,13 @@ malformed or a key is misspelled: the updates simply never arrive. No workflow r
 it either, so without this check a broken file is invisible until someone notices the
 Dependabot pull requests stopped.
 
-It also holds the one rule that keeps a bump whole: the `github-actions` entry groups
-both `github/codeql-action` pins, so one pull request moves them together, and a security
-update gets a group with the same patterns because `groups` defaults to version updates.
-A group that is deleted, renamed or mistyped splits the next bump in two, which
-`Tools/check-runtimes.py` then fails, and Dependabot says nothing about a rule it cannot
-read. The actions are read from the workflows rather than listed, so a third CodeQL step
-is covered without this file changing.
+It also holds the rule that keeps a bump whole: the `github-actions` entry groups the
+`github/codeql-action` pins, so one pull request moves them together, and the rest of
+`actions/` the same way. Each family gets a second group for security updates because
+`groups` defaults to version updates. A group that is deleted, renamed or mistyped splits
+the next bump in two, which `Tools/check-runtimes.py` then fails for CodeQL, and Dependabot
+says nothing about a rule it cannot read. The actions are read from the workflows rather
+than listed, so a third CodeQL step is covered without this file changing.
 
 The repository's own tools are stdlib-only; this one needs PyYAML, because writing a
 YAML parser to validate a YAML file would be a worse failure mode than installing the
@@ -76,9 +76,16 @@ GROUP = {
     "update-types",
 }
 APPLIES_TO = {"version-updates", "security-updates"}
-# The actions released together and grouped in `dependabot.yml`: `Tools/check-runtimes.py`
-# fails a pair left on two commits, so the group is what keeps a bump in one pull request.
-CODEQL_PREFIX = "github/codeql-action/"
+# A group's `update-types` is a filter. A value Dependabot does not know is a filter it
+# drops, which lets every bump back into the pull request the group was added for.
+UPDATE_TYPES = {"major", "minor", "patch"}
+# The action families `dependabot.yml` groups, and what a group that stops covering one
+# costs: a CodeQL pair on two commits is a run that fails, and the rest of `actions/`
+# arrives as one pull request per action.
+FAMILIES = {
+    "github/codeql-action/": "split the pair `Tools/check-runtimes.py` refuses",
+    "actions/": "arrive as one pull request for each action",
+}
 
 problems = []
 
@@ -141,7 +148,8 @@ def group_fault(where, rules):
 
     `patterns` is the key that decides what a group takes, and a misspelling of it leaves
     a group that matches nothing while GitHub reports nothing. `applies-to` says which
-    update type the group moves, version updates by default.
+    update type the group moves, version updates by default, and `update-types` narrows
+    that to some bump sizes — a value it cannot read is a filter Dependabot drops.
     """
     patterns = rules.get("patterns")
     if not (
@@ -165,6 +173,16 @@ def group_fault(where, rules):
             f"{where}: applies-to must be one of {', '.join(sorted(APPLIES_TO))}, "
             f"got {applies!r}"
         )
+    kinds = rules.get("update-types")
+    if kinds is not None and not (
+        isinstance(kinds, list)
+        and kinds
+        and all(kind in UPDATE_TYPES for kind in kinds)
+    ):
+        return (
+            f"{where}: update-types must be a non-empty list of "
+            f"{', '.join(sorted(UPDATE_TYPES))}, got {kinds!r}"
+        )
     return None
 
 
@@ -186,8 +204,8 @@ def check_groups(index, groups):
                 fail(message)
 
 
-def codeql_actions(root=None):
-    """Every `github/codeql-action/*` action the workflows pin, in sorted order.
+def grouped_actions(root=None):
+    """The actions the workflows pin, keyed by the family whose groups must cover them.
 
     Read from the files rather than listed: Dependabot gives each subpath its own
     dependency name, so a step added later would arrive in a pull request of its own
@@ -195,7 +213,7 @@ def codeql_actions(root=None):
     on the next one, so both are read, and a commented example is not a step.
     """
     directory = Path(ROOT if root is None else root) / ".github" / "workflows"
-    actions = set()
+    found = {}
     for path in sorted(directory.glob("*.y*ml")):
         if not path.is_file():
             continue
@@ -204,9 +222,10 @@ def codeql_actions(root=None):
             if step is None:
                 continue
             action = step.group(1).split("@", 1)[0]
-            if action.startswith(CODEQL_PREFIX):
-                actions.add(action)
-    return sorted(actions)
+            for prefix in FAMILIES:
+                if action.startswith(prefix):
+                    found.setdefault(prefix, set()).add(action)
+    return {prefix: sorted(names) for prefix, names in found.items()}
 
 
 def grouped(rules, action):
@@ -223,15 +242,15 @@ def grouped(rules, action):
     return any(fnmatch.fnmatchcase(action, pattern.strip()) for pattern in patterns)
 
 
-def check_codeql_groups(config, actions):
-    """The `github-actions` entry must group the CodeQL actions for both update types.
+def check_family_groups(config, families):
+    """The `github-actions` entry must group every action of `families`, both ways.
 
-    One group keeps the two pins in one pull request; `groups` defaults to version
-    updates, so a security update without a group of its own arrives alone and splits the
-    pair. Coverage is the test rather than the group's name, so renaming a group keeps the
-    rule green and deleting or narrowing one fails it.
+    One group keeps a family's pins in one pull request; `groups` defaults to version
+    updates, so a security update without a group of its own arrives alone. Coverage is
+    the test rather than the group's name, so renaming a group keeps the rule green and
+    deleting or narrowing one fails it.
     """
-    if not actions:
+    if not families:
         return
     groups = None
     for entry in config.get("updates") or []:
@@ -259,28 +278,29 @@ def check_codeql_groups(config, actions):
     ):
         return
 
-    for applies in ("version-updates", "security-updates"):
-        if any(
-            isinstance(rules, dict)
-            and rules.get("applies-to", "version-updates") == applies
-            and all(grouped(rules, action) for action in actions)
-            for rules in groups.values()
-        ):
-            continue
+    for prefix, actions in sorted(families.items()):
         listed = ", ".join(actions)
-        if applies == "security-updates":
-            fail(
-                f"no group applies to security updates and covers {listed}; `groups` "
-                "defaults to version updates, so a security update would arrive as its "
-                "own pull request and split the pair Tools/check-runtimes.py refuses; "
-                "add a group with `applies-to: security-updates` and the same patterns"
-            )
-        else:
-            fail(
-                f"no group covers {listed}, so a Dependabot update can move one CodeQL "
-                "pin and leave the pair on two commits, which Tools/check-runtimes.py "
-                "fails; add a group whose patterns match both actions"
-            )
+        harm = FAMILIES[prefix]
+        for applies in ("version-updates", "security-updates"):
+            if any(
+                isinstance(rules, dict)
+                and rules.get("applies-to", "version-updates") == applies
+                and all(grouped(rules, action) for action in actions)
+                for rules in groups.values()
+            ):
+                continue
+            if applies == "security-updates":
+                fail(
+                    f"no group applies to security updates and covers {listed}; "
+                    "`groups` defaults to version updates, so a security update would "
+                    f"{harm}; add a group with `applies-to: security-updates` and the "
+                    "same patterns"
+                )
+            else:
+                fail(
+                    f"no group covers {listed}, so a Dependabot update would {harm}; "
+                    "add a group whose patterns match them"
+                )
 
 
 def pinned_workflows():
@@ -299,7 +319,7 @@ def pinned_workflows():
     )
 
 
-def check_config(config, pinned, actions=()):
+def check_config(config, pinned, families=()):
     """Assert the top-level keys, every update entry, and the pin coverage of `pinned`.
 
     Returns the `updates` list so the caller can report what it found.
@@ -329,7 +349,7 @@ def check_config(config, pinned, actions=()):
             + ", but no github-actions entry with directory '/' exists, "
             "so those actions would never be updated"
         )
-    check_codeql_groups(config, actions)
+    check_family_groups(config, families)
     return updates
 
 
@@ -354,7 +374,7 @@ def main():
         return f"{CONFIG.relative_to(ROOT)} must be a mapping at the top level"
     unrecognized(CONFIG.relative_to(ROOT), config, TOP_LEVEL)
 
-    updates = check_config(config, pinned_workflows(), codeql_actions())
+    updates = check_config(config, pinned_workflows(), grouped_actions())
 
     if problems:
         for message in problems:
