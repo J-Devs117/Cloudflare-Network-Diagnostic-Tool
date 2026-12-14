@@ -41,7 +41,7 @@ $python = Find-Python
 $node = Get-Command node.exe -ErrorAction SilentlyContinue
 
 if (-not $python -and -not $node) {
-    throw "Python 3 or Node.js is required. Install one and retry."
+    throw "Python 3.8+ or Node.js is required. Install one and retry."
 }
 
 $InstallDir = [System.IO.Path]::GetFullPath($InstallDir)
