@@ -261,7 +261,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
 - `Tools/check-audit-runs.py` holds the slot `codeql.yml` is forgiven in one helper,
   `forgiven_slots`, that both the weekly line and the press call, so the bound one prints is
   the age the other fails past. `Tools/test_check_audit_runs.py` takes that number from the
-  press's own line and runs the judged line one hour either side of it.
+  press's own line and runs the judged line one hour either side of it. The press's fresh
+  line names that bound as well as the age, so a scan inside it reads as far from the
+  bound as one past it does.
 
 ### Fixed
 - Every audit workflow's issue lookup now sorts matching open issue numbers ascending

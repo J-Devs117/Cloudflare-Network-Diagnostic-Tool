@@ -1465,7 +1465,13 @@ def other_verdict(name, run, now, bound, since=None, due=None):
             "behind to say so: the tab keeps the last one either way. "
             f"{repair_clause(name)}"
         )
-    return "fired", f"{name}'s `schedule` last fired {age:.1f}h ago ({stamp}{by})"
+    # The bound is named on both sides of it: a fresh line that carried only the age left a
+    # reader unable to tell a scan a day inside its bound from one an hour inside it, which
+    # is the number the judged line fails past and the press starts on.
+    return "fired", (
+        f"{name}'s `schedule` last fired {age:.1f}h ago ({stamp}{by}), inside the "
+        f"{bound:g}h bound its own cron allows"
+    )
 
 
 def silence_note(name, elsewhere, problem, now):

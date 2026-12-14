@@ -3816,8 +3816,15 @@ class Dispatching(unittest.TestCase):
         )
         self.assertEqual(status, 0)
         self.assertEqual(sent, [])
-        self.assertIn("ok codeql.yml's `schedule` last fired 200.0h ago", out)
-        self.assertNotIn("192h bound", out)
+        line = next(
+            l for l in out.splitlines() if l.startswith("ok codeql.yml's `schedule` ")
+        )
+        self.assertIn("last fired 200.0h ago", line)
+        # The fresh line names the bound too, so a reader of the press can tell how much of
+        # it the scan has left instead of only when it last fired.
+        self.assertIn("inside the 360h bound its own cron allows", line)
+        # `security-scan.yml` prints 192h on its own fresh line, so this reads one line.
+        self.assertNotIn("192h bound", line)
 
     def test_the_press_and_the_judged_line_read_one_bound(self):
         # One helper holds the forgiven slot, so the bound the press prints has to be the age
@@ -3857,6 +3864,7 @@ class Dispatching(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual(sent, [])
         self.assertIn("ok macos.yml's `schedule` last fired 47.0h ago", out)
+        self.assertIn("inside the 48h bound its own cron allows", out)
         self.assertIn("0 of 3 scheduled workflow(s) started", out)
 
     def test_a_scheduled_workflow_with_a_run_on_its_way_is_held(self):
