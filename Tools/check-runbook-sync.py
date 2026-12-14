@@ -15,7 +15,9 @@ that disagree with the majority, and the first differing line between them, so o
 which text is the odd one out and where it departs.
 
 A tree with one copy passes and says so: a checkout of one branch holds the runbook once,
-and the copies on other branches are not in it.
+and the copies on other branches are not in it. `docs/copies/Workers-Builds.md` is a second
+copy kept in the same tree, so the comparison runs in every checkout and not only where one
+checkout holds more than one branch's folder.
 
     python3 Tools/check-runbook-sync.py
     python3 Tools/check-runbook-sync.py --root <folder>   # a tree to read instead
