@@ -2845,6 +2845,11 @@ def check_verify_report(label, data):
     own, since an older verification of the same tag can finish after a newer one has
     reported a failure, and the report that failure left behind must stay open.
 
+    The lookup keeps only the app's three logins, so a report filed as any other one is
+    dropped and a second issue is filed. The filing step must print what the listing
+    returned when it kept none, naming the open issue and the login that filed it, or the
+    run reads as an issue nobody filed.
+
     The report names the tag, so `tag` is the one input a dispatch has to carry: an optional
     input lets a dispatch start with none, verify nothing and file an issue naming no
     release, so it must still be `required: true`.
@@ -3005,6 +3010,17 @@ def check_verify_report(label, data):
             f"{label}: the step that files the issue does not read the issue through the "
             f"one lookup pinned as `ISSUE_LOOKUP` (--limit 1000), so a full issue list "
             "hides the report and a second issue is filed"
+        )
+    # The lookup keeps only the logins the `github-actions` app renders as, because a
+    # participant can file an issue under this title. A report filed as any other login
+    # is then dropped, and the step files a second issue: the miss line says so from the
+    # run, naming the open issue and the login that filed it. Without it the run reads as
+    # an issue nobody filed.
+    if ISSUE_MISS_LOGINS not in script:
+        return fail(
+            f"{label}: the step that files the issue prints no line when its lookup finds "
+            "nothing, so a report the author test dropped reads as an issue nobody filed "
+            "and the run never says which login filed it"
         )
     if not all(line in script for line in ISSUE_CAP_LINES):
         return fail(

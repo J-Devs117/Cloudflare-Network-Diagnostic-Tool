@@ -1972,6 +1972,16 @@ class VerifyReportRule(unittest.TestCase):
             "does not read the issue through the one lookup",
         )
 
+    def test_a_report_without_the_miss_line_fails(self):
+        # The lookup keeps only the app's three logins, so a report filed under any other
+        # one is dropped; without the miss line the run files a second issue and says
+        # nothing about the open one it left behind.
+        script = self.filing().replace(check_workflows.ISSUE_MISS_LOGINS + "\n", "")
+        self.assert_fails(
+            self.workflow(filing=script),
+            "prints no line when its lookup finds nothing",
+        )
+
     def test_a_report_that_does_not_cap_its_body_fails(self):
         script = self.filing().replace(
             "\n".join(check_workflows.ISSUE_CAP_LINES), ""

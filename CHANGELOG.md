@@ -110,7 +110,8 @@ entries have been removed. The first version in this repository is `1.0.0`.
   steps could lose the line while the rule read only the pair, and a refused listing there
   read as an empty page with nothing said. Each is held to the line for the title it passes
   `--title`, and `Tools/test_check_workflows.py` drops the line from each of the three and
-  expects the rule to name that step.
+  expects the rule to name that step. `check_verify_report` now requires the same line of
+  `verify-release.yml`'s report step, which the rule did not read before.
 - `verify-release.yml` now puts the tag in its issue title and reads the newest run the
   report names before it closes: one title for every release let a pass on one tag close a
   report another tag's failed verification filed, and the closer could close a report a
