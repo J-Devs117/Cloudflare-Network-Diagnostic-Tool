@@ -797,10 +797,10 @@ jobs:
           python3 Tools/check-dispatcher.py 2>&1 | tee dispatcher-watch.log
 
       # The finding step's filing branch is the one a settled `main` never reaches, so it
-      # carries a drill of its own: this stages the log that step reads, after the read and
-      # with no failure. A dispatch-only input, and the read above is skipped on it, since
-      # a dispatch could not judge the timer that a dispatch created. It stages after a
-      # failed audit as well, since the filing branch is now reached on a red `main` too.
+      # carries a drill of its own: this stages the log that step reads. A dispatch-only
+      # input, and the read above is skipped on it, since a dispatch could not judge the
+      # timer that a dispatch created. It stages after a failed audit as well as on a pass,
+      # since the filing branch is now reached on a red `main` too.
       - name: Stage a stopped dispatcher for the issue step
         if: ${{ !cancelled() && inputs.simulate_dispatcher }}
         run: |
@@ -844,6 +844,14 @@ jobs:
             issue_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
             reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, "", n); if (n != "" && length(n) <= 18) print n}' | sort -n | tail -1 || true)
           }
+          # A checkout that failed leaves no tree, so it leaves no script, and the call
+          # below would die with a shell error that names no fault. The audit's own issue
+          # step above already files a checkout failure, so this one says what it could not
+          # read and leaves the issue alone rather than adding a second red step.
+          if [ ! -f Tools/dispatcher-issue.sh ]; then
+            echo "::warning::Tools/dispatcher-issue.sh is missing, so this run composed no stopped-timer issue: the tree could not be read"
+            exit 0
+          fi
           plan=$(sh Tools/dispatcher-issue.sh \
             --log dispatcher-watch.log \
             --run-url "$run_url" \

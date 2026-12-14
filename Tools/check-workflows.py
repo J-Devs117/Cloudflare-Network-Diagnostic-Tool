@@ -4180,8 +4180,10 @@ def check_dispatcher_issue(label, data, sources=None):
     `subprocess`: a test that only mentions it leaves the branches green whatever the
     script does.
 
-    Both steps that carry the finding — the read and the issue step — must also survive a
-    failed audit, since a red tip is where a stopped timer is found.
+    The three steps that carry the finding — the read, the drill's staging step and the
+    issue step — must also survive a failed audit, since a red tip is where a stopped
+    timer is found: a guard on `success()` skips the read, leaves the drill with no log to
+    stage, and files nothing.
     """
     if data is None:
         return
@@ -4227,6 +4229,24 @@ def check_dispatcher_issue(label, data, sources=None):
         )
     else:
         require_runs_after_failure(label, reader, "the read of the timer")
+    drill = next(
+        (
+            step
+            for step in steps
+            if DISPATCHER_ISSUE_INPUT in str(step.get("if") or "")
+            and "dispatcher-watch.log" in str(step.get("run") or "")
+            and DISPATCHER_ISSUE_SCRIPT not in str(step.get("run") or "")
+        ),
+        None,
+    )
+    if drill is None:
+        fail(
+            f"{label}: no step stages a stopped dispatcher for "
+            f"inputs.{DISPATCHER_ISSUE_INPUT}, so the drill files nothing and its "
+            "filing branch is only reached by a real stop"
+        )
+    else:
+        require_runs_after_failure(label, drill, "the drill that stages a stopped timer")
     require_runs_after_failure(label, call, "the issue step")
     # The invocation and the continuations it is broken across, so an argument named in a
     # comment is not read as one of the step's.

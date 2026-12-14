@@ -8568,6 +8568,47 @@ class DispatcherIssueRule(unittest.TestCase):
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("the issue step is gated on", problems[0])
 
+    def is_drill(self, step):
+        """Whether a step stages the log a drill's issue step reads."""
+        run = str(step.get("run") or "")
+        return (
+            check_workflows.DISPATCHER_ISSUE_INPUT in str(step.get("if") or "")
+            and "dispatcher-watch.log" in run
+            and check_workflows.DISPATCHER_ISSUE_SCRIPT not in run
+        )
+
+    def drill(self, data):
+        return next(
+            step
+            for job in data["jobs"].values()
+            for step in job.get("steps") or []
+            if self.is_drill(step)
+        )
+
+    def test_a_drill_gated_on_success_fails(self):
+        # The drill writes the log the issue step reads on a run that asked for it, so a
+        # guard on `success()` skips it on the red tip a drill is there to cover.
+        data = self.shipped()
+        step = self.drill(data)
+        step["if"] = "${{ success() && inputs.%s }}" % (
+            check_workflows.DISPATCHER_ISSUE_INPUT
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("the drill that stages a stopped timer is gated on", problems[0])
+
+    def test_a_missing_drill_fails(self):
+        # Without the staging step the drill's issue step reads no log, so the branch that
+        # files a stopped timer is only ever reached by a real stop.
+        data = self.shipped()
+        for job in data["jobs"].values():
+            job["steps"] = [
+                step for step in job.get("steps") or [] if not self.is_drill(step)
+            ]
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("no step stages a stopped dispatcher", problems[0])
+
     def test_a_lookup_for_another_author_fails(self):
         data = self.shipped()
         step = self.step(data)

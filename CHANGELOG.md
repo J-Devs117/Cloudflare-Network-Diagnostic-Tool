@@ -112,9 +112,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
   the stopped-timer issue carry `!cancelled()` instead of `success()`, and the
   `simulate_dispatcher` drill stages its log after a failure too. A red tip and a stopped
   timer are two faults, and the audit's own issue names only the first, so one run can now
-  file both. `Tools/check-workflows.py` holds both steps to a guard that survives a
-  failure, and `Tools/test_check_workflows.py` gates each of them on `success()` in turn
-  and asks for the failure. `Tools/check-dispatcher.py`'s docstring now names
+  file both. `Tools/check-workflows.py` holds the read, the issue step and the drill's
+  staging step to a guard that survives a failure, and `Tools/test_check_workflows.py`
+  gates each of them on `success()` in turn and asks for the failure. A failed checkout
+  leaves no `Tools/dispatcher-issue.sh`, so the issue step warns and exits instead of
+  dying with a shell error that names no fault. `Tools/check-dispatcher.py`'s docstring
+  now names
   `.github/workflows/main-health-audit.yml`, the workflow that runs it, rather than a
   `dispatcher-watch.yml` this repository does not have.
 - Every audit's issue lookup now takes the author as well as the title: the pinned
