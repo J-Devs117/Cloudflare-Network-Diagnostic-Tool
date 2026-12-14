@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Test the secret-name check offline, on the real tree and on trees built to drift.
+
+The check holds two files together, and the fault it exists for is one name edited on one
+side only. Nothing in a deploy, a dashboard save or a cron says so: the Worker keeps
+throwing a line naming a secret the README never gives. The rule is therefore pinned here,
+case by case: the tree as it is, a name changed in the prose, in a command and in the
+quoted error line, the name dropped from that quote, a throw that names no secret, two
+throws of which only one does, a binding in brackets, a README with no quote at all, a
+credential-shaped name that is not this secret, and a command naming a name in another
+spelling.
+
+`main` is held to its printed line and its status as well, because `Tools/run-tests.py`
+reads only the status: a check that reported nothing and a check that found nothing have to
+be told apart by what it prints.
+"""
+
+import contextlib
+import importlib.util
+import io
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SECRET = "GITHUB_DISPATCH_TOKEN"
+OTHER = "GITHUB_RELEASE_TOKEN"
+
+
+def load(name, filename):
+    """A tool beside this file, loaded by path because its name is not an identifier."""
+    spec = importlib.util.spec_from_file_location(name, HERE / filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+secret = load("check_worker_secret", "check-worker-secret.py")
+
+CODE = (
+    "async function dispatch(env) {\n"
+    "  const token = env." + SECRET + ";\n"
+    "  if (!token) {\n"
+    "    throw new Error(\n"
+    '      "' + SECRET + ' is not set: add it with `npx wrangler secret put ' + SECRET + '`"\n'
+    "    );\n"
+    "  }\n"
+    "}\n"
+)
+README = (
+    "The Worker needs a GitHub token, stored as the secret `" + SECRET + "`.\n"
+    "\n"
+    "```sh\n"
+    "npx wrangler secret put " + SECRET + "\n"
+    "```\n"
+    "\n"
+    "A failed run shows `outcome: exception` with `" + SECRET + " is not set`.\n"
+)
+
+
+class AgreementTest(unittest.TestCase):
+    """What one Worker and one README say to each other."""
+
+    def test_the_tree_as_it_is_passes(self):
+        self.assertEqual(
+            secret.check(
+                secret.CODE.read_text(encoding="utf-8"),
+                secret.README.read_text(encoding="utf-8"),
+            ),
+            [],
+        )
+
+    def test_a_name_in_the_code_and_the_readme_agrees(self):
+        self.assertEqual(secret.check(CODE, README), [])
+
+    def test_one_stale_name_in_the_prose_is_a_finding_at_its_line(self):
+        stale = README.replace(SECRET, OTHER, 1)
+        findings = secret.check(CODE, stale)
+        self.assertEqual(len(findings), 1)
+        self.assertIn(f"{secret.README_NAME}:1", findings[0])
+        self.assertIn(OTHER, findings[0])
+        self.assertIn(SECRET, findings[0])
+
+    def test_a_command_naming_another_spelling_is_a_finding(self):
+        # The credential shape is what names a copy, so the command is held too.
+        stale = README.replace("put " + SECRET, "put github_dispatch_token")
+        findings = secret.check(CODE, stale)
+        self.assertEqual(len(findings), 1)
+        self.assertIn(f"{secret.README_NAME}:4", findings[0])
+
+    def test_a_quoted_error_line_with_another_name_is_one_finding(self):
+        stale = README.replace("`" + SECRET + " is not set", "`" + OTHER + " is not set")
+        findings = secret.check(CODE, stale)
+        self.assertEqual(len(findings), 1)
+        self.assertIn(f"{secret.README_NAME}:7", findings[0])
+        self.assertIn(OTHER, findings[0])
+
+    def test_a_quoted_error_line_without_the_name_is_a_finding(self):
+        # The sentence the log carries names the secret; a quote of the rest of it
+        # leaves a reader no name to look for.
+        stale = README.replace("`" + SECRET + " is not set", "`is not set`")
+        findings = secret.check(CODE, stale)
+        self.assertEqual(len(findings), 1)
+        self.assertIn(f"{secret.README_NAME}:7", findings[0])
+        self.assertIn("is not set", findings[0])
+
+    def test_a_readme_with_no_quote_is_a_finding(self):
+        unquoted = README.split("A failed run")[0]
+        findings = secret.check(CODE, unquoted)
+        self.assertEqual(len(findings), 1)
+        self.assertIn("quotes no", findings[0])
+        self.assertIn(SECRET, findings[0])
+
+    def test_a_code_with_no_binding_is_one_finding(self):
+        findings = secret.check("export default {};\n", README)
+        self.assertEqual(len(findings), 1)
+        self.assertIn(secret.CODE_NAME, findings[0])
+        self.assertIn("reads no env", findings[0])
+
+    def test_a_binding_in_brackets_is_read(self):
+        code = CODE.replace("env." + SECRET, 'env["' + SECRET + '"]')
+        self.assertEqual(secret.binding_name(code), SECRET)
+        self.assertEqual(secret.check(code, README), [])
+
+    def test_a_code_that_names_no_secret_in_a_throw_is_one_finding(self):
+        code = CODE.replace(
+            '"' + SECRET + " is not set: add it with `npx wrangler secret put " + SECRET + '`"',
+            '"the token is not set"',
+        )
+        findings = secret.check(code, README)
+        self.assertEqual(len(findings), 1)
+        self.assertIn("throws no line naming " + SECRET, findings[0])
+
+    def test_another_throw_ahead_of_the_token_guard_is_not_read(self):
+        # A failed dispatch throws its own message, which names a workflow, not the
+        # secret: the guard's message is the one a missing secret prints.
+        code = CODE.replace(
+            "async function dispatch(env) {",
+            "async function dispatch(env) {\n"
+            '  throw new Error("could not dispatch main-health-audit.yml on main");',
+        )
+        self.assertEqual(secret.check(code, README), [])
+
+    def test_an_id_that_is_not_a_secret_name_is_not_compared(self):
+        # `CLOUDFLARE_ACCOUNT_ID` has a name of its own and is not this secret.
+        text = README + "No `CLOUDFLARE_ACCOUNT_ID` export is needed.\n"
+        self.assertEqual(secret.check(CODE, text), [])
+
+    def test_every_copy_of_the_right_name_passes(self):
+        text = README + "`" + SECRET + "` is set and `wrangler secret list` shows it.\n"
+        self.assertEqual(secret.check(CODE, text), [])
+
+    def test_two_stale_copies_are_two_findings_in_line_order(self):
+        stale = README.replace(SECRET, OTHER)
+        findings = secret.check(CODE, stale)
+        self.assertEqual(len(findings), 3)
+        self.assertIn(f"{secret.README_NAME}:1", findings[0])
+        self.assertIn(f"{secret.README_NAME}:4", findings[1])
+        self.assertIn(f"{secret.README_NAME}:7", findings[2])
+
+
+class MainTest(unittest.TestCase):
+    """What the command prints, and the status the suite reads."""
+
+    def run_main(self, code_text, readme_text):
+        """Run `main` against two files written to a temporary directory."""
+        with tempfile.TemporaryDirectory() as folder:
+            code = Path(folder) / "index.js"
+            readme = Path(folder) / "README.md"
+            code.write_text(code_text, encoding="utf-8")
+            readme.write_text(readme_text, encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                status = secret.main(code=code, readme=readme)
+            return status, out.getvalue()
+
+    def test_a_tree_that_agrees_says_ok_and_exits_zero(self):
+        status, text = self.run_main(CODE, README)
+        self.assertEqual(status, 0)
+        self.assertTrue(text.startswith("ok "), text)
+        self.assertNotIn("finding", text)
+
+    def test_a_tree_that_drifts_exits_one_and_names_the_count(self):
+        status, text = self.run_main(CODE, README.replace(SECRET, OTHER, 1))
+        self.assertEqual(status, 1)
+        self.assertIn(f"{secret.README_NAME}:1", text)
+        self.assertIn("1 finding(s)", text)
+        self.assertIn("must be the name", text)
+
+    def test_the_real_tree_exits_zero(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status = secret.main()
+        self.assertEqual(status, 0, out.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

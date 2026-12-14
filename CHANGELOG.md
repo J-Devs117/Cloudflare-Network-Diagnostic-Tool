@@ -82,6 +82,14 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `Tools/test_check_worker_account.py` holds the rule to the tree as it is and to seven
   trees that drift, including the value's two spellings, a key indented under a table and
   a run of hex one character too long. `Tools/run-tests.py` discovers both by name.
+- `Tools/check-worker-secret.py` fails when the secret
+  `infra/main-health-dispatch/src/index.js` reads from `env` and the name the dispatch
+  Worker's README gives part ways, in the prose, in either `wrangler secret put` command,
+  or in the error line it quotes; that line is derived from the code's own `throw`, so a
+  reworded message fails there too. A rename on one side leaves every cron logging a name
+  the README never mentions, with its only record in Workers Logs.
+  `Tools/test_check_worker_secret.py` holds the rule to the tree as it is and to the trees
+  that drift, and `Tools/run-tests.py` discovers both by name.
 - `infra/main-health-dispatch/wrangler.toml` now pins `account_id` to the account that
   holds the Worker, so `npx wrangler deploy`, `npx wrangler secret put` and `npx wrangler
   tail` reach it whatever account `wrangler login` picked, and a login with no access to
