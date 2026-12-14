@@ -18,8 +18,10 @@ a fake 3.7 first on `PATH` holds that, so an old interpreter cannot block a work
 Node install or leave a config for a server that will not start.
 
 The two unified installers must also give the same error when neither runtime is
-found. The shell one named the 3.8 floor while the Windows one still said "Python 3",
-so the two texts are compared here instead of being trusted to stay equal.
+found, and that text must name both floors. The shell one named the 3.8 floor while the
+Windows one still said "Python 3", so the two texts are compared here instead of being
+trusted to stay equal, and both installers must test the Node.js 18 floor before they
+use Node. A pass with a fake Node.js 16 on `PATH` holds that the shell one refuses it.
 
 By default the installers in this repository are checked. Pass --installers-root
 to check the copy inside an extracted release archive instead:
@@ -46,6 +48,10 @@ CLIENT_ENTRY = ("servers", "cloudflare-diagnostics")
 INSTALL_DIR = Path("Cloudflare-MCP") if os.name == "nt" else Path(".local") / "cloudflare-mcp"
 PROTOCOL = "2024-11-05"
 EXPECTED_TOOLS = ["dns_check", "doh_test", "trace_route", "health_score", "export_results"]
+# The lowest version of each runtime the server runs on. Both unified installers print
+# these two floors in one error, and both must test the Node.js one before they use Node.
+PYTHON_FLOOR = "3.8"
+NODE_FLOOR = "18"
 # The line that opens the no-runtime branch of each unified installer. The check finds the
 # message by that branch, so a rewording is compared and not missed by a stale literal.
 NO_RUNTIME_BRANCHES = (
@@ -239,8 +245,23 @@ def no_runtime_message(name, anchor):
     return fail(f"{name}: found no message in the no-runtime branch")
 
 
+def check_node_floor_is_probed(name):
+    """A runtime found on `PATH` is not enough: each installer must test the 18 floor."""
+    path = tree_root / "installers" / name
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        return fail(f"{name}: cannot read the installer: {error}")
+    for line in lines:
+        if "process.versions.node" in line and NODE_FLOOR in line:
+            return
+    return fail(f"{name}: it uses Node.js without testing the {NODE_FLOOR} floor")
+
+
 def check_no_runtime_message_agrees():
-    """Both unified installers must give one no-runtime error, not two that can drift."""
+    """Both unified installers must give one no-runtime error, and name both floors."""
+    for name, _ in NO_RUNTIME_BRANCHES:
+        check_node_floor_is_probed(name)
     messages = [no_runtime_message(name, anchor) for name, anchor in NO_RUNTIME_BRANCHES]
     if None in messages:
         return
@@ -250,6 +271,10 @@ def check_no_runtime_message_agrees():
             "install-mcp-unified.sh and install-mcp-unified.ps1 give different "
             f"no-runtime errors: {shell!r} and {windows!r}"
         )
+    for floor in (f"Python {PYTHON_FLOOR}+", f"Node.js {NODE_FLOOR}+"):
+        if floor not in shell:
+            return fail(f"the no-runtime error does not name {floor}: {shell!r}")
+    print(f"ok unified installers: both test the Node.js {NODE_FLOOR} floor")
     print(f"ok unified installers: both say {shell!r} when no runtime is found")
 
 
@@ -297,6 +322,62 @@ def check_old_python_falls_back_to_node(workdir):
     print(f"ok {label}: Python 3.7 was skipped and the Node server was configured")
 
 
+def check_old_node_is_refused(workdir):
+    """A `node` older than 18 must be refused, with the same error as no runtime at all.
+
+    Node.js 16 cannot load the server, so the unified shell installer must not configure
+    it. Shims stand in for a host with Python 3.7 and Node.js 16, so the branch is pinned
+    without an old interpreter on this machine.
+    """
+    label = "install-mcp-unified.sh with Node.js 16"
+    if os.name == "nt":
+        print(f"-- {label}: the shim is a POSIX shell script")
+        return
+    expected = no_runtime_message("install-mcp-unified.sh", NO_RUNTIME_BRANCHES[0][1])
+    if expected is None:
+        return
+    home = workdir / "node-16"
+    shims = home / "shims"
+    shims.mkdir(parents=True)
+    python = shims / "python3"
+    python.write_text(
+        "#!/bin/sh\n"
+        "# Older than the server's floor: the probe fails, and --version names it.\n"
+        "case \"$1\" in\n"
+        "  --version) echo 'Python 3.7.9'; exit 0 ;;\n"
+        "esac\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    python.chmod(0o755)
+    node = shims / "node"
+    node.write_text(
+        "#!/bin/sh\n"
+        "# Node.js 16: the version probe fails, and --version names the old version.\n"
+        "case \"$1\" in\n"
+        "  --version) echo 'v16.20.2'; exit 0 ;;\n"
+        "esac\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    node.chmod(0o755)
+    completed = subprocess.run(
+        ["bash", "installers/install-mcp-unified.sh"],
+        cwd=tree_root,
+        env={**os.environ, "HOME": str(home), "PATH": f"{shims}{os.pathsep}{os.environ.get('PATH', '')}"},
+        capture_output=True,
+        encoding="utf-8",
+        text=True,
+    )
+    if completed.returncode == 0:
+        return fail(f"{label}: the installer accepted the old Node.js")
+    if expected not in completed.stderr:
+        return fail(f"{label}: it did not print {expected!r}: {completed.stderr.strip()[:200]}")
+    if (home / INSTALL_DIR / "config").exists():
+        return fail(f"{label}: it wrote config files for a runtime that cannot run")
+    print(f"ok {label}: it refused the old Node.js and printed the no-runtime error")
+
+
 def main():
     global tree_root
 
@@ -342,6 +423,7 @@ def main():
             run_installer(f"{label} into a used folder", command, shared)
 
         check_old_python_falls_back_to_node(workdir)
+        check_old_node_is_refused(workdir)
 
     if failures:
         print(f"{len(failures)} installer check(s) failed", file=sys.stderr)

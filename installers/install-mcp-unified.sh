@@ -51,14 +51,18 @@ else
 fi
 
 if command -v node >/dev/null 2>&1; then
-    log "Node.js found: $(node --version)"
-    NODE_AVAILABLE=true
+    if node -e 'process.exit(process.versions.node.split(".")[0] >= 18 ? 0 : 1)' 2>/dev/null; then
+        log "Node.js found: $(node --version)"
+        NODE_AVAILABLE=true
+    else
+        warning "Node.js 18 or newer is required; found $(node --version)"
+    fi
 else
     warning "Node.js not found"
 fi
 
 if [ "${PYTHON_AVAILABLE}" = false ] && [ "${NODE_AVAILABLE}" = false ]; then
-    error "Python 3.8+ or Node.js is required. Install one and retry."
+    error "Python 3.8+ or Node.js 18+ is required. Install one and retry."
 fi
 
 if [ "${PYTHON_AVAILABLE}" = true ]; then
