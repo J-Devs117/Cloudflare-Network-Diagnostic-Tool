@@ -1761,8 +1761,9 @@ class VerifyReportRule(unittest.TestCase):
                 "  --pattern mcp-installer-pack.tar.gz --pattern SHA256SUMS --dir dist/report",
                 'actual=$(sha256sum dist/report/mcp-installer-pack.tar.gz | cut -d " " -f 1)',
                 *check_workflows.ISSUE_CAP_LINES,
-                check_workflows.ISSUE_LOOKUP,
-                check_workflows.ISSUE_MISS_LOGINS,
+                check_workflows.RELEASE_TITLE_JSON,
+                check_workflows.RELEASE_ISSUE_LOOKUP,
+                check_workflows.RELEASE_ISSUE_MISS_LOGINS,
                 'if [ -n "$number" ]; then',
                 '  gh issue comment "$number" --body-file verify-report-issue.md',
                 "else",
@@ -1778,7 +1779,8 @@ class VerifyReportRule(unittest.TestCase):
             [
                 "set -o errexit",
                 "set -o pipefail",
-                check_workflows.ISSUE_LOOKUP,
+                check_workflows.RELEASE_TITLE_JSON,
+                check_workflows.RELEASE_ISSUE_LOOKUP,
                 check_workflows.ISSUE_RUN_ID,
                 "read_runs() {",
                 '  body=$(gh issue view "$1" --json body --jq \'.body\')',
@@ -1968,7 +1970,7 @@ class VerifyReportRule(unittest.TestCase):
 
     def test_a_report_with_its_own_lookup_fails(self):
         script = self.filing().replace(
-            check_workflows.ISSUE_LOOKUP,
+            check_workflows.RELEASE_ISSUE_LOOKUP,
             'number=$(gh issue list --state open --json number,title --jq ".[] | '
             'select(.title == \\"$AUDIT_ISSUE\\") | .number" | head -1)',
         )
@@ -1981,7 +1983,7 @@ class VerifyReportRule(unittest.TestCase):
         # The lookup keeps only the app's three logins, so a report filed under any other
         # one is dropped; without the miss line the run files a second issue and says
         # nothing about the open one it left behind.
-        script = self.filing().replace(check_workflows.ISSUE_MISS_LOGINS + "\n", "")
+        script = self.filing().replace(check_workflows.RELEASE_ISSUE_MISS_LOGINS + "\n", "")
         self.assert_fails(
             self.workflow(filing=script),
             "prints no line when its lookup finds nothing",
@@ -1991,9 +1993,9 @@ class VerifyReportRule(unittest.TestCase):
         # The line tests `$number`, so one placed above the lookup always reads an empty
         # value: it says the title was missing when the listing was never asked.
         lines = self.filing().splitlines()
-        lines.remove(check_workflows.ISSUE_MISS_LOGINS)
-        at = lines.index(check_workflows.ISSUE_LOOKUP)
-        lines.insert(at, check_workflows.ISSUE_MISS_LOGINS)
+        lines.remove(check_workflows.RELEASE_ISSUE_MISS_LOGINS)
+        at = lines.index(check_workflows.RELEASE_TITLE_JSON)
+        lines.insert(at, check_workflows.RELEASE_ISSUE_MISS_LOGINS)
         self.assert_fails(
             self.workflow(filing="\n".join(lines)),
             "prints its miss line before the lookup",

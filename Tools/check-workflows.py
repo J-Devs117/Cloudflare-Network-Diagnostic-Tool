@@ -1519,12 +1519,13 @@ ISSUE_AUTHOR = (
     'or .author.login == \\"app/github-actions\\" '
     'or .author.login == \\"github-actions\\")'
 )
-def issue_lookup(title):
+def issue_lookup(title, *, json_title=False):
     """The pinned lookup for a step whose search reads the `title` variable."""
 
+    literal = "$" + title if json_title else '\\"$' + title + '\\"'
     return (
         "number=$(gh issue list --state open --limit 1000 --json number,title,author "
-        '--jq ".[] | select(.title == \\"$' + title + '\\" and ' + ISSUE_AUTHOR
+        '--jq ".[] | select(.title == ' + literal + ' and ' + ISSUE_AUTHOR
         + ') | .number" | head -1)'
     )
 
@@ -1543,14 +1544,15 @@ ISSUE_LOOKUP = issue_lookup("AUDIT_ISSUE")
 # empty page nor a stop before the filing: it prints a sentence of its own, and the step
 # still files. A line that printed "no open issue has the title" over a failed read would
 # name the wrong cause, which is the silence this line exists to end.
-def issue_miss_logins(title):
+def issue_miss_logins(title, *, json_title=None):
     """The miss diagnostic for a step whose lookup searches the `title` variable."""
 
     searched = "$" + title
+    literal = "$" + json_title if json_title else '\\"' + searched + '\\"'
     return (
         'if [ -z "$number" ]; then '
         "if titled=$(gh issue list --state open --limit 1000 --json number,title,author "
-        '--jq "first(.[] | select(.title == \\"' + searched + '\\") '
+        '--jq "first(.[] | select(.title == ' + literal + ') '
         '| \\"#\\(.number) by \\(.author.login // \\"no author\\")\\")"); then '
         "if [ -n \"$titled\" ]; then printf 'an open issue has the title the lookup "
         "searched for: %s, and the author test dropped it\\n' \"$titled\"; "
@@ -1562,6 +1564,10 @@ def issue_miss_logins(title):
 
 
 ISSUE_MISS_LOGINS = issue_miss_logins(AUDIT_TITLE)
+# The release verifier's title includes input from the dispatch or release event.
+RELEASE_TITLE_JSON = """title_json=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')"""
+RELEASE_ISSUE_LOOKUP = issue_lookup("title_json", json_title=True)
+RELEASE_ISSUE_MISS_LOGINS = issue_miss_logins(AUDIT_TITLE, json_title="title_json")
 # main-health's three other issues, each with a title of its own: their steps search a
 # different variable, so the line names that one.
 ISSUE_MISS_LOGINS_DEADLINE = issue_miss_logins("DEADLINE_ISSUE")
@@ -3047,10 +3053,10 @@ def check_verify_report(label, data):
             "so it cannot say where the digest diverged and the reader has to open the "
             "run log"
         )
-    if ISSUE_LOOKUP not in script:
+    if RELEASE_TITLE_JSON + "\n" + RELEASE_ISSUE_LOOKUP not in script:
         return fail(
             f"{label}: the step that files the issue does not read the issue through the "
-            f"one lookup pinned as `ISSUE_LOOKUP` (--limit 1000), so a full issue list "
+            f"one lookup pinned as `RELEASE_ISSUE_LOOKUP` (--limit 1000), so a full issue list "
             "hides the report and a second issue is filed"
         )
     # The lookup keeps only the logins the `github-actions` app renders as, because a
@@ -3058,7 +3064,7 @@ def check_verify_report(label, data):
     # is then dropped, and the step files a second issue: the miss line says so from the
     # run, naming the open issue and the login that filed it. Without it the run reads as
     # an issue nobody filed.
-    if ISSUE_MISS_LOGINS not in script:
+    if RELEASE_ISSUE_MISS_LOGINS not in script:
         return fail(
             f"{label}: the step that files the issue prints no line when its lookup finds "
             "nothing, so a report the author test dropped reads as an issue nobody filed "
@@ -3067,11 +3073,11 @@ def check_verify_report(label, data):
     # The line tests `$number`, so it has to run after the lookup sets it: a line moved
     # above the lookup always reads an empty value and says the title was missing when the
     # listing was never asked.
-    if script.find(ISSUE_MISS_LOGINS) < script.find(ISSUE_LOOKUP):
+    if script.find(RELEASE_ISSUE_MISS_LOGINS) < script.find(RELEASE_ISSUE_LOOKUP):
         return fail(
             f"{label}: the step that files the issue prints its miss line before the "
             "lookup, so it tests `$number` before the lookup sets it and always reads an "
-            "empty value; the line must follow `ISSUE_LOOKUP`"
+            "empty value; the line must follow `RELEASE_ISSUE_LOOKUP`"
         )
     if not all(line in script for line in ISSUE_CAP_LINES):
         return fail(
@@ -3118,10 +3124,10 @@ def check_verify_report(label, data):
             "pipefail`, so a failed lookup reads as \"no issue open\" and the issue stays "
             "open while the step exits 0"
         )
-    if ISSUE_LOOKUP not in closed:
+    if RELEASE_TITLE_JSON + "\n" + RELEASE_ISSUE_LOOKUP not in closed:
         return fail(
             f"{label}: the step that closes the issue does not read the issue through the "
-            "one lookup pinned as `ISSUE_LOOKUP` (--limit 1000), so a full issue list "
+            "one lookup pinned as `RELEASE_ISSUE_LOOKUP` (--limit 1000), so a full issue list "
             "leaves the report open"
         )
     # The title is the tag's, but a pass proves only its own run: an older verification of
