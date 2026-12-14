@@ -3032,7 +3032,7 @@ class ScheduledAuditRule:
                     )
                 ),
             ),
-            "the step that reports a failure never reads $AUDIT_ISSUE",
+            "the step that reports a failure does not take the title from $AUDIT_ISSUE",
         )
 
     def test_a_closer_that_keeps_its_own_title_fails(self):
@@ -3045,7 +3045,8 @@ class ScheduledAuditRule:
                     run="set -o pipefail\ngh issue close 7 --comment 'fixed'"
                 ),
             ),
-            "the step that closes the issue on a pass never reads $AUDIT_ISSUE",
+            "the step that closes the issue on a pass does not take the title from "
+            "$AUDIT_ISSUE",
         )
 
     def test_a_report_without_gh_repo_fails(self):
@@ -5061,7 +5062,13 @@ class DeadlineEscalationRule(unittest.TestCase):
     def test_a_lookup_that_reads_gh_s_short_page_fails(self):
         data = self.shipped()
         step = self.escalator(data)
-        step["run"] = step["run"].replace("--limit 1000", "--limit 30")
+        # The lookups, not the diagnostic: the diagnostic reads the same page, and a step
+        # whose lookup fell back to the 30-newest page files a second issue whether or not
+        # the line printed after it says 1000.
+        step["run"] = step["run"].replace(
+            "number=$(gh issue list --state open --limit 1000",
+            "number=$(gh issue list --state open --limit 30",
+        )
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("--limit 1000", problems[0])

@@ -98,10 +98,11 @@ entries have been removed. The first version in this repository is `1.0.0`.
   than itself. `ISSUE_LAST_RUN`, `ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` pin the read, the
   id it compares against and the guard, and `Tools/test_check_workflows.py` covers a lookup
   without the author and a closer missing any of those lines. A step that files now also
-  prints each open issue and the login that filed it when its lookup keeps none, pinned
-  whole as `ISSUE_MISS_LOGINS` right after the lookup: the author test is a guess about how
-  one login renders, so the next miss names the form `gh` printed instead of costing
-  another guess at it.
+  prints, when its lookup keeps none, the login of the one open issue holding the title it
+  searched for and the sentence saying the author test dropped it, pinned whole as
+  `ISSUE_MISS_LOGINS` right after the lookup: that test is a guess about how one login
+  renders, so the next miss names the form `gh` printed instead of costing another guess
+  at it.
 - The other four audits' closers now leave an issue open when a newer run wrote on it, as
   the key audit's closer already did: `pin-audit.yml`, `ruleset-audit.yml`,
   `verify-release-audit.yml` and each of `main-health-audit.yml`'s four closing steps read

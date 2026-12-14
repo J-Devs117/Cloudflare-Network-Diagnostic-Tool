@@ -195,9 +195,10 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   is past the 30 newest issues `gh` answers with and keeps the audit issue — open since the
   first failure, and so the first off that page — on it, and whose author names the account
   that filed it, while a comment or a second lookup beside the pinned line fails rather
-  than standing in for it, and a step that files prints each open issue and the login that
-  filed it when its lookup keeps none, pinned whole as `ISSUE_MISS_LOGINS` right after the
-  lookup, so the next miss names the form `gh` printed rather than costing another guess,
+  than standing in for it, and a step that files prints, when its lookup keeps none, the
+  login of the one open issue holding the title it searched for and the sentence saying the
+  author test dropped it, pinned whole as `ISSUE_MISS_LOGINS` right after the lookup, so the
+  next miss names the form `gh` printed rather than costing another guess,
   and every step that can close an issue reads the newest run id
   the issue names and leaves it open when a newer run wrote there, so an older pass cannot
   close a newer report, and the reporter refreshes
