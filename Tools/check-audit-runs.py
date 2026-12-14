@@ -417,9 +417,11 @@ SCHEDULE_SINCE = {
 CODEQL_WORKFLOW = "codeql.yml"
 # How much later than its own cron a delivered slot may be before the run is called
 # missing: a day. Measured here, a slot arrives hours late at best — the weekly scan's two
-# runs came 5h53m and 5h25m after their Friday — and a whole dropped slot of a daily cron
-# costs a day, so this still fails one the dispatcher skipped outright. It is deliberately
-# not `MAX_AGE_HOURS`, which is the audits' own threshold and a flag a press may lower.
+# runs came 5h53m and 5h25m after their Friday, and on 12 and 13 December the daily crons
+# started 13h41m to 16h00m after theirs — so a delivered slot still passes, with eight
+# hours left for the delay to grow, while a whole dropped slot of a daily cron costs a day
+# and this still fails one the dispatcher skipped outright. It is deliberately not
+# `MAX_AGE_HOURS`, which is the audits' own threshold and a flag a press may lower.
 SCHEDULE_SLACK_HOURS = 24.0
 # How this file reads a workflow's `schedule:` block: the key on its own line, then the
 # `- cron:` entries under it. PyYAML is not imported here — this runs inside a required job
