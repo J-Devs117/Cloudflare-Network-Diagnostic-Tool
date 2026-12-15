@@ -35,10 +35,12 @@ the session also proves a second private target is still refused with the switch
 Every range in the expected set is probed with one literal from it, and each server's
 declared list is compared with that set, so neither a one-sided nor a both-sided change
 can pass unnoticed.
-The rebinding case answers a public address to the lookup made before the request and the
-fixture's loopback address to the transport's own, so a server that judged the checked
-answer instead of the connected one would write its request to the fixture; the fixture
-records that, and the case asserts it stays empty. A second fixture completes the TCP
+The rebinding case answers a blocked loopback address to Python's single lookup and a
+public answer then a blocked loopback to Node's two lookups, so both refuse before a
+request is written. A separate Python case answers one checked address list holding a
+blocked private address and the fixture's loopback address, then records every blocked
+connect attempt, so Python must dial only the checked loopback answer and open no TCP
+connection to the blocked one. A second fixture completes the TCP
 connect and then dribbles TLS handshake records without finishing one, so a handshake that
 never completes — the one stage no dripped header or body reaches — is asserted to come
 back as the shared deadline message on both servers. A third fixture answers with the
@@ -198,9 +200,35 @@ LITERAL_PING_ID = 40
 # a server whose transport tries the next answer reaches the fixture. The lookup made
 # before the request is answered with a public address, so the name is dialed.
 FALLBACK_HOST = "fallback.conformance.test"
+FALLBACK_PREFLIGHT_MARKER = "conformance-fallback: preflight"
 FALLBACK_MARKER = "conformance-fallback: connect"
 FALLBACK_ID = 41
 FALLBACK_PING_ID = 42
+# The fixture switch names one origin, and every fixture in the tree listens on loopback.
+# This case points the switch at a private literal in the benchmarking range, to prove it
+# excuses only a loopback peer: a server that excused this origin would dial it and answer
+# a network failure instead of the blocked message.
+FIXTURE_SCOPE_HOST = "198.18.0.1"
+FIXTURE_SCOPE_ID = 54
+FIXTURE_SCOPE_PING_ID = 55
+# The fixture switch also excuses IPv4-mapped loopback. The URL parser writes
+# `::ffff:127.0.0.1` as `::ffff:7f00:1`, so a loopback check that only names `::1` refuses
+# the fixture in Node while Python admits it.
+MAPPED_FIXTURE_HOST = "::ffff:127.0.0.1"
+MAPPED_FIXTURE_ID = 58
+MAPPED_FIXTURE_PING_ID = 59
+# A name whose one lookup returns a blocked benchmarking address and the fixture's
+# loopback address. The fixture origin names this host and port, so the loopback answer
+# is allowed and the benchmarking one is not. Python must dial only the checked loopback
+# answer from that lookup; a second lookup or a connection to the blocked answer is
+# recorded by the stub and fails here.
+CHECKED_HOST = "checked.conformance.test"
+CHECKED_BLOCKED_HOST = "198.18.0.1"
+CHECKED_PREFLIGHT_MARKER = "conformance-checked: preflight"
+CHECKED_RELOOKUP_MARKER = "conformance-checked: relookup"
+CHECKED_BLOCKED_CONNECT_MARKER = "conformance-checked: blocked connect"
+CHECKED_ID = 60
+CHECKED_PING_ID = 61
 # TCP connects and the TLS handshake starts, but the peer dribbles handshake records and
 # never finishes one: the socket is up, the status line is never reached, and only a
 # deadline covering the handshake ends the request. The ping after it proves the session
@@ -265,14 +293,21 @@ EXPECTED_DOH_RANGES = (
     "127.0.0.0/8",
     "169.254.0.0/16",
     "172.16.0.0/12",
+    "192.0.0.0/24",
     "192.168.0.0/16",
+    "198.18.0.0/15",
+    "224.0.0.0/4",
+    "240.0.0.0/4",
     "::/128",
     "::1/128",
     "::ffff:0:0/96",
     "64:ff9b::/96",
     "64:ff9b:1::/48",
+    "2001:db8::/32",
+    "2002::/16",
     "fc00::/7",
     "fe80::/10",
+    "ff00::/8",
 )
 # A numeric spelling of a public address: 134744072 is 8.8.8.8. The corpus above is every
 # private spelling, so a numeric parser that refused each of them — or answered no address
@@ -382,6 +417,26 @@ def check_public_numeric_spelling():
 TIMESTAMP_FORMAT = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\Z")
 TIMESTAMP_PLACEHOLDER = "<timestamp>"
 
+# A payload nested past the shared export cap (100 levels) and one exactly at it. Nested
+# by a loop so the depth is counted, not typed out. Without the cap Python's recursive
+# writer raised where Node's answered; with it both must refuse alike and still export
+# the deepest payload that fits.
+EXPORT_DEEP_ID = 56
+EXPORT_EDGE_ID = 57
+EXPORT_DEPTH = 100
+EXPORT_DEEP_MESSAGE = f"results is nested deeper than {EXPORT_DEPTH} levels"
+
+
+def nested_payload(depth):
+    """`{"a": {"a": ...}}` nested exactly `depth` levels, the way an exported result can be."""
+    value = {}
+    for _ in range(depth - 1):
+        value = {"a": value}
+    return value
+
+
+EXPORT_EDGE_CONTENT = json.dumps(nested_payload(EXPORT_DEPTH), indent=2)
+
 REQUESTS = [
     {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
     {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
@@ -422,6 +477,10 @@ REQUESTS = [
     # it, while a string that only holds one further in is untouched and the row is still
     # quoted for its comma. `check_csv_formula` asserts every one of them.
     {"jsonrpc": "2.0", "id": CSV_FORMULA_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "csv", "results": {"=cmd": "v", "equals": "=1+1", "plus": "+1", "minus": "-1", "at": "@SUM(A1)", "tab": "\t=1+1", "cr": "\r=1+1", "safe": "a=b", "quoted": "=a, b"}}}},
+    # An exported payload past the 100-level cap is refused with the shared message, while
+    # one exactly at it still exports, identically on both servers (`check_export_depth`).
+    {"jsonrpc": "2.0", "id": EXPORT_DEEP_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "json", "results": nested_payload(EXPORT_DEPTH + 1)}}},
+    {"jsonrpc": "2.0", "id": EXPORT_EDGE_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "json", "results": nested_payload(EXPORT_DEPTH)}}},
     # Served by the loopback fixture in main(); the port is filled in by payload().
     {"jsonrpc": "2.0", "id": 26, "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": f"http://127.0.0.1:{DOH_PORT_PLACEHOLDER}/doh/{DOH_CAP}"}}},
     {"jsonrpc": "2.0", "id": 27, "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": f"http://127.0.0.1:{DOH_PORT_PLACEHOLDER}/doh/{DOH_CAP + 1}"}}},
@@ -519,8 +578,10 @@ import socket
 import sys
 
 _original = socket.getaddrinfo
+_original_connect = socket.socket.connect
 _rebind_calls = 0
 _fallback_calls = 0
+_checked_calls = 0
 
 
 def answer(address, port, family=socket.AF_INET):
@@ -528,7 +589,7 @@ def answer(address, port, family=socket.AF_INET):
 
 
 def getaddrinfo(host, port, *args, **kwargs):
-    global _rebind_calls, _fallback_calls
+    global _rebind_calls, _fallback_calls, _checked_calls
     if str(host) == "127.0.0.1":
         # A literal must never reach the resolver: this answer would send it elsewhere.
         print("conformance-literal: resolved", file=sys.stderr)
@@ -537,22 +598,38 @@ def getaddrinfo(host, port, *args, **kwargs):
         _rebind_calls += 1
         if _rebind_calls == 1:
             print("conformance-rebind: preflight", file=sys.stderr)
-            return answer("192.0.2.9", port)
+            return answer("127.0.0.1", port)
         print("conformance-rebind: connect", file=sys.stderr)
         return answer("127.0.0.1", port)
     if str(host) == "fallback.conformance.test":
         _fallback_calls += 1
         if _fallback_calls == 1:
             print("conformance-fallback: preflight", file=sys.stderr)
-            return answer("192.0.2.9", port)
-        # Two answers in resolver order: nothing listens on ::1, so only a transport that
-        # tries the next one reaches the fixture.
-        print("conformance-fallback: connect", file=sys.stderr)
+        else:
+            print("conformance-fallback: connect", file=sys.stderr)
+        # Two answers in resolver order: nothing listens on ::1, so only a connection
+        # that tries the next checked answer reaches the fixture.
         return answer("::1", port, socket.AF_INET6) + answer("127.0.0.1", port)
+    if str(host) == "checked.conformance.test":
+        _checked_calls += 1
+        if _checked_calls == 1:
+            print("conformance-checked: preflight", file=sys.stderr)
+            return answer("198.18.0.1", port) + answer("127.0.0.1", port)
+        print("conformance-checked: relookup", file=sys.stderr)
+        return answer("198.18.0.1", port)
     return _original(host, port, *args, **kwargs)
 
 
+def connect(sock, address):
+    host = address[0] if isinstance(address, tuple) else str(address)
+    if host == "198.18.0.1":
+        print("conformance-checked: blocked connect", file=sys.stderr)
+        raise OSError("conformance check: blocked peer connect")
+    return _original_connect(sock, address)
+
+
 socket.getaddrinfo = getaddrinfo
+socket.socket.connect = connect
 '''
 
 # Loaded with `node --require` for the same sessions, and answers the names the same way:
@@ -943,6 +1020,23 @@ def check_hosts_name(label, normalized):
         fail(f"{label}: localhost returned {actual!r} with status {structured.get('status')!r}, expected the hosts-file answer {expected}")
 
 
+def check_export_depth(label, normalized):
+    """The export depth cap is one answer, and the deepest allowed payload still exports.
+
+    Both servers agreeing is not enough: the refused depth is asserted from the shared
+    message, and the accepted one from the exact document, so two servers sharing a wrong
+    cap fail here as well.
+    """
+    deep = next((item for item in normalized if item.get("id") == EXPORT_DEEP_ID), None)
+    message = ((deep or {}).get("error") or {}).get("message")
+    if message != EXPORT_DEEP_MESSAGE:
+        fail(f"{label}: an export nested past the cap returned {json.dumps(deep)[:200]}, expected {EXPORT_DEEP_MESSAGE!r}")
+    edge = next((item for item in normalized if item.get("id") == EXPORT_EDGE_ID), None)
+    structured = ((edge or {}).get("result") or {}).get("structuredContent") or {}
+    if structured.get("status") != "ok" or structured.get("content") != EXPORT_EDGE_CONTENT:
+        fail(f"{label}: an export nested exactly at the cap returned {json.dumps(structured)[:200]}")
+
+
 def check_doh_redirect(label, normalized):
     """A redirect must come back as its status, not be followed to its target."""
     response = next((item for item in normalized if item.get("id") == DOH_REDIRECT_ID), None)
@@ -1060,6 +1154,7 @@ def run_server(command, workdir, label, doh_fixture):
     check_hosts_name(label, normalized)
     check_csv_numbers(label, normalized)
     check_csv_formula(label, normalized)
+    check_export_depth(label, normalized)
     return normalized
 
 
@@ -1086,6 +1181,67 @@ def check_doh_blocks(label, command, workdir, doh_port):
         message = (response.get("error") or {}).get("message")
         if message != DOH_BLOCKED_MESSAGE:
             fail(f"{label}: {url} was not refused with {DOH_BLOCKED_MESSAGE!r}: {json.dumps(response)[:220]}")
+
+
+def fixture_scope_payload(doh_port):
+    """The stdin for the session that points the switch at a private literal origin."""
+    requests = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        {"jsonrpc": "2.0", "id": FIXTURE_SCOPE_ID, "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": f"http://{FIXTURE_SCOPE_HOST}:{doh_port}/dns-query"}}},
+        {"jsonrpc": "2.0", "id": FIXTURE_SCOPE_PING_ID, "method": "ping", "params": {}},
+    ]
+    return "\n".join(json.dumps(request) for request in requests) + "\n"
+
+
+def check_fixture_scope(label, command, workdir, doh_port):
+    """The switch excuses only a loopback peer, not a private origin it names.
+
+    The blocked message is written down rather than compared with the other server, so two
+    servers sharing the hole still fail here. The ping after the refusal proves the session
+    survives it.
+    """
+    env = build_env(workdir, doh_port)
+    env["CNDT_DOH_TEST_ORIGIN"] = f"http://{FIXTURE_SCOPE_HOST}:{doh_port}"
+    answers = {response.get("id"): response for response in responses(run(command, env, fixture_scope_payload(doh_port)))}
+    answer = answers.get(FIXTURE_SCOPE_ID) or {}
+    message = (answer.get("error") or {}).get("message")
+    if message != DOH_BLOCKED_MESSAGE:
+        fail(f"{label}: an origin set to {FIXTURE_SCOPE_HOST} was not refused with {DOH_BLOCKED_MESSAGE!r}: {json.dumps(answer)[:220]}")
+    if "result" not in (answers.get(FIXTURE_SCOPE_PING_ID) or {}):
+        fail(f"{label}: the session did not answer ping after a refused fixture origin")
+
+
+def mapped_fixture_payload(doh_port):
+    """The stdin for the session that names an IPv4-mapped loopback fixture origin."""
+    requests = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        {"jsonrpc": "2.0", "id": MAPPED_FIXTURE_ID, "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": f"http://[{MAPPED_FIXTURE_HOST}]:{doh_port}/identity"}}},
+        {"jsonrpc": "2.0", "id": MAPPED_FIXTURE_PING_ID, "method": "ping", "params": {}},
+    ]
+    return "\n".join(json.dumps(request) for request in requests) + "\n"
+
+
+def check_mapped_fixture(label, command, workdir, doh_port):
+    """An IPv4-mapped loopback fixture origin must be accepted on both servers.
+
+    Both servers must not refuse the request as blocked. A platform that cannot connect
+    to the mapped address may return a tool failure instead, so the success body is
+    asserted when the fixture is reached and the ping proves the session survives either
+    way.
+    """
+    env = build_env(workdir, doh_port)
+    env["CNDT_DOH_TEST_ORIGIN"] = f"http://[{MAPPED_FIXTURE_HOST}]:{doh_port}"
+    answers = {response.get("id"): response for response in responses(run(command, env, mapped_fixture_payload(doh_port)))}
+    answer = answers.get(MAPPED_FIXTURE_ID) or {}
+    if doh_failure_message(answer) == DOH_BLOCKED_MESSAGE:
+        fail(f"{label}: an IPv4-mapped loopback fixture was refused as {DOH_BLOCKED_MESSAGE!r}: {json.dumps(answer)[:220]}")
+    if "result" not in answer:
+        fail(f"{label}: an IPv4-mapped loopback fixture returned {json.dumps(answer)[:220]}, expected a tool result")
+    structured = (answer.get("result") or {}).get("structuredContent") or {}
+    if structured.get("status") == "ok" and (structured.get("response") or {}).get("answer") is not True:
+        fail(f"{label}: an IPv4-mapped loopback fixture returned {json.dumps(structured)[:220]}, expected its identity body")
+    if "result" not in (answers.get(MAPPED_FIXTURE_PING_ID) or {}):
+        fail(f"{label}: the session did not answer ping after an IPv4-mapped loopback fixture")
 
 
 def hostile_doh_payload(doh_port):
@@ -1189,14 +1345,14 @@ def peer_env(workdir, doh_port):
 
 
 def check_doh_peer_check(label, command, workdir, doh_port, fixture):
-    """A rebinding name is refused on the address that answered, before the request.
+    """A blocked answer is refused before a request is written.
 
-    The lookup made before the request is answered with a public address, so nothing refuses
-    the name up front; the transport's own lookup is answered with the fixture's loopback
-    address. Only a server that judges the peer it connected to refuses it, and the fixture
-    records requests to `/rebind`, so a server that wrote the request to the refused address
-    leaves a hit behind and fails here. A refused target is a JSON-RPC error, as a refused
-    literal is, not a tool result.
+    Python's single lookup is answered with the blocked loopback address, so it refuses
+    before any connect. Node's pre-flight lookup is answered with a public address and its
+    transport lookup with the fixture's loopback address; its transport filter removes the
+    blocked answer and refuses it as well. The fixture records requests to `/rebind`, so a
+    server that wrote the request to a refused address leaves a hit behind and fails here.
+    A refused target is a JSON-RPC error, as a refused literal is, not a tool result.
     """
     started = time.monotonic()
     before = len(fixture.rebind_requests)
@@ -1212,8 +1368,9 @@ def check_doh_peer_check(label, command, workdir, doh_port, fixture):
     if completed.stderr.count(REBIND_PREFLIGHT_MARKER) != 1:
         fail(f"{label}: the pre-flight refusal path answered the rebinding name {completed.stderr.count(REBIND_PREFLIGHT_MARKER)} times, expected once")
     lookups = completed.stderr.count(REBIND_MARKER)
-    if lookups != 1:
-        fail(f"{label}: the target was resolved {lookups} times when the transport connected, expected once (the peer check did not run on the connected address)")
+    expected_lookups = 0 if label == "server/index.py" else 1
+    if lookups != expected_lookups:
+        fail(f"{label}: the target had {lookups} connect-time lookups, expected {expected_lookups} (Python dials only its checked pre-flight answers; Node filters its transport lookup)")
     if len(fixture.rebind_requests) != before:
         fail(f"{label}: the rebinding target reached the fixture: the request was written to the address the check refused")
     if elapsed > DOH_BOUNDED_SECONDS:
@@ -1242,9 +1399,10 @@ def check_doh_fallback(label, command, workdir, doh_port):
     """An answer that cannot be dialed must not cost the next one the check accepted.
 
     The name answers with `::1` first — nothing listens there, so the connect fails before
-    the request is sent — and with the fixture's loopback address second. A server that
-    dials only one answer answers an error; one that tries them in order reaches the
-    fixture's body, from a single resolution.
+    the request is sent — and with the fixture's loopback address second. Python tries
+    both checked pre-flight answers in order; Node's transport tries both from its own
+    lookup, which removes blocked answers before connecting. A server that dials only one
+    answer returns an error; one that tries them in order reaches the fixture's body.
     """
     completed = run(command, fallback_env(workdir, doh_port), fallback_payload(doh_port))
     answers = {response.get("id"): response for response in responses(completed)}
@@ -1252,11 +1410,60 @@ def check_doh_fallback(label, command, workdir, doh_port):
     body = structured.get("response") or {}
     if structured.get("status") != "ok" or body.get("fallback") != "reached":
         fail(f"{label}: a dual-stack name whose first answer cannot be dialed returned {json.dumps(structured)[:220]}")
+    preflights = completed.stderr.count(FALLBACK_PREFLIGHT_MARKER)
+    if preflights != 1:
+        fail(f"{label}: the fallback target was resolved {preflights} times before the request, expected once")
     lookups = completed.stderr.count(FALLBACK_MARKER)
-    if lookups != 1:
-        fail(f"{label}: the transport looked the fallback target up {lookups} times, expected once")
+    expected_lookups = 0 if label == "server/index.py" else 1
+    if lookups != expected_lookups:
+        fail(f"{label}: the fallback target had {lookups} connect-time lookups, expected {expected_lookups}")
     if "result" not in (answers.get(FALLBACK_PING_ID) or {}):
         fail(f"{label}: the session did not answer ping after an address fallback")
+
+
+def checked_payload(doh_port):
+    requests = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        {"jsonrpc": "2.0", "id": CHECKED_ID, "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": f"http://{CHECKED_HOST}:{doh_port}/identity"}}},
+        {"jsonrpc": "2.0", "id": CHECKED_PING_ID, "method": "ping", "params": {}},
+    ]
+    return "\n".join(json.dumps(request) for request in requests) + "\n"
+
+
+def checked_env(workdir, doh_port):
+    """Name the checked host's fixture origin so its loopback answer is allowed."""
+    env = peer_env(workdir, doh_port)
+    env["CNDT_DOH_TEST_ORIGIN"] = f"http://{CHECKED_HOST}:{doh_port}"
+    return env
+
+
+def check_python_checked_address(label, command, workdir, doh_port):
+    """Python must connect only to the addresses its one lookup checked.
+
+    The stub answers the lookup with the blocked benchmarking address first and the
+    fixture's loopback address second. The fixture origin names the URL's host, so the
+    loopback answer is allowed and the benchmarking one is not. Python must remove the
+    blocked answer, reach the fixture at the allowed one, and never look the name up
+    again or open a TCP connection to the blocked address. The stub records both, so an
+    old or regressed server that connected to the blocked answer fails here.
+    """
+    completed = run(command, checked_env(workdir, doh_port), checked_payload(doh_port))
+    answers = {response.get("id"): response for response in responses(completed)}
+    structured = ((answers.get(CHECKED_ID) or {}).get("result") or {}).get("structuredContent") or {}
+    body = structured.get("response") or {}
+    if structured.get("status") != "ok" or body.get("answer") is not True:
+        fail(f"{label}: a checked address list containing a blocked answer returned {json.dumps(structured)[:220]}")
+    preflights = completed.stderr.count(CHECKED_PREFLIGHT_MARKER)
+    if preflights != 1:
+        fail(f"{label}: the checked host was resolved {preflights} times before the request, expected once")
+    relookups = completed.stderr.count(CHECKED_RELOOKUP_MARKER)
+    if relookups:
+        fail(f"{label}: the checked host was resolved again {relookups} time(s) when connecting, so the dial was not pinned to the checked address")
+    blocked_connects = completed.stderr.count(CHECKED_BLOCKED_CONNECT_MARKER)
+    if blocked_connects:
+        fail(f"{label}: Python opened a TCP connection to the blocked address {CHECKED_BLOCKED_HOST} {blocked_connects} time(s) before the check closed it")
+    if "result" not in (answers.get(CHECKED_PING_ID) or {}):
+        fail(f"{label}: the session did not answer ping after a checked address list with a blocked answer")
 
 
 def literal_payload(doh_port):
@@ -1630,15 +1837,20 @@ def main():
             check_doh_any_port("server/index.py", expected, doh_port)
 
             check_doh_blocks("server/index.py", PYTHON_SERVER, workdir, doh_port)
+            check_fixture_scope("server/index.py", PYTHON_SERVER, workdir, doh_port)
+            check_mapped_fixture("server/index.py", PYTHON_SERVER, workdir, doh_port)
             check_hostile_doh_urls(workdir, doh_port, doh_fixture)
             check_doh_stall("server/index.py", PYTHON_SERVER, workdir, doh_port)
             check_doh_peer_check("server/index.py", PYTHON_SERVER, workdir, doh_port, doh_fixture)
+            check_python_checked_address("server/index.py", PYTHON_SERVER, workdir, doh_port)
             check_doh_fallback("server/index.py", PYTHON_SERVER, workdir, doh_port)
             check_doh_tls_stall("server/index.py", PYTHON_SERVER, workdir, tls_fixture)
             check_doh_reset("server/index.py", PYTHON_SERVER, workdir, reset_fixture)
             check_doh_tls_reset("server/index.py", PYTHON_SERVER, workdir, tls_reset_fixture)
             if NODE_SERVER is not None:
                 check_doh_blocks("server/index.js", NODE_SERVER, workdir, doh_port)
+                check_fixture_scope("server/index.js", NODE_SERVER, workdir, doh_port)
+                check_mapped_fixture("server/index.js", NODE_SERVER, workdir, doh_port)
                 check_doh_stall("server/index.js", NODE_SERVER, workdir, doh_port)
                 check_doh_peer_check("server/index.js", NODE_SERVER, workdir, doh_port, doh_fixture)
                 check_doh_fallback("server/index.js", NODE_SERVER, workdir, doh_port)

@@ -131,29 +131,34 @@ Sends a GET request to a caller-supplied DNS-over-HTTPS endpoint.
 - A URL whose host is a loopback, private or link-local address is rejected with
   `url must not target a loopback, private or link-local address`. That covers
   `127.0.0.0/8`, `::1`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
-  `100.64.0.0/10`, `169.254.0.0/16`, `fc00::/7`, `fe80::/10`, `0.0.0.0/8`, `::`,
-  IPv4-mapped addresses and NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`). Addresses outside
-  those ranges, including documentation
-  addresses such as `192.0.2.9`, are eligible.
+  `100.64.0.0/10`, `169.254.0.0/16`, `192.0.0.0/24`, `198.18.0.0/15`, `0.0.0.0/8`,
+  `224.0.0.0/4`, `240.0.0.0/4`, `fc00::/7`, `fe80::/10`, `::`, IPv4-mapped addresses
+  (`::ffff:0:0/96`), NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`), IPv6 documentation
+  (`2001:db8::/32`), 6to4 (`2002::/16`) and IPv6 multicast (`ff00::/8`). Addresses
+  outside those ranges, including IPv4 documentation addresses such as `192.0.2.9`, are
+  eligible.
   An IP literal is judged before anything is dialed, and dialed as written rather than
   being sent to the resolver. A name is looked up before the request: one with no
   answer is a `domain does not resolve` tool result, and one whose every answer is blocked
-  is refused before it connects. A name that also has a public answer is dialed, and the
-  address it actually connects to is judged on the live socket before the request — or a
-  TLS handshake — is written. That is the check the request is guaranteed by, so a name
-  that answers with a private address only when the transport looks it up again (DNS
-  rebinding) is refused there. Two consequences follow, and they are deliberate: such a
-  mixed name may reach its public address, and the second lookup is bounded by the system
-  resolver rather than the five second deadline. Dual-stack fallback is the transport's
-  own — `socket.create_connection` walks every answer and Node's `autoSelectFamily` tries
-  them — so a first answer with no route still reaches the next, and a failure after the
-  TCP connect (a certificate error, say) is that request's result rather than a reason to
-  dial another address. The Host header, and over TLS the certificate check, stay the
-  URL's name. The request does not go through an environment proxy: a proxy dials the
-  target itself, where this check cannot hold. Node opens a fresh connection for each
-  request, so a socket pooled for the origin cannot carry it to an address that call did
-  not choose. The check screens the address, not the port: a port the URL names is dialed
-  on that address, and no port is refused. That is deliberate. A self-hosted resolver often
+  is refused before it connects. Every other answer is a checked address: Python dials
+  only those addresses from that one lookup, in resolver order, and does not look the name
+  up again when it connects; Node's transport looks the name up again and its dial-time
+  filter removes every blocked answer before connecting. A name that answers with a
+  blocked address while connecting therefore causes no TCP connection to that address on
+  either server, and the address that actually answers is checked again on the live socket
+  before the request — or a TLS handshake — is written, as a backstop. A mixed name may
+  reach its public checked address, and Node's second lookup is bounded by the system
+  resolver rather than the five second deadline; Python makes no second lookup. Both
+  servers try every allowed answer in order — Python walks its checked answers and
+  Node's `autoSelectFamily` tries the filtered lookup — so a first answer with no route
+  still reaches the next, and a failure after the TCP connect (a certificate error, say)
+  is that request's result rather than a reason to dial another address. The Host header,
+  and over TLS the certificate check, stay the URL's name. The request does not go through
+  an environment proxy: a proxy dials the target itself, where this check cannot hold.
+  Node opens a fresh connection for each request, so a socket pooled for the origin cannot
+  carry it to an address that call did not choose. The check screens the address, not the
+  port: a port the URL names is dialed on that address, and no port is refused. That is
+  deliberate. A self-hosted resolver often
   serves DoH on 8443 or 8053, which is exactly the endpoint this tool gets pointed at, so an
   allowlist of 80 and 443 would refuse a real target; and it would close nothing, because
   the boundary is the address check — a URL that names a private address is refused whatever
@@ -167,8 +172,10 @@ Sends a GET request to a caller-supplied DNS-over-HTTPS endpoint.
 - `CNDT_DOH_TEST_ORIGIN=http://127.0.0.1:PORT` names the single origin the loopback
   fixtures the checks run against are reached at. It opens that origin only: the same
   origin with another scheme, host or port, and every other private address, is still
-  refused. Leave it unset otherwise — a switch that disabled the address check would
-  leave every private target reachable if it were ever set in a deployment.
+  refused. The address the request reaches must be loopback too, so an origin that names
+  a private host is refused rather than excused. Leave it unset otherwise — a switch that
+  disabled the address check would leave every private target reachable if it were ever
+  set in a deployment.
 - Both servers stop reading at 64 KiB. A larger body returns a normal result with
   `"status": "error"`, the HTTP `statusCode` and the message
   `DoH response exceeded 64 KiB limit` — a tool result rather than a JSON-RPC error,
@@ -214,7 +221,10 @@ latency, WARP status or location data feeds into this value.
 ## export_results
 
 Formats a caller-supplied result object. It never writes files — the formatted text
-is returned in `content`. See [Export](./Export.md).
+is returned in `content`. See [Export](./Export.md). A `results` object nested deeper
+than 100 levels is refused with a JSON-RPC error, the same depth cap a DoH body gets, so
+neither runtime's JSON writer reaches its own recursion limit; the deepest accepted
+payload still exports identically on both servers.
 
 ---
 

@@ -62,6 +62,12 @@ destinations, no credentials in URLs). Every network or process operation is
 bounded: DoH 5 s, trace 20 s, TCP probe 3 s, and DNS runs through the system
 resolver's own timeouts.
 
+The address check applies to `doh_test`. `dns_check` and `trace_route` resolve or
+trace the host the caller names without an address filter, because that is the
+diagnostic they perform and neither fetches a body from the target. The test
+switch `CNDT_DOH_TEST_ORIGIN` excuses only a loopback peer, so it cannot be
+pointed at a private host.
+
 ### ✔ No Resource or Prompt Access  
 The servers expose tools only. No MCP resources, prompts, or file templates are
 served, and `trace_route` invokes its utility with an argv array rather than a

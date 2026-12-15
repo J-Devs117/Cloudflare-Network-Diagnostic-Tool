@@ -13,6 +13,16 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 ## [Unreleased]
 
+### Security
+- `doh_test` now refuses the other non-global ranges as well: IETF protocol assignments
+  (`192.0.0.0/24`), benchmarking (`198.18.0.0/15`), IPv4 multicast and reserved
+  (`224.0.0.0/4`, `240.0.0.0/4`), IPv6 documentation and 6to4 (`2001:db8::/32`,
+  `2002::/16`) and IPv6 multicast (`ff00::/8`), in both servers and in the
+  `Tools/check-conformance.py` list that pins them.
+- `CNDT_DOH_TEST_ORIGIN` now excuses only a loopback peer, so the test switch cannot open
+  a private target when a deployment carries it. Both servers treat IPv4-mapped loopback
+  addresses as loopback, and `Tools/check-conformance.py` has a case for both.
+
 ### Added
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
   `infra/main-health-dispatch/` last started it with `workflow_dispatch`, and files one
@@ -201,6 +211,17 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- Python's `doh_test` now dials only the addresses its one pre-flight lookup checked. It
+  removes every blocked answer and connects to the remaining checked answers in resolver
+  order, with no second lookup, so a name cannot open a TCP connection to a blocked peer
+  before the check closes it. `Tools/check-conformance.py` adds a checked-address case
+  whose stub records blocked connect attempts, and `Tools/test_doh_peer_check.py` asserts
+  the blocked listener accepts no TCP connection.
+- `export_results` now refuses a `results` object nested deeper than 100 levels with one
+  message on both servers, the same depth cap a DoH body gets. Without it Python's
+  recursive `json.dumps` raised at its own limit while Node's `JSON.stringify` answered,
+  so the same call got two answers. `Tools/check-conformance.py` pins the refused depth,
+  the deepest accepted one and the identical exported text.
 - `server/index.js` filtered DNS answers at dial time, so a name whose first answer was
   public and whose second was loopback could still start a TLS handshake at the refused
   address: a ClientHello carrying the URL's name left the process before the connected

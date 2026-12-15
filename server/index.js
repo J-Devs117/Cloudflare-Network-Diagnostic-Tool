@@ -25,6 +25,10 @@ const REQUEST_LINE_MESSAGE = 'request line exceeded 1 MiB limit';
 // deeply nested document cannot exhaust the parser's stack (both servers cap it, so the
 // same body gets the same answer).
 const MAX_DOH_JSON_DEPTH = 100;
+// An exported payload nested past this is refused with one message from both servers: a
+// recursive writer would otherwise stop at its own runtime's limit and answer differently.
+const MAX_EXPORT_DEPTH = 100;
+const EXPORT_DEEP_MESSAGE = `results is nested deeper than ${MAX_EXPORT_DEPTH} levels`;
 // The whole request, connect and headers included; the same deadline server/index.py runs.
 const DOH_TIMEOUT_MS = 5000;
 // One message, and the same string in server/index.py, for a request over its deadline.
@@ -55,8 +59,10 @@ const FORMULA_PREFIXES = ['=', '+', '-', '@', '\t', '\r'];
 const csvText = (text) => (FORMULA_PREFIXES.some((prefix) => text.startsWith(prefix)) ? `'${text}` : text);
 
 // Where a caller-supplied URL must not lead: loopback, RFC1918/ULA private, link-local,
-// "this network", CGNAT, IPv4-mapped and NAT64 addresses. Listed explicitly, and mirrored
-// in server/index.py, so both servers refuse exactly the same targets (CWE-918).
+// "this network", CGNAT, IPv4-mapped and NAT64 addresses, and the other non-global ranges a
+// network can route: IETF protocol assignments, benchmarking, multicast and reserved, plus
+// IPv6 documentation and 6to4. Listed explicitly, and mirrored in server/index.py, so both
+// servers refuse exactly the same targets (CWE-918).
 const BLOCKED_DOH_RANGES = [
   ['0.0.0.0', 8, 'ipv4'],
   ['10.0.0.0', 8, 'ipv4'],
@@ -64,14 +70,21 @@ const BLOCKED_DOH_RANGES = [
   ['127.0.0.0', 8, 'ipv4'],
   ['169.254.0.0', 16, 'ipv4'],
   ['172.16.0.0', 12, 'ipv4'],
+  ['192.0.0.0', 24, 'ipv4'],
   ['192.168.0.0', 16, 'ipv4'],
+  ['198.18.0.0', 15, 'ipv4'],
+  ['224.0.0.0', 4, 'ipv4'],
+  ['240.0.0.0', 4, 'ipv4'],
   ['::', 128, 'ipv6'],
   ['::1', 128, 'ipv6'],
   ['::ffff:0:0', 96, 'ipv6'],
   ['64:ff9b::', 96, 'ipv6'],
   ['64:ff9b:1::', 48, 'ipv6'],
+  ['2001:db8::', 32, 'ipv6'],
+  ['2002::', 16, 'ipv6'],
   ['fc00::', 7, 'ipv6'],
   ['fe80::', 10, 'ipv6'],
+  ['ff00::', 8, 'ipv6'],
 ];
 // One list per family: `BlockList` matches an IPv6 subnet against an IPv4 `check(…,
 // 'ipv4')`, so the IPv4-mapped range (`::ffff:0:0/96`) in a shared list refused every
@@ -88,6 +101,26 @@ const isBlockedDohAddress = (address) => {
   // An address `net.isIP` cannot read is refused rather than guessed at.
   if (family === 0) return true;
   return family === 4 ? blockedDohV4.check(address, 'ipv4') : blockedDohV6.check(address, 'ipv6');
+};
+
+// Whether the fixture's own origin excuses this address: loopback only, including
+// IPv4-mapped loopback (`::ffff:127.0.0.0/104`). The mapped form matters because the URL
+// parser writes `::ffff:127.0.0.1` as `::ffff:7f00:1`, which a plain `::1` check misses.
+// The switch names one origin, and every fixture in the tree listens on loopback, so a
+// private peer is still refused and an environment that carries the variable cannot open
+// one. The address always comes from the URL parser, the resolver or a connected socket,
+// which print it canonically.
+const loopbackDohV4 = new net.BlockList();
+const loopbackDohV6 = new net.BlockList();
+loopbackDohV4.addSubnet('127.0.0.0', 8, 'ipv4');
+loopbackDohV6.addSubnet('::1', 128, 'ipv6');
+loopbackDohV6.addSubnet('::ffff:127.0.0.0', 104, 'ipv6');
+const fixtureAllows = (fixture, address) => {
+  if (!fixture) return false;
+  const family = net.isIP(address);
+  if (family === 4) return loopbackDohV4.check(address, 'ipv4');
+  if (family === 6) return loopbackDohV6.check(address, 'ipv6');
+  return false;
 };
 
 // How deeply brackets nest in `text`, counting only outside string literals. A document
@@ -119,6 +152,21 @@ const jsonBracketDepth = (text) => {
   return deepest;
 };
 
+// True when objects or arrays in `value` nest past the export cap, walked without
+// recursion so a payload far past it is refused with the shared message rather than
+// overflowing the walk.
+const exportTooDeep = (value) => {
+  const stack = [[value, 1]];
+  while (stack.length) {
+    const [item, depth] = stack.pop();
+    if (depth > MAX_EXPORT_DEPTH) return true;
+    for (const child of Object.values(item)) {
+      if (child !== null && typeof child === 'object') stack.push([child, depth + 1]);
+    }
+  }
+  return false;
+};
+
 // `slice` counts UTF-16 units, so it can cut an emoji in half and leave an unpaired
 // surrogate where Python, slicing a str by code point, keeps the whole character at the
 // same count. Truncating by code point keeps both servers' `raw` text identical.
@@ -139,8 +187,10 @@ const parseDohBody = (text) => {
 // The one origin a loopback test fixture may be reached at, or null. Naming one origin is
 // the point: a switch that turned the check off would leave every private target
 // reachable whenever a deployment's environment happened to carry it, while this one
-// still refuses a different scheme, host or port, and every other private address. A
-// value that is not an HTTP(S) origin without credentials grants nothing.
+// still refuses a different scheme, host or port, and every other private address. The
+// address it reaches must still be loopback (`fixtureAllows`), so the variable cannot be
+// pointed at a private host. A value that is not an HTTP(S) origin without credentials
+// grants nothing.
 const dohTestOrigin = () => {
   const raw = (process.env.CNDT_DOH_TEST_ORIGIN || '').trim();
   if (!raw) return null;
@@ -182,8 +232,9 @@ const socketPeer = (socket) => {
 };
 
 // The addresses a name may be dialed at: the resolver's answers with every blocked one
-// removed, so a refused address is never connected to at all. The transport still connects
-// as it always does — `autoSelectFamily` tries each answer left, so a dual-stack name whose
+// removed, except one the fixture's own loopback origin excuses, so a refused address is
+// never connected to at all. The transport still connects as it always does —
+// `autoSelectFamily` tries each answer left, so a dual-stack name whose
 // first answer has no route still reaches the next — and the peer is checked again on the
 // connected socket before the request is written, so a name that answers differently a
 // moment later (DNS rebinding) cannot reach a private target. Without the filter the TLS
@@ -192,7 +243,7 @@ const socketPeer = (socket) => {
 const dohLookup = (fixture) => (hostname, options, callback) => {
   dns.lookup(hostname, { ...options, all: true }, (error, answers) => {
     if (error) return callback(error);
-    const usable = fixture ? answers : answers.filter((answer) => !isBlockedDohAddress(answer.address));
+    const usable = answers.filter((answer) => !isBlockedDohAddress(answer.address) || fixtureAllows(fixture, answer.address));
     if (!usable.length) {
       const blocked = new BlockedDoHTarget(DOH_BLOCKED_MESSAGE);
       // Named so the catch below can tell a refused answer from a resolver failure.
@@ -232,7 +283,7 @@ const requestDoh = (url, fixture, signal) => new Promise((resolve, reject) => {
   request.on('socket', (socket) => {
     socket.once('connect', () => {
       const peer = socketPeer(socket);
-      if (!fixture && peer && isBlockedDohAddress(peer)) {
+      if (peer && isBlockedDohAddress(peer) && !fixtureAllows(fixture, peer)) {
         // Refuse the address that answered, before Node flushes the request to it.
         socket.destroy();
         reject(new BlockedDoHTarget(DOH_BLOCKED_MESSAGE));
@@ -379,7 +430,7 @@ class DiagnosticServer {
     if (net.isIP(host)) {
       // A literal is judged before dialing: nothing has to connect to know where it leads,
       // and a refused one is never dialed at all.
-      if (!fixture && isBlockedDohAddress(host)) throw new TypeError(DOH_BLOCKED_MESSAGE);
+      if (isBlockedDohAddress(host) && !fixtureAllows(fixture, host)) throw new TypeError(DOH_BLOCKED_MESSAGE);
     } else {
       const answers = await lookupDoh(host);
       if (!answers.length) {
@@ -390,7 +441,9 @@ class DiagnosticServer {
       // also has a public answer is dialed, and the address it reaches is checked before
       // the request is written (`requestDoh`): that check is the guarantee, this is what
       // refuses `localhost` and the other private-only names (docs/Modules.md).
-      if (!fixture && answers.every(isBlockedDohAddress)) throw new TypeError(DOH_BLOCKED_MESSAGE);
+      if (answers.every((answer) => isBlockedDohAddress(answer) && !fixtureAllows(fixture, answer))) {
+        throw new TypeError(DOH_BLOCKED_MESSAGE);
+      }
     }
     // One deadline for everything after the lookup: resolution is the system resolver's to
     // bound, and this covers the connect, the status line, the headers and the body. A 3xx
@@ -477,6 +530,7 @@ class DiagnosticServer {
     // `results: null` means "nothing to export", the same as omitting it.
     if (results === null) results = {};
     if (typeof results !== 'object' || Array.isArray(results)) throw new TypeError('results must be an object');
+    if (exportTooDeep(results)) throw new TypeError(EXPORT_DEEP_MESSAGE);
     let content;
     if (format === 'json') {
       content = JSON.stringify(results, null, 2);
