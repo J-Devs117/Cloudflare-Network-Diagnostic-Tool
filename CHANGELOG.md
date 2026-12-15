@@ -112,12 +112,14 @@ entries have been removed. The first version in this repository is `1.0.0`.
   shipped `37 21 * * 5`, where one slot plus a day made it eight. GitHub dropped the
   occurrence due on 2026-12-11 outright — the two Fridays before it had run, about 5.5h
   late each — and the eighth day turned a working cron red until the next Friday, with
-  `Validate` required on `main`. A second missed week still fails: the bound runs out a
-  day after the second Friday, not three weeks on. `schedule_bound` takes the slots it
-  forgives, and `WEEKLY_MISSED_SLOTS` is the codeql watch's one. The repair press asks for
-  it too, so `dispatch-stale-audits.yml` no longer starts, on every daily press, a scan
-  that `Validate` calls fresh. It prints the bound that watch uses, 360h and not 192h, and
-  a `codeql.yml` with no successful scan yet waits fifteen days for its first, not eight.
+  `Validate` required on `main`. The bound fails only when no successful scan of the
+  judged ref falls within it: a recent push or dispatch scan keeps the line fresh, and
+  the schedule history is reported separately on a `record` line. `schedule_bound`
+  takes the slots it forgives, and `WEEKLY_MISSED_SLOTS` is the codeql watch's one. The
+  repair press asks for it too, so `dispatch-stale-audits.yml` no longer starts, on every
+  daily press, a scan that `Validate` calls fresh. It prints the bound that watch uses,
+  360h and not 192h, and a `codeql.yml` with no successful scan yet waits fifteen days for
+  its first, not eight.
   `Tools/test_check_audit_runs.py` pins the 360h bound, one dropped week passing, two
   failing, a daily cron moving the bound to 72h, and the press forgiving the same week.
 - `main-health-audit.yml`'s dispatcher watch now runs after a failed audit as well, so a

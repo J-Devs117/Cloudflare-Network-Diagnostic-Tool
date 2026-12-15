@@ -459,6 +459,13 @@ STEP_SUMMARY = "GITHUB_STEP_SUMMARY"
 # seconds of waiting, which a hand dispatch can afford and a required check could not.
 STARTED_TRIES = 4
 STARTED_PAUSE = 2.0
+# How many pages of successful runs are read for one workflow before the answer is unknown.
+# A fork's pull request can share the judged branch name, and one page of 100 fork runs
+# would otherwise hide every success of this repository. Reading a bounded number of pages
+# keeps one lookup from becoming an unbounded walk, and running out of pages is reported as
+# unknown rather than as "never succeeded".
+RUN_PAGE_BUDGET = 10
+RUNS_PER_PAGE = 100
 
 
 def audits(directory=WORKFLOWS):
@@ -1628,8 +1635,8 @@ def coverage(name, tip, shas):
     )
 
 
-def runs_url(repo, workflow, ref):
-    """The one-request lookup for a workflow's newest successful run on `ref`.
+def runs_url(repo, workflow, ref, page=1):
+    """The lookup for one page of a workflow's successful runs on `ref`.
 
     Filtered by the ref being judged, because a run on another ref is not a run of this
     one: a pull request's branch, or a dispatch someone pointed elsewhere, proves that copy
@@ -1641,11 +1648,43 @@ def runs_url(repo, workflow, ref):
 
     A page rather than one run, because a fork's pull request can carry the judged branch's
     name: the first run is not always this repository's, and `newest_success` skips the
-    ones that are not.
+    ones that are not. Page one keeps its old URL; later pages add `&page=N`.
     """
+    suffix = f"&page={page}" if page > 1 else ""
     return (
         f"https://api.github.com/repos/{repo}/actions/workflows/{workflow}/runs"
-        f"?branch={ref}&status=success&per_page=100"
+        f"?branch={ref}&status=success&per_page={RUNS_PER_PAGE}{suffix}"
+    )
+
+
+def success_pages(fetch, repo, workflow, ref):
+    """Read successful-run pages until this repository's run or the budget runs out.
+
+    Returns `(body, problem)`. A body with an owned success lets `newest_success` find it;
+    a fully read history with none returns the last body, whose `newest_success` is None. A
+    page budget that stops the walk returns a problem, so callers report the audit unknown
+    instead of claiming it never succeeded.
+    """
+    body = None
+    for page in range(1, RUN_PAGE_BUDGET + 1):
+        body, problem = fetch(runs_url(repo, workflow, ref, page))
+        if problem is not None:
+            return None, problem
+        if not isinstance(body, dict):
+            return None, (
+                "api.github.com returned something this cannot read (not a JSON object)"
+            )
+        if newest_success(body, repo) is not None:
+            return body, None
+        runs = body.get("workflow_runs")
+        count = body.get("total_count")
+        if not isinstance(runs, list) or (
+            isinstance(count, int) and page * RUNS_PER_PAGE >= count
+        ) or (not isinstance(count, int) and len(runs) < RUNS_PER_PAGE):
+            return body, None
+    return None, (
+        f"read {RUN_PAGE_BUDGET} pages of successful runs without finding one of this "
+        "repository, so nothing is known about it"
     )
 
 
@@ -2160,16 +2199,18 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
         """One audit's newest success, asked once and shared with the loop below.
 
         The drill reads every audit before it decides, and the loop then judges from the
-        same answers: still one request per audit, moved earlier.
+        same answers: still one lookup per audit, moved earlier. A page full of another
+        repository's fork runs is followed to the next page, bounded by `RUN_PAGE_BUDGET`;
+        a budget that runs out is unknown, not "never succeeded".
         """
         if name in read:
             return read[name]
-        body, problem = (request or ask)(runs_url(args.repo, name, args.ref), token)
-        if problem is None and not isinstance(body, dict):
-            # A 200 carrying something other than an object is unreadable, not a workflow
-            # with no runs: calling it "never succeeded" would blame the schedule for an
-            # answer this could not parse.
-            problem = "api.github.com returned something this cannot read (not a JSON object)"
+        body, problem = success_pages(
+            lambda url, name=name: (request or ask)(url, token),
+            args.repo,
+            name,
+            args.ref,
+        )
         read[name] = (body, problem)
         return body, problem
 
@@ -2641,13 +2682,12 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             "record "
             + scan_record_note(CODEQL_WORKFLOW, scan_body, scan_trouble, moment_now)
         )
-        codeql_body, codeql_trouble = (request or ask)(
-            runs_url(args.repo, CODEQL_WORKFLOW, args.ref), token
+        codeql_body, codeql_trouble = success_pages(
+            lambda url: (request or ask)(url, token),
+            args.repo,
+            CODEQL_WORKFLOW,
+            args.ref,
         )
-        if codeql_trouble is None and not isinstance(codeql_body, dict):
-            codeql_trouble = (
-                "api.github.com returned something this cannot read (not a JSON object)"
-            )
         if codeql_trouble:
             codeql_clause = f"nothing is known about the weekly {CODEQL_WORKFLOW} scan"
             print(

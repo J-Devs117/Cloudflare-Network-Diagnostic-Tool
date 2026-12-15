@@ -841,6 +841,54 @@ class Reading(unittest.TestCase):
             "/runs?branch=release&status=success&per_page=100",
         )
 
+    def test_a_later_page_names_its_page_number(self):
+        self.assertEqual(
+            check_audit_runs.runs_url("owner/name", "pin-audit.yml", "main", 3),
+            "https://api.github.com/repos/owner/name/actions/workflows/pin-audit.yml"
+            "/runs?branch=main&status=success&per_page=100&page=3",
+        )
+
+    def test_success_pages_skips_a_full_fork_page_and_finds_the_next_owned_run(self):
+        fork = {
+            "head_repository": {"full_name": "fork/repo"},
+            "repository": {"full_name": "fork/repo"},
+        }
+        owned = {"head_repository": {"full_name": "owner/name"}}
+        found = []
+
+        def fetch(url):
+            found.append(url)
+            if "page=2" in url:
+                return {"total_count": 101, "workflow_runs": [owned]}, None
+            return {"total_count": 101, "workflow_runs": [fork] * 100}, None
+
+        body, problem = check_audit_runs.success_pages(
+            fetch, "owner/name", "pin-audit.yml", "main"
+        )
+        self.assertIsNone(problem)
+        self.assertIs(check_audit_runs.newest_success(body, "owner/name"), owned)
+        self.assertEqual(len(found), 2)
+        self.assertNotIn("&page=1", found[0])
+        self.assertIn("page=2", found[1])
+
+    def test_success_pages_reports_unknown_when_the_budget_runs_out(self):
+        fork = {
+            "head_repository": {"full_name": "fork/repo"},
+            "repository": {"full_name": "fork/repo"},
+        }
+        pages = []
+
+        def fetch(url):
+            pages.append(url)
+            return {"total_count": 5000, "workflow_runs": [fork] * 100}, None
+
+        body, problem = check_audit_runs.success_pages(
+            fetch, "owner/name", "pin-audit.yml", "main"
+        )
+        self.assertIsNone(body)
+        self.assertIn(f"read {check_audit_runs.RUN_PAGE_BUDGET} pages", problem)
+        self.assertEqual(len(pages), check_audit_runs.RUN_PAGE_BUDGET)
+
     def test_the_conclusion_time_is_preferred_over_the_trigger(self):
         run = {"created_at": ago(40), "updated_at": ago(1)}
         moment = check_audit_runs.moment_of(run)

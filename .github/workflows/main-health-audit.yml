@@ -277,8 +277,17 @@ jobs:
       # issue of its own: under the real title a canned finding would read as a head nobody
       # fixed, and the staged clear beside it would close that false finding.
       PR_RUNS_DRILL_ISSUE: 'Main health: a drill of the pull-request issue step (nothing was read)'
-    # No concurrency group: a dispatch, a scheduled run and a push are not three attempts
-    # at one commit, and none of them should replace another while it waits.
+    # One issue per kind is rewritten by every failing run, so two overlapping runs could
+    # both read an open body before either edits it and an older run could overwrite a
+    # newer report. Runs take turns; `queue: max` keeps every pending run instead of
+    # letting a later trigger replace one while it waits, so a dispatch, a scheduled run
+    # and a push all still audit their own commit. The run id checked in each reporting
+    # step still decides which report the body keeps, so the order they run in does not
+    # matter.
+    concurrency:
+      group: main-health-audit-issue
+      cancel-in-progress: false
+      queue: max
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -414,12 +423,25 @@ jobs:
           if [ "${{ inputs.simulate_failure }}" = 'true' ] || [ "${{ inputs.simulate_drift }}" = 'true' ]; then
             AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
           fi
+          # The body names the run that wrote it. A newer failing run replaces the body,
+          # even when its findings are the same, so the closer reads the newest run the
+          # issue names; an older run that finishes late leaves the newer body alone.
+          run_id=${{ github.run_id }}
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"app/github-actions\") | .number" | head -1)
           if [ -n "$number" ]; then
             # The body is the report, so it is replaced rather than appended to: every merge
             # runs this while `main` stays red, and a comment per run would bury the failing
-            # checks under identical comments within the day.
-            gh issue edit "$number" --body-file main-health-issue.md
+            # checks under identical comments within the day. Read the run the open body
+            # names first: a run id only grows, so a larger stored id means a newer run
+            # already wrote there and this older report must not replace it.
+            body=$(gh issue view "$number" --json body --jq '.body')
+            comments=''
+            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+            if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+              printf 'run %s already wrote issue #%s, newer than this run %s, so the body stays\n' "$reported" "$number" "$run_id"
+            else
+              gh issue edit "$number" --body-file main-health-issue.md
+            fi
           else
             gh issue create --title "$AUDIT_ISSUE" --body-file main-health-issue.md
           fi
@@ -597,12 +619,19 @@ jobs:
             if [ -z "$number" ]; then
               gh issue create --title "$DEADLINE_ISSUE" --body "$body"
             else
-              # `grep` exits nonzero over a body that carries no bullet, and that is a body
-              # to replace rather than a read to fail: `set -o errexit` would end the step
+              # A newer run's body must stay: read the newest run the open issue names
+              # first, and let only this run or a newer one rewrite the bullets. `grep`
+              # exits nonzero over a body that carries no bullet, and that is a body to
+              # replace rather than a read to fail: `set -o errexit` would end the step
               # there and leave the stale set in place.
-              open=$(gh issue view "$number" --json body --jq '.body' | grep '^- ' || true)
-              if [ "$open" != "$list" ]; then
-                gh issue edit "$number" --body "$body"
+              read_runs "$number"
+              if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+                printf 'run %s already wrote issue #%s, newer than this run %s, so the body stays\n' "$reported" "$number" "$run_id"
+              else
+                open=$(printf '%s\n' "$issue_body" | grep '^- ' || true)
+                if [ "$open" != "$list" ]; then
+                  gh issue edit "$number" --body "$body"
+                fi
               fi
             fi
           elif [ -n "$number" ]; then
@@ -732,12 +761,19 @@ jobs:
             if [ -z "$number" ]; then
               gh issue create --title "$PR_RUNS_ISSUE" --body "$body"
             else
-              # `grep` exits nonzero over a body that carries no bullet, and that is a body
-              # to replace rather than a read to fail: `set -o errexit` would end the step
+              # A newer run's body must stay: read the newest run the open issue names
+              # first, and let only this run or a newer one rewrite the bullets. `grep`
+              # exits nonzero over a body that carries no bullet, and that is a body to
+              # replace rather than a read to fail: `set -o errexit` would end the step
               # there and leave the stale set in place.
-              open=$(gh issue view "$number" --json body --jq '.body' | grep '^- ' || true)
-              if [ "$open" != "$list" ]; then
-                gh issue edit "$number" --body "$body"
+              read_runs "$number"
+              if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+                printf 'run %s already wrote issue #%s, newer than this run %s, so the body stays\n' "$reported" "$number" "$run_id"
+              else
+                open=$(printf '%s\n' "$issue_body" | grep '^- ' || true)
+                if [ "$open" != "$list" ]; then
+                  gh issue edit "$number" --body "$body"
+                fi
               fi
             fi
           elif [ -n "$number" ]; then
@@ -876,7 +912,14 @@ jobs:
           case $action in
             file)
               if [ -n "$number" ]; then
-                gh issue edit "$number" --body-file dispatcher-issue.md
+                # Keep a newer run's report: only this run or a newer one replaces the
+                # open body.
+                read_runs "$number"
+                if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+                  printf 'run %s already wrote issue #%s, newer than this run %s, so the body stays\n' "$reported" "$number" "$run_id"
+                else
+                  gh issue edit "$number" --body-file dispatcher-issue.md
+                fi
               else
                 gh issue create --title "$DISPATCH_ISSUE" --body-file dispatcher-issue.md
               fi

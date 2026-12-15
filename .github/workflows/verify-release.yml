@@ -327,37 +327,25 @@ jobs:
           } > verify-report-issue.md
           # Encode the title as data before using it in the jq expression.
           issue_title=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')
-          # A closed issue for this tag is still the tag's issue: a newer passing run can
-          # close it while this failure is being composed, and filing a second issue would
-          # leave two threads for one tag. Read the issue whatever its state, then let the
-          # checks below decide whether this failure reopens it.
-          number=$(gh issue list --state all --limit 1000 --json number,title,author --jq ".[] | select(.title == $issue_title and .author.login == \"app/github-actions\") | .number" | head -1)
+          # The lookup reads open issues only: a failure with no open issue files a fresh
+          # open one, so a closed thread is never reopened by trusting what comments say
+          # about passing runs. A passing run can close the open issue while this report
+          # is composed, so the state is read after the comment: a report left on a
+          # closed issue files its own open issue rather than staying hidden there.
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == $issue_title and .author.login == \"app/github-actions\") | .number" | head -1)
           if [ -n "$number" ]; then
             gh issue comment "$number" --body-file verify-report-issue.md
-            # A passing run can close the issue between the lookup above and this comment,
-            # leaving the report on a closed issue. Read the state and both kinds of run
-            # reference back: reopen only when this failure is newer than every passing
-            # run that closed it.
             state=$(gh issue view "$number" --json state --jq '.state')
             if [ "$state" = 'CLOSED' ]; then
-              run_id=${{ github.run_id }}
-              body=$(gh issue view "$number" --json body --jq '.body')
-              comments=$(gh api --paginate "repos/$GH_REPO/issues/$number/comments" --jq '.[].body')
-              reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -oE '(failed|was drilled) on run https?://[^ ]*actions/runs/[0-9]+' | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
-              passing=$(printf '%s\n%s\n' "$body" "$comments" | grep -oE 'passes again as of run https?://[^ ]*actions/runs/[0-9]+' | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
-              if [ -n "$reported" ] && { [ -z "$passing" ] || [ "$reported" -gt "$passing" ]; }; then
-                gh issue reopen "$number" --comment "Run $reported reported a failure for $RELEASE_TAG that is newer than the passing run that closed this issue, so the issue is open again."
-              else
-                printf 'run %s is not newer than the passing run %s that closed issue #%s, so it stays closed\n' "$reported" "$passing" "$number"
-              fi
+              gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md
             fi
           else
             gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md
           fi
 
       # An issue that outlives its fault is noise nobody re-reads, so a verification that
-      # passes closes it. The title is the one the failure step searches for, so the next
-      # failure opens the issue again instead of commenting on a closed one.
+      # passes closes it. The failure step reads open issues only and creates a new one
+      # when the thread it commented on has closed, so the next failure stays visible.
       - name: Close the issue when the release verifies
         if: ${{ needs.verify.result == 'success' && needs.verify-windows.result == 'success' }}
         env:
@@ -374,25 +362,23 @@ jobs:
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == $issue_title and .author.login == \"app/github-actions\") | .number" | head -1)
           if [ -n "$number" ]; then
             # An older pass must leave a newer failure report open. Read every page of
-            # comments and count only failure reports, not an earlier pass's close comment.
+            # comments and count only failure reports, not the pass's own close comment.
             run_id=${{ github.run_id }}
             body=$(gh issue view "$number" --json body --jq '.body')
             comments=$(gh api --paginate "repos/$GH_REPO/issues/$number/comments" --jq '.[].body')
             reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -oE '(failed|was drilled) on run https?://[^ ]*actions/runs/[0-9]+' | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
-            passing=$(printf '%s\n%s\n' "$body" "$comments" | grep -oE 'passes again as of run https?://[^ ]*actions/runs/[0-9]+' | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
             if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
               printf 'run %s reported on issue #%s after this pass started, so the issue stays open\n' "$reported" "$number"
             else
               gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again as of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, so both jobs applied the release contract to the bytes GitHub serves. The next failure opens this again."
               # A failing run for this tag can append its report between the read above
-              # and this close, and the close would hide it. Read the issue again and
-              # reopen only when the newest failure report is newer than every passing
-              # run that has closed it: an earlier pass's success comment is not a report.
+              # and this close, and the close would hide it. Read the body and every page
+              # of comments again after the close, then reopen only when the newer report
+              # has a higher run id than this pass. Passing comments cannot veto a reopen.
               body=$(gh issue view "$number" --json body --jq '.body')
               comments=$(gh api --paginate "repos/$GH_REPO/issues/$number/comments" --jq '.[].body')
               reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -oE '(failed|was drilled) on run https?://[^ ]*actions/runs/[0-9]+' | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
-              passing=$(printf '%s\n%s\n' "$body" "$comments" | grep -oE 'passes again as of run https?://[^ ]*actions/runs/[0-9]+' | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
-              if [ -n "$reported" ] && { [ -z "$passing" ] || [ "$reported" -gt "$passing" ]; }; then
+              if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
                 state=$(gh issue view "$number" --json state --jq '.state')
                 if [ "$state" = 'CLOSED' ]; then
                   gh issue reopen "$number" --comment "Run $reported reported a failure for $RELEASE_TAG after this pass read the issue, and no newer passing run has closed it, so the issue stays open."

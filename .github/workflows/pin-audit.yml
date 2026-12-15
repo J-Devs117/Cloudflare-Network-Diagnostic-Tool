@@ -75,10 +75,13 @@ jobs:
     # both read the open body before either edits it, and an older run could overwrite a
     # newer report. They take turns; the run id checked below still decides which report
     # the body keeps, so the order they run in does not matter. `cancel-in-progress` is
-    # false so a run already auditing is never stopped by one that arrives later.
+    # false so a run already auditing is never stopped by one that arrives later, and
+    # `queue: max` keeps every pending audit instead of letting a later dispatch replace
+    # the one waiting: a drill must not cancel a real audit before it checks its pins.
     concurrency:
       group: pin-audit-issue
       cancel-in-progress: false
+      queue: max
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

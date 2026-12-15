@@ -642,9 +642,10 @@ still passes), when the audit has never succeeded, or when no `*-audit.yml` is f
 at all. It also judges `codeql.yml` by its newest successful scan of any trigger against
 two slots of its own cron plus a day — fifteen days for the shipped Friday cron, three if
 the file were edited to a daily one — so one Friday GitHub drops passes and two in a row
-fail only when no scan has succeeded in that time: a successful push, pull request or
-dispatch scan clears the line, and the schedule history is reported separately on a
-`record` line rather than judged. The cron is not the workflow's only run — every push and
+fail only when no scan has succeeded in that time: a successful scan on the judged ref
+(default `main`) clears the line, and a pull request scan from a feature branch does not
+clear stale `main`. The schedule history is reported separately on a `record` line rather
+than judged. The cron is not the workflow's only run — every push and
 pull request scans — but the weekly scan is the one that re-reads unchanged code against
 CodeQL's current queries, and a red weekly scan opens no issue. That watch reads a
 workflow's cron, its bound and its start point from

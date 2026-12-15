@@ -264,13 +264,25 @@ def body_refresh(path):
     """
     return (
         f"findings=$(sed -n 's/^    //p' {path})\n"
+        + check_workflows.ISSUE_RUN_ID
+        + "\n"
         'if [ -z "$number" ]; then\n'
         f'  gh issue create --title "$AUDIT_ISSUE" --body-file {path}\n'
         "else\n"
-        "  open=$(gh issue view \"$number\" --json body --jq '.body' | "
-        "sed -n 's/^    //p')\n"
-        '  if [ "$open" != "$findings" ]; then\n'
-        f'    gh issue edit "$number" --body-file {path}\n'
+        '  body=$(gh issue view "$number" --json body --jq \'.body\')\n'
+        "  comments=''\n"
+        "  "
+        + check_workflows.ISSUE_LAST_RUN
+        + "\n"
+        "  "
+        + check_workflows.ISSUE_NEWER_REPORT
+        + "\n"
+        "    printf 'a newer run wrote the issue\\n'\n"
+        "  else\n"
+        f"    {check_workflows.ISSUE_OPEN_BODY}\n"
+        f"    {check_workflows.ISSUE_BODY_DIFFERS}\n"
+        f'      gh issue edit "$number" --body-file {path}\n'
+        "    fi\n"
         "  fi\n"
         "fi"
     )
@@ -1973,19 +1985,12 @@ class VerifyReportRule(unittest.TestCase):
                 'actual=$(sha256sum dist/report/mcp-installer-pack.tar.gz | cut -d " " -f 1)',
                 *check_workflows.ISSUE_CAP_LINES,
                 check_workflows.VERIFY_ISSUE_TITLE,
-                check_workflows.VERIFY_ISSUE_ALL_LOOKUP,
+                check_workflows.VERIFY_ISSUE_LOOKUP,
                 'if [ -n "$number" ]; then',
                 '  gh issue comment "$number" --body-file verify-report-issue.md',
                 "  " + check_workflows.VERIFY_ISSUE_STATE,
                 "  " + check_workflows.VERIFY_CLOSED,
-                "    " + check_workflows.ISSUE_RUN_ID,
-                '    body=$(gh issue view "$number" --json body --jq \'.body\')',
-                "    comments=''",
-                "    " + check_workflows.VERIFY_FAILURE_RUN,
-                "    " + check_workflows.VERIFY_PASS_RUN,
-                "    " + check_workflows.VERIFY_REOPEN,
-                '      gh issue reopen "$number" --comment "newer failure"',
-                "    fi",
+                '    gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md',
                 "  fi",
                 "else",
                 '  gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md',
@@ -2003,21 +2008,24 @@ class VerifyReportRule(unittest.TestCase):
                 check_workflows.VERIFY_ISSUE_LOOKUP,
                 'if [ -n "$number" ]; then',
                 check_workflows.ISSUE_RUN_ID,
-                "  " + check_workflows.VERIFY_FAILURE_RUN,
-                "  " + check_workflows.VERIFY_PASS_RUN,
-                "  " + check_workflows.ISSUE_NEWER_REPORT,
-                "    :",
-                "  else",
-                '    gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again"',
+                "    " + check_workflows.VERIFY_BODY_READ,
+                "    " + check_workflows.VERIFY_COMMENTS_READ,
                 "    " + check_workflows.VERIFY_FAILURE_RUN,
-                "    " + check_workflows.VERIFY_PASS_RUN,
-                "    " + check_workflows.VERIFY_REOPEN,
-                "    " + check_workflows.VERIFY_ISSUE_STATE,
-                "    " + check_workflows.VERIFY_CLOSED,
-                '      gh issue reopen "$number" --comment "newer failure"',
+                "    " + check_workflows.ISSUE_NEWER_REPORT,
+                "      :",
+                "    else",
+                '      gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again"',
+                "      " + check_workflows.VERIFY_BODY_READ,
+                "      " + check_workflows.VERIFY_COMMENTS_READ,
+                "      " + check_workflows.VERIFY_FAILURE_RUN,
+                "      " + check_workflows.ISSUE_NEWER_REPORT,
+                "        " + check_workflows.VERIFY_ISSUE_STATE,
+                "        " + check_workflows.VERIFY_CLOSED,
+                '          gh issue reopen "$number" --comment "newer failure"',
+                "        fi",
+                "      fi",
                 "    fi",
                 "  fi",
-                "fi",
                 "fi",
             ]
         )
@@ -2164,11 +2172,46 @@ class VerifyReportRule(unittest.TestCase):
             self.workflow(closing=script), "never reopens it when a newer"
         )
 
-    def test_a_filing_step_without_a_reopen_fails(self):
-        script = self.filing().replace("gh issue reopen", "gh issue comment")
-        self.assert_fails(
-            self.workflow(filing=script), "never reopens a closed issue"
+    def test_a_filing_step_without_a_new_issue_when_closed_fails(self):
+        script = self.filing().replace(
+            '    gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md\n',
+            "    :\n",
         )
+        self.assert_fails(
+            self.workflow(filing=script), "does not create a new open issue"
+        )
+
+    def test_a_filing_step_without_a_state_read_fails(self):
+        script = self.filing().replace("  " + check_workflows.VERIFY_ISSUE_STATE + "\n", "")
+        self.assert_fails(
+            self.workflow(filing=script), "does not reread the issue state"
+        )
+
+    def test_a_filing_step_that_reopens_a_closed_issue_fails(self):
+        script = self.filing().replace(
+            "else\n", 'else\n  gh issue reopen "$number"\n', 1
+        )
+        self.assert_fails(
+            self.workflow(filing=script), "reopens a closed issue instead of"
+        )
+
+    def test_a_closer_without_a_post_close_reread_fails(self):
+        script = self.closing()
+        head, sep, tail = script.partition("gh issue close")
+        tail = tail.replace("      " + check_workflows.VERIFY_BODY_READ + "\n", "", 1)
+        self.assert_fails(
+            self.workflow(closing=head + sep + tail),
+            "does not reread the issue body after the close",
+        )
+
+    def test_a_closer_that_rereads_state_before_the_guard_fails(self):
+        script = self.closing()
+        state = "        " + check_workflows.VERIFY_ISSUE_STATE + "\n"
+        script = script.replace(state, "", 1).replace(
+            "      " + check_workflows.ISSUE_NEWER_REPORT + "\n",
+            state + "      " + check_workflows.ISSUE_NEWER_REPORT + "\n",
+        )
+        self.assert_fails(self.workflow(closing=script), "in that order after the close")
 
     def test_a_filing_step_with_its_own_title_fails(self):
         script = self.filing().replace("$AUDIT_ISSUE", "Verify release: failed")
@@ -2211,7 +2254,7 @@ class VerifyReportRule(unittest.TestCase):
 
     def test_a_report_with_its_own_lookup_fails(self):
         script = self.filing().replace(
-            check_workflows.VERIFY_ISSUE_ALL_LOOKUP,
+            check_workflows.VERIFY_ISSUE_LOOKUP,
             'number=$(gh issue list --state open --json number,title --jq ".[] | '
             'select(.title == \\"$AUDIT_ISSUE\\") | .number" | head -1)',
         )
@@ -3023,6 +3066,7 @@ class ScheduledAuditRule:
             job["concurrency"] = {
                 "group": "pin-audit-issue",
                 "cancel-in-progress": False,
+                "queue": "max",
             }
         if timeout is not None:
             job["timeout-minutes"] = timeout
@@ -3964,6 +4008,42 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
         data = self.workflow(env=self.token())
         del data["jobs"]["audit"]["concurrency"]
         self.assert_fails(data, "no shared concurrency group")
+
+    def test_a_job_without_queue_max_fails(self):
+        # `cancel-in-progress: false` still leaves only one pending run: a later trigger
+        # replaces the one waiting, so its failure is never reported.
+        self.require_newest_reporter()
+        data = self.workflow(env=self.token())
+        data["jobs"]["audit"]["concurrency"].pop("queue")
+        self.assert_fails(data, "no `queue: max`")
+
+    def test_a_report_guard_without_its_else_fails(self):
+        # The guard has no else, so the edit below is outside it; a later unrelated `if`
+        # does have an else, and branch_else_body must stop at the guard's own `fi`
+        # rather than take that later else as the guard's.
+        self.require_newest_reporter()
+        if self.AUDIT.get("body_compare"):
+            self.skipTest("this audit's guard else holds the body comparison too")
+        run = self.reporter(drill=False)["run"]
+        guarded = (
+            "  "
+            + check_workflows.ISSUE_NEWER_REPORT
+            + "\n    printf 'a newer run wrote the issue\\n'\n  else\n"
+            '    gh issue edit "$number" --body-file body.md\n  fi\n'
+        )
+        unguarded = (
+            "  "
+            + check_workflows.ISSUE_NEWER_REPORT
+            + "\n    printf 'a newer run wrote the issue\\n'\n  fi\n"
+            "  if [ x ]; then\n    :\n  else\n"
+            '    gh issue edit "$number" --body-file body.md\n  fi\n'
+        )
+        self.assertIn(guarded, run)
+        run = run.replace(guarded, unguarded, 1)
+        self.assert_reports(
+            self.workflow(env=self.token(), reporter=self.reporter(run=run, drill=False)),
+            "outside the branch that keeps a newer report",
+        )
 
 
 class IssueLookupBotAuthorTest(unittest.TestCase):
