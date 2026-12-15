@@ -56,9 +56,11 @@ jobs:
         with:
           persist-credentials: false
       # This step names the secrets that are absent, so the skipped scan has a reason.
+      # It also writes one line to the job summary, so a green run does not hide the skip.
       - name: Report the missing scan secrets
         if: success() && (env.CX_TENANT_SET != 'true' || env.CX_CLIENT_ID_SET != 'true' || env.CX_CLIENT_SECRET_SET != 'true')
         run: |
+          echo "The Checkmarx scan was skipped because one or more scan secrets are absent." >> "$GITHUB_STEP_SUMMARY"
           echo "The Checkmarx scan and the SARIF upload will be skipped."
           echo "These Actions secrets are not set:"
           for name in CX_TENANT CX_CLIENT_ID CX_CLIENT_SECRET; do
