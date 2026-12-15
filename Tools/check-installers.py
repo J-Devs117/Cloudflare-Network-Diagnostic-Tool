@@ -19,7 +19,10 @@ Node install or leave a config for a server that will not start.
 
 `installers/install-mcp-server.py` runs on Python alone, so it has no other runtime to
 fall back to: its own source must test the 3.8 floor before it does any work, and this
-check reads that source to hold the comparison and the message in place.
+check reads that source to hold the comparison and the message in place. `installers/cli.js`
+likewise runs on Node alone: its source must test the 18 floor, a pass with a version
+preload standing in for Node.js 16 holds the refusal, and `status` must verify that both
+configs name the installed server.
 
 The two unified installers must also give the same error when neither runtime is
 found, and that text must name both floors. The shell one named the 3.8 floor while the
@@ -262,6 +265,28 @@ def check_node_floor_is_probed(name):
     return fail(f"{name}: it uses Node.js without testing the {NODE_FLOOR} floor")
 
 
+def check_cli_node_floor_is_probed(name):
+    """The Node CLI has no other runtime, so its source must test the 18 floor first.
+
+    Like the Python-only installer, the floor is one constant and one comparison, and the
+    message must name the floor, so a removed or reworded check fails here instead of
+    reaching a user.
+    """
+    path = tree_root / "installers" / name
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        return fail(f"{name}: cannot read the installer: {error}")
+    if not any("process.versions.node" in line and "NODE_FLOOR" in line for line in lines):
+        return fail(f"{name}: it runs without testing the Node.js {NODE_FLOOR} floor")
+    if not any(re.search(r"\bNODE_FLOOR\s*=\s*18\b", line) for line in lines):
+        return fail(f"{name}: its floor constant is not Node.js {NODE_FLOOR}")
+    message = next((line for line in lines if "FLOOR_MESSAGE" in line and "=" in line), "")
+    if f"Node.js {NODE_FLOOR}" not in message:
+        return fail(f"{name}: its floor message does not name Node.js {NODE_FLOOR}")
+    print(f"ok {name}: it tests the Node.js {NODE_FLOOR} floor before it runs")
+
+
 def check_python_floor_is_probed(name):
     """The Python-only installer must test the 3.8 floor before it does any work.
 
@@ -402,6 +427,104 @@ def check_old_node_is_refused(workdir):
     print(f"ok {label}: it refused the old Node.js and printed the no-runtime error")
 
 
+def check_old_node_cli_is_refused(workdir):
+    """A Node older than 18 must be refused by cli.js before it writes any config.
+
+    A preload that renames `process.versions.node` stands in for Node.js 16, so the floor
+    is held without an old Node on the host and without a second installation.
+    """
+    label = "cli.js with Node.js 16"
+    node = shutil.which("node")
+    if not node:
+        print(f"-- {label}: node is missing, so the floor cannot be checked")
+        return
+    home = workdir / "cli-node-16"
+    home.mkdir(parents=True, exist_ok=True)
+    preload = home / "old-node.cjs"
+    preload.write_text(
+        "Object.defineProperty(process.versions, 'node', { value: '16.20.2' });\n",
+        encoding="utf-8",
+    )
+    completed = subprocess.run(
+        [node, "--require", str(preload), "installers/cli.js", "install"],
+        cwd=tree_root,
+        env={
+            **os.environ,
+            "HOME": str(home),
+            "USERPROFILE": str(home),
+            "APPDATA": str(home),
+        },
+        capture_output=True,
+        encoding="utf-8",
+        text=True,
+        timeout=30,
+    )
+    if completed.returncode == 0:
+        return fail(f"{label}: the CLI accepted the old Node.js")
+    expected = "Node.js 18 or newer is required."
+    if expected not in completed.stderr:
+        return fail(f"{label}: it did not print {expected!r}: {completed.stderr.strip()[:200]}")
+    if (home / INSTALL_DIR / "config").exists():
+        return fail(f"{label}: it wrote config files for a runtime that cannot run")
+    print(f"ok {label}: it refused the old Node.js before writing configs")
+
+
+def check_cli_status(label, home):
+    """`cli.js status` must pass on its own install and refuse configs naming another
+    server."""
+    node = shutil.which("node")
+    if not node:
+        print(f"-- {label}: node is missing, so status cannot be checked")
+        return
+    environment = {
+        **os.environ,
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+        "APPDATA": str(home),
+    }
+    completed = subprocess.run(
+        [node, "installers/cli.js", "status"],
+        cwd=tree_root,
+        env=environment,
+        capture_output=True,
+        encoding="utf-8",
+        text=True,
+        timeout=30,
+    )
+    if completed.returncode != 0:
+        return fail(
+            f"{label}: status exited {completed.returncode}: "
+            f"{(completed.stderr or completed.stdout).strip()[:200]}"
+        )
+    if "Install folder:" not in completed.stdout:
+        return fail(f"{label}: status did not print the install folder")
+
+    config_dir = home / INSTALL_DIR / "config"
+    for name, keys in (("mcp-server.json", ()), ("mcp-client.json", CLIENT_ENTRY)):
+        path = config_dir / name
+        data = json.loads(path.read_text(encoding="utf-8"))
+        entry = data
+        for key in keys:
+            entry = entry[key]
+        entry["args"] = [str(home / "not-the-server.js")]
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    completed = subprocess.run(
+        [node, "installers/cli.js", "status"],
+        cwd=tree_root,
+        env=environment,
+        capture_output=True,
+        encoding="utf-8",
+        text=True,
+        timeout=30,
+    )
+    if completed.returncode == 0:
+        return fail(f"{label}: status accepted configs pointing at another server")
+    warning = "does not select the installed Node.js server"
+    if warning not in completed.stdout + completed.stderr:
+        return fail(f"{label}: status did not say {warning!r}")
+    print(f"ok {label}: it verifies both configs name the installed Node.js server")
+
+
 def main():
     global tree_root
 
@@ -420,6 +543,7 @@ def main():
         return 1
     print(f"checking installers in {tree_root}")
     check_no_runtime_message_agrees()
+    check_cli_node_floor_is_probed("cli.js")
     check_python_floor_is_probed("install-mcp-server.py")
 
     installers = [
@@ -438,6 +562,7 @@ def main():
 
         if node:
             check_cli_start("cli.js start", workdir / "alone" / "cli.js")
+            check_cli_status("cli.js status", workdir / "alone" / "cli.js")
 
         # One folder, one installer after another. The checks run after each install,
         # so an installer that overwrote only one of the two files fails here even
@@ -449,6 +574,7 @@ def main():
 
         check_old_python_falls_back_to_node(workdir)
         check_old_node_is_refused(workdir)
+        check_old_node_cli_is_refused(workdir)
 
     if failures:
         print(f"{len(failures)} installer check(s) failed", file=sys.stderr)

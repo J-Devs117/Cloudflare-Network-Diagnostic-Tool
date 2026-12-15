@@ -81,22 +81,23 @@ advisory data as the run a cron starts, so a dispatch is a repair here, while a 
 failed is not a success and does not clear the line. What that gives up is the proof that
 the cron itself fires, since a successful push run is fresh too; the press below still reads
 the newest run the `schedule` created, whatever it concluded, and starts the workflow when
-that is past the bound, so the cron's own question is reported there. The bound is read from the cron in `codeql.yml` rather than written beside it: the
-shipped `37 21 * * 5` is a week, so the bound is eight days, and an edit that made that cron
-daily would move the bound to two days with it. That is the difference between a watch that
-follows the schedule and one that certifies a cadence nobody checked. `--max-age-hours`
-does not move it, since that flag is the audits' daily threshold.
+that is past the bound, so the cron's own question is reported there. The bound is read
+from the cron in `codeql.yml` rather than written beside it: the shipped `37 21 * * 5`
+is a week, so the bound is eight days, and an edit that made that cron daily would move
+the bound to two days with it. That is the difference between a watch that follows the
+schedule and one that certifies a cadence nobody checked. `--max-age-hours` does not
+move it, since that flag is the audits' daily threshold.
 
 Which workflows are watched is read from the tree, from the `schedule:` trigger itself
 rather than from a list here: every workflow that carries one is judged, and `macos.yml`
 and `security-scan.yml` are watched today only because of that. Each is judged by the
 question its own file raises — the audits by their last success on `main`, `ci.yml` by the
-nightly run that judges the tip, `codeql.yml` by its newest success of any trigger, and any other by the
-newest run its `schedule` created, aged against the longest slot its cron allows plus a
-day (`SCHEDULE_SLACK_HOURS`). A cron this cannot read a bound from — a day of the month or
-a month in the schedule, or a day of the week it cannot parse — fails instead of being
-guessed at, because a bound invented for a shape nobody checked is a schedule watched by
-nothing.
+nightly run that judges the tip, `codeql.yml` by its newest success of any trigger, and
+any other by the newest run its `schedule` created, aged against the longest slot its
+cron allows plus a day (`SCHEDULE_SLACK_HOURS`). A cron this cannot read a bound from — a
+day of the month or a month in the schedule, or a day of the week it cannot parse — fails
+instead of being guessed at, because a bound invented for a shape nobody checked is a
+schedule watched by nothing.
 
 Every one of those schedules is also aged from a recorded start, as the nightly is from
 `NIGHTLY_SINCE`: each `SCHEDULE_SINCE` entry holds the moment a `schedule:` reached `main`,

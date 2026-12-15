@@ -42,6 +42,32 @@ jobs:
       node-version: '20'
       python-version: '3.12'
 
+  # The shell, Python and Node CLI installers promise macOS support, but no other job
+  # runs `Tools/check-installers.py` on a Mac: the Linux runs exercise the shell installers
+  # with GNU tools, while macOS has its own `bash` 3.2 and BSD userland. This job runs the
+  # same installer check on macOS, so a macOS-only break turns the daily run red instead of
+  # waiting for a user to find it.
+  installers:
+    name: Check installers on macOS
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '20'
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Check installer MCP configs
+        run: python Tools/check-installers.py
+
   # The archive is encrypted with `openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -md
   # sha256`, and macOS's `openssl` is LibreSSL, which does not default to SHA-256 for the
   # key. Whether that binary accepts the flags and derives the key OpenSSL 3 derives is a

@@ -6036,8 +6036,10 @@ BARE_SUITE_ENTRY = re.compile(
 # second list of it. `release.yml` re-checks the version on the tag after the CI gate,
 # because the stamped sites are the artifact's own claim, and `ci.yml`'s Windows job runs
 # the pre-push self-test there because the fault that read had is the platform's: the suite
-# runs on Linux, where a bytes argument to git works either way. Each entry is one visible
-# line with why, so the exception is read rather than inferred from a passing run. The
+# runs on Linux, where a bytes argument to git works either way, and `macos.yml` runs the
+# installer check because the suite meets the shell installers through Linux tools, not the
+# Mac's `bash` and userland. Each entry is one visible line with why, so the exception is
+# read rather than inferred from a passing run. The
 # entry is held to a step in that workflow that runs the file: a step dropped from the
 # workflow, a comment naming the file, and a workflow that is gone each fail here, so the
 # exception cannot outlive the step it stands for.
@@ -6046,6 +6048,11 @@ RECHECKS = {
     "ci.yml": {
         "test_pre_push.py": (
             "re-runs the read on Windows, where the fault was, since the suite runs on Linux"
+        )
+    },
+    "macos.yml": {
+        "check-installers.py": (
+            "runs the installers on macOS, which the suite runs only on Linux"
         )
     },
 }

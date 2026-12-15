@@ -148,10 +148,11 @@ a docstring, or a line that holds only a comment, in every `Tools/*.py` and `ser
 counted however long it is, and neither is a trailing comment after code, since the count
 is of sentences rather than of the shape of a line — so it moves by wrapping a sentence
 and not by shortening a name. It is a census and not a gate: it prints every line past
-the limit, how many each file holds and the total, and exits 0. The wrap is done: the last
-two lines it reported, in `Tools/pin-runbook.py` and `Tools/test_check_workflows.py`, are
-wrapped, so nothing in the tree is left past the limit. It stays a census rather than a
-gate, so a new sentence that runs past the limit is reported, not failed.
+the limit, how many each file holds and the total, and exits 0. The wrap is done: the
+lines it reported in `Tools/check-audit-runs.py`, `Tools/check-dispatcher.py` and
+`Tools/test_parity.py` are wrapped, so nothing in the tree is left past the limit. It
+stays a census rather than a gate, so a new sentence that runs past the limit is
+reported, not failed.
 
 One check has modes CI cannot run. `Tools/check-runbook-copies.py --live <file>
 --revision <n>` holds the pinned revision and the recorded text to a read of the Freebuff
@@ -1110,7 +1111,10 @@ matrix leg and `macos.yml` calls once on macOS, with the runner and runtime pair
 so neither caller keeps a copy that can drift. A `trace` job in the same workflow runs a real
 `trace_route` through the `traceroute` macOS ships
 (`Tools/check-conformance.py --live-trace 127.0.0.1`), so the BSD binary itself is exercised
-rather than only the stub every other runner puts ahead of it.
+rather than only the stub every other runner puts ahead of it. An `installers` job in the
+same workflow runs `Tools/check-installers.py`, so the shell, Python and Node CLI
+installers are exercised on macOS, where the shell scripts meet the Mac's own `bash` and
+userland instead of the Linux tools the other runs use.
 
 It is a scheduled workflow rather than a job in `ci.yml` because macOS runners are the
 ones GitHub runs short of: the job has sat queued with no runner assigned while every

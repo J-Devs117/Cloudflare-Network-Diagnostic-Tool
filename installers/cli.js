@@ -10,6 +10,13 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const VERSION = '1.0.2';
 const PROJECT_NAME = 'Cloudflare Network Diagnostic Tool';
+// The server runs on Node.js 18 or newer, so every command checks this floor first.
+const NODE_FLOOR = 18;
+const FLOOR_MESSAGE = 'Node.js 18 or newer is required.';
+if (Number(process.versions.node.split('.')[0]) < NODE_FLOOR) {
+  console.error(FLOOR_MESSAGE);
+  process.exit(1);
+}
 
 // The PowerShell installers write under %APPDATA%\Cloudflare-MCP on Windows, and
 // `status` reads this path, so a CLI run there must look in the same folder.
@@ -112,7 +119,14 @@ Commands:
   readConfigEntry(file) {
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
     const entry = data.servers ? data.servers['cloudflare-diagnostics'] : data;
-    if (!entry || !entry.command || !entry.args) throw new Error(`${path.basename(file)} has no server entry`);
+    if (
+      !entry ||
+      typeof entry.command !== 'string' ||
+      !Array.isArray(entry.args) ||
+      !entry.args.every((arg) => typeof arg === 'string')
+    ) {
+      throw new Error(`${path.basename(file)} has no server entry`);
+    }
     return { command: entry.command, args: entry.args };
   }
 
@@ -140,6 +154,24 @@ Commands:
       return false;
     }
 
+    const samePath = (left, right) => {
+      const a = path.normalize(left);
+      const b = path.normalize(right);
+      return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+    };
+    const expectedArgs = [serverFile];
+    for (const [file, entry] of [[serverConfig, server], [clientConfig, client]]) {
+      const selectsServer =
+        samePath(entry.command, process.execPath) &&
+        entry.args.length === expectedArgs.length &&
+        expectedArgs.every((arg, index) => samePath(entry.args[index], arg));
+      if (!selectsServer) {
+        this.warning(`${path.basename(file)} does not select the installed Node.js server; run \`cloudflare-mcp install\` again`);
+        return false;
+      }
+    }
+
+    this.log(`Install folder: ${this.installDir}`);
     this.log('Installation is complete');
     return true;
   }

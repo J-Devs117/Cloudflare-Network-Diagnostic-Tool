@@ -13,12 +13,12 @@ normally need one are compared too: name resolution is stubbed in both runtimes 
 table (A, AAAA, both, neither), DoH is served by a loopback fixture (200, 404, 503, a
 redirect that is not followed, empty, non-JSON, over the 64 KiB cap, a body nested
 past the shared parse depth, and two bodies JSON does not define — `NaN`, which both
-refuse as text, and `1e999`, which both read as `null`), `trace_route` runs a shim `traceroute`
-that succeeds for one destination and exits 1 for another, so a completed trace and a
-failed one are compared field by field (`check-conformance.py` keeps the empty-PATH
-"unavailable" case), and `health_score` — which dials 1.1.1.1 — is not generated;
-`check-conformance.py` stubs that probe and asserts both documented scores instead.
-Timestamps record the instant a call ran, so they are compared by shape —
+refuse as text, and `1e999`, which both read as `null`), `trace_route` runs a shim
+`traceroute` that succeeds for one destination and exits 1 for another, so a completed
+trace and a failed one are compared field by field (`check-conformance.py` keeps the
+empty-PATH "unavailable" case), and `health_score` — which dials 1.1.1.1 — is not
+generated; `check-conformance.py` stubs that probe and asserts both documented scores
+instead. Timestamps record the instant a call ran, so they are compared by shape —
 `YYYY-MM-DDTHH:MM:SS.mmmZ` on both servers — rather than ignored, the `doh_test` echo is
 compared with the URL that was sent, including one endpoint addressed without a path, and
 every `dns_check` address list is checked against a sorted copy of itself.
