@@ -83,10 +83,10 @@ def python_parse(name, raw):
         "import importlib.util, json, sys\n"
         f"spec = importlib.util.spec_from_file_location('s', {str(SERVER_PY)!r})\n"
         "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
-        "print(json.dumps(m.timeout_setting(sys.argv[1], 5000, {} if sys.argv[2] == '-' "
-        "else {sys.argv[1]: sys.argv[3]})))\n"
+        "name, raw = sys.argv[1], json.loads(sys.argv[2])\n"
+        "print(json.dumps(m.timeout_setting(name, 5000, {} if raw is None else {name: raw})))\n"
     )
-    return run([sys.executable, "-c", script, name, "-" if raw is None else "+", raw or ""], {})
+    return run([sys.executable, "-c", script, name, json.dumps(raw, ensure_ascii=True)], {})
 
 
 def node_parse(name, raw):
@@ -98,16 +98,17 @@ def node_parse(name, raw):
         "const start = src.indexOf('const TIMEOUT_MIN_MS');\n"
         "const end = src.indexOf('const TRACE_TIMEOUT_MS');\n"
         "const timeoutSetting = new Function(src.slice(start, end) + 'return timeoutSetting;')();\n"
-        "const [name, flag, raw] = process.argv.slice(1);\n"
-        "console.log(JSON.stringify(timeoutSetting(name, 5000, flag === '-' ? {} : { [name]: raw })));\n"
+        "const [name, encoded] = process.argv.slice(1);\n"
+        "const raw = JSON.parse(encoded);\n"
+        "console.log(JSON.stringify(timeoutSetting(name, 5000, raw === null ? {} : { [name]: raw })));\n"
     )
-    return run(["node", "-e", script, name, "-" if raw is None else "+", raw or ""], {})
+    return run(["node", "-e", script, name, json.dumps(raw, ensure_ascii=True)], {})
 
 
 def parser_checks():
     for name in NAMES:
         for raw, expected, warns in CASES:
-            label = f"{name}={raw!r}"
+            label = f"{name}={raw!a}"
             results = {"python": python_parse(name, raw), "node": node_parse(name, raw)}
             warning = WARNING.format(name=name) + "\n" if warns else ""
             for runtime, completed in results.items():
