@@ -167,8 +167,10 @@ Sends a GET request to a caller-supplied DNS-over-HTTPS endpoint.
 - `CNDT_DOH_TEST_ORIGIN=http://127.0.0.1:PORT` names the single origin the loopback
   fixtures the checks run against are reached at. It opens that origin only: the same
   origin with another scheme, host or port, and every other private address, is still
-  refused. Leave it unset otherwise — a switch that disabled the address check would
-  leave every private target reachable if it were ever set in a deployment.
+  refused. The address the request reaches must be loopback too, so an origin that names
+  a private host is refused rather than excused. Leave it unset otherwise — a switch that
+  disabled the address check would leave every private target reachable if it were ever
+  set in a deployment.
 - Both servers stop reading at 64 KiB. A larger body returns a normal result with
   `"status": "error"`, the HTTP `statusCode` and the message
   `DoH response exceeded 64 KiB limit` — a tool result rather than a JSON-RPC error,

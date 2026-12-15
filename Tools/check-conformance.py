@@ -201,6 +201,13 @@ FALLBACK_HOST = "fallback.conformance.test"
 FALLBACK_MARKER = "conformance-fallback: connect"
 FALLBACK_ID = 41
 FALLBACK_PING_ID = 42
+# The fixture switch names one origin, and every fixture in the tree listens on loopback.
+# This case points the switch at a private literal in the benchmarking range, to prove it
+# excuses only a loopback peer: a server that excused this origin would dial it and answer
+# a network failure instead of the blocked message.
+FIXTURE_SCOPE_HOST = "198.18.0.1"
+FIXTURE_SCOPE_ID = 54
+FIXTURE_SCOPE_PING_ID = 55
 # TCP connects and the TLS handshake starts, but the peer dribbles handshake records and
 # never finishes one: the socket is up, the status line is never reached, and only a
 # deadline covering the handshake ends the request. The ping after it proves the session
@@ -265,14 +272,21 @@ EXPECTED_DOH_RANGES = (
     "127.0.0.0/8",
     "169.254.0.0/16",
     "172.16.0.0/12",
+    "192.0.0.0/24",
     "192.168.0.0/16",
+    "198.18.0.0/15",
+    "224.0.0.0/4",
+    "240.0.0.0/4",
     "::/128",
     "::1/128",
     "::ffff:0:0/96",
     "64:ff9b::/96",
     "64:ff9b:1::/48",
+    "2001:db8::/32",
+    "2002::/16",
     "fc00::/7",
     "fe80::/10",
+    "ff00::/8",
 )
 # A numeric spelling of a public address: 134744072 is 8.8.8.8. The corpus above is every
 # private spelling, so a numeric parser that refused each of them — or answered no address
@@ -1088,6 +1102,34 @@ def check_doh_blocks(label, command, workdir, doh_port):
             fail(f"{label}: {url} was not refused with {DOH_BLOCKED_MESSAGE!r}: {json.dumps(response)[:220]}")
 
 
+def fixture_scope_payload(doh_port):
+    """The stdin for the session that points the switch at a private literal origin."""
+    requests = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        {"jsonrpc": "2.0", "id": FIXTURE_SCOPE_ID, "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": f"http://{FIXTURE_SCOPE_HOST}:{doh_port}/dns-query"}}},
+        {"jsonrpc": "2.0", "id": FIXTURE_SCOPE_PING_ID, "method": "ping", "params": {}},
+    ]
+    return "\n".join(json.dumps(request) for request in requests) + "\n"
+
+
+def check_fixture_scope(label, command, workdir, doh_port):
+    """The switch excuses only a loopback peer, not a private origin it names.
+
+    The blocked message is written down rather than compared with the other server, so two
+    servers sharing the hole still fail here. The ping after the refusal proves the session
+    survives it.
+    """
+    env = build_env(workdir, doh_port)
+    env["CNDT_DOH_TEST_ORIGIN"] = f"http://{FIXTURE_SCOPE_HOST}:{doh_port}"
+    answers = {response.get("id"): response for response in responses(run(command, env, fixture_scope_payload(doh_port)))}
+    answer = answers.get(FIXTURE_SCOPE_ID) or {}
+    message = (answer.get("error") or {}).get("message")
+    if message != DOH_BLOCKED_MESSAGE:
+        fail(f"{label}: an origin set to {FIXTURE_SCOPE_HOST} was not refused with {DOH_BLOCKED_MESSAGE!r}: {json.dumps(answer)[:220]}")
+    if "result" not in (answers.get(FIXTURE_SCOPE_PING_ID) or {}):
+        fail(f"{label}: the session did not answer ping after a refused fixture origin")
+
+
 def hostile_doh_payload(doh_port):
     """The stdin for the session that runs the hostile-URL corpus."""
     requests = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}]
@@ -1630,6 +1672,7 @@ def main():
             check_doh_any_port("server/index.py", expected, doh_port)
 
             check_doh_blocks("server/index.py", PYTHON_SERVER, workdir, doh_port)
+            check_fixture_scope("server/index.py", PYTHON_SERVER, workdir, doh_port)
             check_hostile_doh_urls(workdir, doh_port, doh_fixture)
             check_doh_stall("server/index.py", PYTHON_SERVER, workdir, doh_port)
             check_doh_peer_check("server/index.py", PYTHON_SERVER, workdir, doh_port, doh_fixture)
@@ -1639,6 +1682,7 @@ def main():
             check_doh_tls_reset("server/index.py", PYTHON_SERVER, workdir, tls_reset_fixture)
             if NODE_SERVER is not None:
                 check_doh_blocks("server/index.js", NODE_SERVER, workdir, doh_port)
+                check_fixture_scope("server/index.js", NODE_SERVER, workdir, doh_port)
                 check_doh_stall("server/index.js", NODE_SERVER, workdir, doh_port)
                 check_doh_peer_check("server/index.js", NODE_SERVER, workdir, doh_port, doh_fixture)
                 check_doh_fallback("server/index.js", NODE_SERVER, workdir, doh_port)

@@ -13,6 +13,16 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 ## [Unreleased]
 
+### Security
+- `doh_test` now refuses the other non-global ranges as well: IETF protocol assignments
+  (`192.0.0.0/24`), benchmarking (`198.18.0.0/15`), IPv4 multicast and reserved
+  (`224.0.0.0/4`, `240.0.0.0/4`), IPv6 documentation and 6to4 (`2001:db8::/32`,
+  `2002::/16`) and IPv6 multicast (`ff00::/8`), in both servers and in the
+  `Tools/check-conformance.py` list that pins them.
+- `CNDT_DOH_TEST_ORIGIN` now excuses only a loopback peer, so the test switch cannot open
+  a private target when a deployment carries it. `Tools/check-conformance.py` has a case
+  for it.
+
 ### Added
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
   `infra/main-health-dispatch/` last started it with `workflow_dispatch`, and files one

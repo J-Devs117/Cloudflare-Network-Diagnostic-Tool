@@ -47,8 +47,10 @@ DOH_INCOMPLETE_MESSAGE = "DoH response ended before its body was complete"
 # read_with_deadline() and docs/Modules.md.
 DOH_TIMEOUT_SECONDS = 5
 # Where a caller-supplied URL must not lead: loopback, RFC1918/ULA private, link-local,
-# "this network", CGNAT, IPv4-mapped and NAT64 addresses. Listed explicitly, and mirrored
-# in server/index.js, so both servers refuse exactly the same targets (CWE-918).
+# "this network", CGNAT, IPv4-mapped and NAT64 addresses, and the other non-global ranges a
+# network can route: IETF protocol assignments, benchmarking, multicast and reserved, plus
+# IPv6 documentation and 6to4. Listed explicitly, and mirrored in server/index.js, so both
+# servers refuse exactly the same targets (CWE-918).
 BLOCKED_DOH_NETWORKS = tuple(
     ipaddress.ip_network(cidr)
     for cidr in (
@@ -58,14 +60,21 @@ BLOCKED_DOH_NETWORKS = tuple(
         "127.0.0.0/8",
         "169.254.0.0/16",
         "172.16.0.0/12",
+        "192.0.0.0/24",
         "192.168.0.0/16",
+        "198.18.0.0/15",
+        "224.0.0.0/4",
+        "240.0.0.0/4",
         "::/128",
         "::1/128",
         "::ffff:0:0/96",
         "64:ff9b::/96",
         "64:ff9b:1::/48",
+        "2001:db8::/32",
+        "2002::/16",
         "fc00::/7",
         "fe80::/10",
+        "ff00::/8",
     )
 )
 
@@ -131,7 +140,8 @@ class CheckedHTTPConnection(http.client.HTTPConnection):
         """Connect under the deadline, then refuse a peer the tool must not reach."""
         sock = self.open_socket(max(self.deadline - time.monotonic(), 0.001))
         try:
-            if not self.fixture and blocked_doh_address(sock.getpeername()[0]):
+            peer = sock.getpeername()[0]
+            if blocked_doh_address(peer) and not fixture_allows(self.fixture, peer):
                 raise BlockedDoHTarget(DOH_BLOCKED_MESSAGE)
             if self.guard is not None:
                 # The connect is done; the deadline must now cut the status line, the
@@ -279,6 +289,21 @@ def blocked_doh_address(address):
     return any(parsed in network for network in BLOCKED_DOH_NETWORKS if network.version == parsed.version)
 
 
+def fixture_allows(fixture, address):
+    """Whether the fixture's own origin excuses one address: loopback only.
+
+    The switch names one origin, and every fixture in the tree listens on loopback, so a
+    private peer is still refused and an environment that carries the variable cannot open
+    one.
+    """
+    if not fixture:
+        return False
+    try:
+        return ipaddress.ip_address(address.split("%", 1)[0]).is_loopback
+    except ValueError:
+        return False
+
+
 def numeric_doh_host(host):
     """The dotted quad a legacy numeric IPv4 host names, or None.
 
@@ -344,8 +369,10 @@ def doh_test_origin():
     on, so they name their own origin in `CNDT_DOH_TEST_ORIGIN`. Naming one origin is the
     point: a switch that turned the check off would leave every private target reachable
     whenever a deployment's environment happened to carry it, while this one still refuses
-    a different scheme, host or port, and every other private address. A value that is not
-    an HTTP(S) origin without credentials grants nothing.
+    a different scheme, host or port, and every other private address. The address it
+    reaches must still be loopback (`fixture_allows`), so the variable cannot be
+    pointed at a private host. A value that is not an HTTP(S) origin without credentials
+    grants nothing.
     """
     raw = os.environ.get("CNDT_DOH_TEST_ORIGIN", "").strip()
     if not raw:
@@ -798,7 +825,7 @@ class DiagnosticServer:
         if literal is not None:
             # A literal is judged before dialing: nothing has to connect to know where it
             # leads, and a refused one is never dialed at all.
-            if not fixture and blocked_doh_address(str(literal)):
+            if blocked_doh_address(str(literal)) and not fixture_allows(fixture, str(literal)):
                 raise ValueError(DOH_BLOCKED_MESSAGE)
         else:
             answers = resolve_doh_host(host, target_port)
@@ -806,7 +833,7 @@ class DiagnosticServer:
                 # Nothing to dial, so the request is a tool result with the shared message
                 # rather than the transport's own resolver error.
                 return {"tool": "doh_test", "url": url, "status": "error", "error": DNS_NO_ANSWER, "timestamp": now()}
-            if not fixture and all(blocked_doh_address(answer) for answer in answers):
+            if all(blocked_doh_address(answer) and not fixture_allows(fixture, answer) for answer in answers):
                 # Every answer is one the tool must not reach: refuse before dialing. A name
                 # that also has a public answer is dialed, and the address it reaches is
                 # judged by the connection; see CheckedHTTPConnection and docs/Modules.md.
