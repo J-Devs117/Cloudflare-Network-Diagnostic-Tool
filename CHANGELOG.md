@@ -85,9 +85,15 @@ entries have been removed. The first version in this repository is `1.0.0`.
   The reporter closes the other half: a pass can close the issue between the reporter's
   lookup and its comment, so the reporter reads the issue's state after the comment and
   reopens an issue it found closed.
+- The other four audits' closers now do the same, because they have the same race:
+  `pin-audit.yml`, `ruleset-audit.yml`, `verify-release-audit.yml` and
+  `key-drift-audit.yml` read the issue again after every close and reopen it when a newer
+  run id is there, with a comment saying why it came back. A report that lands between the
+  read and the close was closed with the issue before, and nothing put it back.
   `Tools/check-workflows.py` requires each read in the place it runs and the reopen after
   it, as one rule per step, and `Tools/test_check_workflows.py` drops each in turn and
-  expects the rule to name it.
+  expects the rule to name it. The closer rule is one function, `close_reopen_problems`,
+  and it judges every step of every scheduled audit that closes an issue.
 - `Tools/check-workflows.py` now requires every `SCHEDULED_AUDITS` entry to declare
   `newest`: the freshness rule runs only for an entry that declares it, so an audit added
   without the read and the guard passed `Validate` while `CONTRIBUTING.md` said it could

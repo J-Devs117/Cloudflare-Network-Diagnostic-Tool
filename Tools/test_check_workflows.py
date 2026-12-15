@@ -2130,18 +2130,7 @@ class VerifyReportRule(unittest.TestCase):
         closing = self.closing().replace("\n    " + check_workflows.ISSUE_READ_RUNS, "", 1)
         self.assert_fails(
             self.workflow(closing=closing),
-            "does not read the newest run again after the close",
-        )
-
-    def test_a_closer_that_reads_again_and_never_reopens_fails(self):
-        # The second read alone changes nothing: the report it sees is on a closed issue
-        # until the step reopens it.
-        closing = self.closing().replace(
-            "\n      " + check_workflows.ISSUE_REOPEN, "", 1
-        )
-        self.assert_fails(
-            self.workflow(closing=closing),
-            "does not read the newest run again after the close",
+            "closes an issue without reading the newest run again after the close",
         )
 
     def test_a_closer_guarded_by_success_fails(self):
@@ -2750,7 +2739,11 @@ class ScheduledAuditRule:
             + LOOKUP
             + '\nif [ -n "$number" ]; then\n'
             '  gh issue close "$number" --comment "A drill\'s issue is closed by a later '
-            'passing run."\n'
+            'passing run."\n  '
+            + check_workflows.ISSUE_READ_RUNS
+            + "\n  "
+            + check_workflows.ISSUE_NEWER_REPORT
+            + '\n    gh issue reopen "$number"\n  fi\n'
             "fi"
         )
 
@@ -2775,6 +2768,12 @@ class ScheduledAuditRule:
             '    printf \'a newer run reported, so the issue stays open\\n\'\n'
             "  else\n"
             '    gh issue close "$number" --comment "$AUDIT_ISSUE"\n'
+            "    "
+            + check_workflows.ISSUE_READ_RUNS
+            + "\n    "
+            + check_workflows.ISSUE_NEWER_REPORT
+            + '\n      gh issue reopen "$number"\n'
+            "    fi\n"
             "  fi\n"
             "fi",
         }
@@ -3384,6 +3383,11 @@ class ScheduledAuditRule:
             + '  printf \'a newer run reported, so the issue stays open\\n\'\n'
             + "else\n"
             + close
+            + "\n  "
+            + check_workflows.ISSUE_READ_RUNS
+            + "\n  "
+            + check_workflows.ISSUE_NEWER_REPORT
+            + '\n    gh issue reopen "$number"\n  fi'
             + "\nfi"
         )
 
@@ -3862,7 +3866,10 @@ class KeyAuditNewestReportRule(unittest.TestCase):
                 + "\n"
                 + check_workflows.ISSUE_NEWER_REPORT
                 + "\n    printf 'stays open\\n'\n  else\n"
-                '    gh issue close "$number" --comment "$AUDIT_ISSUE"\n  fi\nfi'
+                '    gh issue close "$number" --comment "$AUDIT_ISSUE"\n'
+                '    read_runs "$number"\n'
+                "    " + check_workflows.ISSUE_NEWER_REPORT + "\n"
+                '      gh issue reopen "$number"\n    fi\n  fi\nfi'
             )
         else:
             run += '  gh issue close "$number" --comment "$AUDIT_ISSUE"\nfi'
@@ -3930,6 +3937,15 @@ class KeyAuditNewestReportRule(unittest.TestCase):
         self.assertTrue(
             any("declares no `newest`" in problem for problem in check_workflows.problems),
             check_workflows.problems,
+        )
+
+    def test_a_closer_that_never_reopens_after_closing_fails(self):
+        # The read and the close are two calls, and a report can land between them: the step
+        # reads again after the close and reopens the issue when a newer id is there.
+        run = self.close().replace('      gh issue reopen "$number"\n', "", 1)
+        problems = self.problems_for(self.closer(run))
+        self.assertTrue(
+            any("reading the newest run again" in problem for problem in problems), problems
         )
 
     def test_a_closer_with_the_read_and_the_guard_is_not_refused(self):

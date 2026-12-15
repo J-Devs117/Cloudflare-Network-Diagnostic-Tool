@@ -300,7 +300,14 @@ jobs:
             if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
               printf 'run %s reported on issue #%s after this pass started, so the issue stays open\n' "$reported" "$number"
             else
+              # A report can land between the read above and this close, so read again after
+              # it and reopen the issue when a newer id is there.
               gh issue close "$number" --comment "The ruleset audit passes again as of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, so the stored ruleset still requires exactly the checks main pins. The next failure opens this again."
+              read_runs "$number"
+              if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+                gh issue reopen "$number"
+                gh issue comment "$number" --body "Run $reported reported on this issue while this pass was closing it, so it is open again."
+              fi
             fi
           fi
           # A drill's issue is closed by a later passing run: a failure drill that nothing
@@ -315,5 +322,10 @@ jobs:
               printf 'run %s reported on the drill issue #%s after this pass started, so it stays open\n' "$reported" "$number"
             else
               gh issue close "$number" --comment "A drill's issue is closed by a later passing run: the ruleset audit passed on run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, and the drill that filed this asked for a failure rather than finding one."
+              read_runs "$number"
+              if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+                gh issue reopen "$number"
+                gh issue comment "$number" --body "Run $reported reported on this issue while this pass was closing it, so it is open again."
+              fi
             fi
           fi

@@ -914,6 +914,11 @@ NEWEST_RUN = {
         "comment naming a number past its integer range makes the guard's test fail and "
         "the guard closes the issue a newer run wrote on"
     ),
+    "unreopened": (
+        "closes an issue without reading the newest run again after the close and "
+        "reopening it, so a report written between that read and the close stays closed "
+        "with the issue"
+    ),
 }
 # The scheduled audits: each asks GitHub what it stores, nothing gates on any of them, so
 # each must keep its triggers, its timeout, its token, its command and — since a red
@@ -1637,6 +1642,37 @@ ISSUE_COMMENT = 'gh issue comment "$number" --body-file'
 ISSUE_REPORTED_STATE = (
     "if [ \"$(gh issue view \"$number\" --json state --jq '.state')\" = \"CLOSED\" ]; then"
 )
+
+# The audits whose closer reads the issue again after a close and reopens it on a newer
+# run id. A read and a close are two calls, and a report can land between them: the close
+# then closes over that report and nothing puts it back. main-health's four closing steps
+# carry the read and the guard, but not this block, so they are not named here.
+REOPENING_AUDITS = (
+    AUDIT_WORKFLOW,
+    RULESET_AUDIT_WORKFLOW,
+    VERIFY_AUDIT_WORKFLOW,
+    KEY_AUDIT_WORKFLOW,
+)
+
+
+def close_reopen_problems(script):
+    """Yield a message for every close with no read and reopen right after it.
+
+    The read that decides the close and the close itself are two calls, and the API cannot
+    make the second conditional on the first: a report can land between them, and the
+    close then closes over it. The three lines after the close read the issue again and
+    reopen it when a newer id is there, which puts that report back.
+    """
+
+    for match in re.finditer(re.escape(ISSUE_CLOSE), script):
+        after = script[script.find("\n", match.end()) :].splitlines()
+        if [line.strip() for line in after[1:4]] != [
+            ISSUE_READ_RUNS,
+            ISSUE_NEWER_REPORT,
+            ISSUE_REOPEN,
+        ]:
+            yield NEWEST_RUN["unreopened"]
+
 
 ISSUE_FRESHNESS_MARKERS = re.compile(
     "|".join(map(re.escape, (ISSUE_LOOKUP_ASSIGN, ISSUE_READ_RUNS, ISSUE_NEWER_REPORT)))
@@ -3181,21 +3217,12 @@ def check_verify_report(label, data):
             "one lookup pinned as `RELEASE_ISSUE_LOOKUP` (--limit 1000), so a full issue list "
             "leaves the report open"
         )
-    for problem in newest_run_problems(closed, NEWEST_RUN):
+    # The read above and each close below are two calls, and the API cannot make the close
+    # conditional on what the read saw: a report can land between them, and the close then
+    # closes over it. Every close is followed by the read again and the reopen.
+    checks = [*newest_run_problems(closed, NEWEST_RUN), *close_reopen_problems(closed)]
+    for problem in checks:
         return fail(f"{label}: the step that closes the issue {problem}")
-
-    # The read above and the close below are two calls, and the API cannot make the second
-    # conditional on the first: an older pass reads the issue, a newer failure comments, and
-    # the older pass then closes over that report. The read after the close is what says one
-    # landed, and the reopen after it puts the report back.
-    after_close = closed[closed.find(ISSUE_CLOSE) :] if ISSUE_CLOSE in closed else ""
-    again = after_close.find(ISSUE_READ_RUNS)
-    if again < 0 or after_close.find(ISSUE_REOPEN, again) < 0:
-        return fail(
-            f"{label}: the step that closes the issue does not read the newest run again "
-            "after the close and reopen the issue on a newer id, so a report written "
-            "between that read and the close stays closed with the issue"
-        )
 
     # The drill is what makes the two steps above reachable on GitHub at all, since the
     # other way is a real broken release on a published tag. It is held to the shape that
@@ -5607,7 +5634,9 @@ past 65,536 characters is refused with a 422 that files nothing.
                 if entry.get("name")
                 else "a step that closes an issue"
             )
-            for problem in newest_run_problems(script, newest):
+            reopens = audit["workflow"] in REOPENING_AUDITS
+            checks = close_reopen_problems(script) if reopens else ()
+            for problem in [*newest_run_problems(script, newest), *checks]:
                 fail(f"{label}: {who} {problem}")
     if len(problems) == before:
         print(

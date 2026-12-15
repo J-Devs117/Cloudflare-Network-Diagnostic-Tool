@@ -379,13 +379,12 @@ jobs:
             if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
               printf 'run %s reported on issue #%s after this pass started, so the report stays open\n' "$reported" "$number"
             else
+              # The read above and this close are two calls, and GitHub has no close that is
+              # conditional on what that read saw: an older pass can read the issue, a newer
+              # failure can comment, and the older pass then closes over that report. The
+              # read that follows says whether one landed, and a newer id reopens the issue,
+              # with a comment saying why it came back.
               gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again as of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, so both jobs applied the release contract to the bytes GitHub serves. The next failure opens this again."
-              # The read above and this close are two calls, and GitHub has no close that
-              # is conditional on what that read saw: an older pass can read the issue, a
-              # newer failure can comment, and the older pass then closes over that report.
-              # The read that follows says whether one landed, and a newer id reopens the
-              # issue. The comment after the reopen says why it came back, because the
-              # closing comment above now sits before it.
               read_runs "$number"
               if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
                 gh issue reopen "$number"
