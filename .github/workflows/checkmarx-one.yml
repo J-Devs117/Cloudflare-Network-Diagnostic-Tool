@@ -37,6 +37,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
+    # The scan needs three Actions secrets. A step cannot read `secrets` in `if`,
+    # so the job copies them into `env` and each step tests `env` instead.
+    # An absent secret arrives here as an empty string.
+    env:
+      CX_TENANT: ${{ secrets.CX_TENANT }}
+      CX_CLIENT_ID: ${{ secrets.CX_CLIENT_ID }}
+      CX_CLIENT_SECRET: ${{ secrets.CX_CLIENT_SECRET }}
+
     # Steps represent a sequence of tasks that will be executed as part of the job
     steps:
       # This step checks out a copy of your repository.
@@ -44,8 +52,21 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # This step names the secrets that are absent, so the skipped scan has a reason.
+      - name: Report the missing scan secrets
+        if: env.CX_TENANT == '' || env.CX_CLIENT_ID == '' || env.CX_CLIENT_SECRET == ''
+        run: |
+          echo "The Checkmarx scan and the SARIF upload will be skipped."
+          echo "These Actions secrets are not set:"
+          for name in CX_TENANT CX_CLIENT_ID CX_CLIENT_SECRET; do
+            if [ -z "${!name}" ]; then
+              echo "  - $name"
+              echo "::warning title=Checkmarx secrets::The Actions secret $name is not set, so the scan is skipped."
+            fi
+          done
       # This step creates the Checkmarx One scan
       - name: Checkmarx One scan
+        if: env.CX_TENANT != '' && env.CX_CLIENT_ID != '' && env.CX_CLIENT_SECRET != ''
         uses: checkmarx/ast-github-action@9c1bfed80f9bd77c29c1f1b5847734f25be30bfc # 2.3.48
         with:
           base_uri: https://ast.checkmarx.net  # This should be replaced by your base uri for Checkmarx One
@@ -54,6 +75,7 @@ jobs:
           cx_tenant: ${{ secrets.CX_TENANT }} # This should be replaced by your tenant for Checkmarx One
           scan_params: --report-format sarif --output-path .
       - name: Upload SARIF file
+        if: env.CX_TENANT != '' && env.CX_CLIENT_ID != '' && env.CX_CLIENT_SECRET != ''
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           # Path to SARIF file relative to the root of the repository
