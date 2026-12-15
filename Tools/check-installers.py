@@ -22,13 +22,17 @@ fall back to: its own source must test the 3.8 floor before it does any work, an
 check reads that source to hold the comparison and the message in place. `installers/cli.js`
 likewise runs on Node alone: its source must test the 18 floor, a pass with a version
 preload standing in for Node.js 16 holds the refusal, and `status` must verify that both
-configs name the installed server.
+configs name one installed server. `status` accepts the server layouts the other
+installers write, and changing either config file alone must still be refused.
 
 The two unified installers must also give the same error when neither runtime is
 found, and that text must name both floors. The shell one named the 3.8 floor while the
 Windows one still said "Python 3", so the two texts are compared here instead of being
 trusted to stay equal, and both installers must test the Node.js 18 floor before they
 use Node. A pass with a fake Node.js 16 on `PATH` holds that the shell one refuses it.
+The Windows PowerShell installers probe candidates from `PATH`, so their source must
+check an executable's signature before running the version probe; an unsigned file
+later on `PATH` must never run with the installer's rights.
 
 By default the installers in this repository are checked. Pass --installers-root
 to check the copy inside an extracted release archive instead:
@@ -50,6 +54,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CLIENT_ENTRY = ("servers", "cloudflare-diagnostics")
+CONFIG_FILES = ("mcp-server.json", "mcp-client.json")
 # Where the install lands under the home folder the check gives it. Windows keeps it
 # under %APPDATA%, which the CLI and the Python installer read from that variable.
 INSTALL_DIR = Path("Cloudflare-MCP") if os.name == "nt" else Path(".local") / "cloudflare-mcp"
@@ -265,6 +270,38 @@ def check_node_floor_is_probed(name):
     return fail(f"{name}: it uses Node.js without testing the {NODE_FLOOR} floor")
 
 
+def check_windows_candidates_are_trusted(name, functions):
+    """A Windows installer must verify a candidate's signature before probing it.
+
+    A later `PATH` entry can hold an unsigned `node.exe` or `python.exe`. The version
+    probe executes the file, so checking the version result afterwards is too late; the
+    trust check must come before each `& $candidate.Source` invocation.
+    """
+    path = tree_root / "installers" / name
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        return fail(f"{name}: cannot read the installer: {error}")
+    if not any("Get-AuthenticodeSignature" in line for line in lines) or not any(
+        "Status -eq" in line and "Valid" in line for line in lines
+    ):
+        return fail(f"{name}: it probes PATH candidates without checking their signature")
+    for function in functions:
+        try:
+            start = next(
+                index for index, line in enumerate(lines) if line.startswith(f"function {function}")
+            )
+            end = next(index for index in range(start + 1, len(lines)) if lines[index] == "}")
+        except StopIteration:
+            return fail(f"{name}: cannot find the {function} function")
+        block = "\n".join(lines[start:end])
+        trust_at = block.find("Test-TrustedExecutable")
+        probe_at = block.find("& $candidate.Source")
+        if trust_at < 0 or probe_at < 0 or trust_at > probe_at:
+            return fail(f"{name}: {function} can run a PATH candidate before checking trust")
+    print(f"ok {name}: it checks a candidate's signature before probing it")
+
+
 def check_cli_node_floor_is_probed(name):
     """The Node CLI has no other runtime, so its source must test the 18 floor first.
 
@@ -427,6 +464,15 @@ def check_old_node_is_refused(workdir):
     print(f"ok {label}: it refused the old Node.js and printed the no-runtime error")
 
 
+def cli_env(home):
+    return {
+        **os.environ,
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+        "APPDATA": str(home),
+    }
+
+
 def check_old_node_cli_is_refused(workdir):
     """A Node older than 18 must be refused by cli.js before it writes any config.
 
@@ -448,12 +494,7 @@ def check_old_node_cli_is_refused(workdir):
     completed = subprocess.run(
         [node, "--require", str(preload), "installers/cli.js", "install"],
         cwd=tree_root,
-        env={
-            **os.environ,
-            "HOME": str(home),
-            "USERPROFILE": str(home),
-            "APPDATA": str(home),
-        },
+        env=cli_env(home),
         capture_output=True,
         encoding="utf-8",
         text=True,
@@ -469,28 +510,26 @@ def check_old_node_cli_is_refused(workdir):
     print(f"ok {label}: it refused the old Node.js before writing configs")
 
 
-def check_cli_status(label, home):
-    """`cli.js status` must pass on its own install and refuse configs naming another
-    server."""
-    node = shutil.which("node")
-    if not node:
-        print(f"-- {label}: node is missing, so status cannot be checked")
-        return
-    environment = {
-        **os.environ,
-        "HOME": str(home),
-        "USERPROFILE": str(home),
-        "APPDATA": str(home),
-    }
-    completed = subprocess.run(
+def run_cli_status(node, home):
+    return subprocess.run(
         [node, "installers/cli.js", "status"],
         cwd=tree_root,
-        env=environment,
+        env=cli_env(home),
         capture_output=True,
         encoding="utf-8",
         text=True,
         timeout=30,
     )
+
+
+def check_cli_status(label, home):
+    """`cli.js status` must pass on its own install and refuse either config changed
+    alone, as well as configs that agree on another server."""
+    node = shutil.which("node")
+    if not node:
+        print(f"-- {label}: node is missing, so status cannot be checked")
+        return
+    completed = run_cli_status(node, home)
     if completed.returncode != 0:
         return fail(
             f"{label}: status exited {completed.returncode}: "
@@ -500,29 +539,103 @@ def check_cli_status(label, home):
         return fail(f"{label}: status did not print the install folder")
 
     config_dir = home / INSTALL_DIR / "config"
-    for name, keys in (("mcp-server.json", ()), ("mcp-client.json", CLIENT_ENTRY)):
+    original = {name: (config_dir / name).read_bytes() for name in CONFIG_FILES}
+
+    def restore():
+        for name, content in original.items():
+            (config_dir / name).write_bytes(content)
+
+    def point_somewhere_else(name):
         path = config_dir / name
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(original[name].decode("utf-8"))
         entry = data
-        for key in keys:
-            entry = entry[key]
+        if name == "mcp-client.json":
+            for key in CLIENT_ENTRY:
+                entry = entry[key]
         entry["args"] = [str(home / "not-the-server.js")]
         path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    completed = subprocess.run(
-        [node, "installers/cli.js", "status"],
+
+    mismatch = "The two config files name different servers"
+    try:
+        for name in CONFIG_FILES:
+            restore()
+            point_somewhere_else(name)
+            completed = run_cli_status(node, home)
+            if completed.returncode == 0:
+                return fail(f"{label}: status accepted {name} pointing at another server")
+            if mismatch not in completed.stdout + completed.stderr:
+                return fail(f"{label}: status did not report the config mismatch for {name}")
+            print(f"ok {label}: {name} alone is refused")
+
+        restore()
+        for name in CONFIG_FILES:
+            point_somewhere_else(name)
+        completed = run_cli_status(node, home)
+        if completed.returncode == 0:
+            return fail(f"{label}: status accepted configs pointing at another server")
+        warning = "does not select an installed server"
+        if warning not in completed.stdout + completed.stderr:
+            return fail(f"{label}: status did not say {warning!r}")
+        print(f"ok {label}: it verifies both configs name the installed server")
+    finally:
+        restore()
+
+
+def check_cli_status_layouts(label, workdir):
+    """`cli.js status` must accept every server layout the other installers write.
+
+    The unified installers write server/node or server/python, and the Python installers
+    write server/index.py or server/python/index.py. A flat Node server left by `cli.js
+    install` must not make status reject a config that names one of those files.
+    """
+    node = shutil.which("node")
+    if not node:
+        print(f"-- {label}: node is missing, so the layouts cannot be checked")
+        return
+    home = workdir / "cli-server-layouts"
+    install = subprocess.run(
+        [node, "installers/cli.js", "install"],
         cwd=tree_root,
-        env=environment,
+        env=cli_env(home),
         capture_output=True,
         encoding="utf-8",
         text=True,
         timeout=30,
     )
-    if completed.returncode == 0:
-        return fail(f"{label}: status accepted configs pointing at another server")
-    warning = "does not select the installed Node.js server"
-    if warning not in completed.stdout + completed.stderr:
-        return fail(f"{label}: status did not say {warning!r}")
-    print(f"ok {label}: it verifies both configs name the installed Node.js server")
+    if install.returncode != 0:
+        return fail(f"{label}: install exited {install.returncode}")
+    config_dir = home / INSTALL_DIR / "config"
+    original = {name: (config_dir / name).read_bytes() for name in CONFIG_FILES}
+    layouts = (
+        ("server/node/index.js", node),
+        ("server/index.py", sys.executable),
+        ("server/python/index.py", sys.executable),
+    )
+    for layout, launcher in layouts:
+        if not Path(launcher).is_absolute():
+            print(f"-- {label}: {launcher} is not absolute")
+            continue
+        script = home / INSTALL_DIR / layout
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text("// installed server\n", encoding="utf-8")
+        for name in CONFIG_FILES:
+            data = json.loads(original[name].decode("utf-8"))
+            entry = data
+            if name == "mcp-client.json":
+                for key in CLIENT_ENTRY:
+                    entry = entry[key]
+            entry["command"] = launcher
+            entry["args"] = [str(script)]
+            (config_dir / name).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        completed = run_cli_status(node, home)
+        if completed.returncode != 0:
+            return fail(
+                f"{label}: status rejected {layout}: "
+                f"{(completed.stderr or completed.stdout).strip()[:200]}"
+            )
+        if "Install folder:" not in completed.stdout:
+            return fail(f"{label}: status did not print the install folder for {layout}")
+        print(f"ok {label}: it accepts the {layout} layout")
 
 
 def main():
@@ -543,6 +656,8 @@ def main():
         return 1
     print(f"checking installers in {tree_root}")
     check_no_runtime_message_agrees()
+    check_windows_candidates_are_trusted("install-mcp-unified.ps1", ("Find-Python", "Find-Node"))
+    check_windows_candidates_are_trusted("install-mcp-server.ps1", ("Find-Python",))
     check_cli_node_floor_is_probed("cli.js")
     check_python_floor_is_probed("install-mcp-server.py")
 
@@ -563,6 +678,7 @@ def main():
         if node:
             check_cli_start("cli.js start", workdir / "alone" / "cli.js")
             check_cli_status("cli.js status", workdir / "alone" / "cli.js")
+            check_cli_status_layouts("cli.js status with installer layouts", workdir)
 
         # One folder, one installer after another. The checks run after each install,
         # so an installer that overwrote only one of the two files fails here even

@@ -74,6 +74,9 @@ the client's working directory):
 | `installers/install-mcp-server.py` | macOS/Linux, Windows | Python server, `install`/`status` | `~/.local/cloudflare-mcp/config`, or `%APPDATA%\Cloudflare-MCP\config` on Windows |
 | `installers/cli.js` | macOS/Linux, Windows | Node server, `install`/`start`/`status` | same as the Python installer |
 
+On Windows, `node installers/cli.js status` also accepts the Python server entries the
+PowerShell installers write in `%APPDATA%\Cloudflare-MCP\config`.
+
 The Node server needs no dependencies; the unified installers write a
 `{"type": "module"}` manifest beside `index.js` and never invoke `npm`.
 

@@ -131,10 +131,9 @@ Commands:
   }
 
   checkInstallation() {
-    const serverFile = path.join(this.serverDir, 'index.js');
     const serverConfig = path.join(this.configDir, 'mcp-server.json');
     const clientConfig = path.join(this.configDir, 'mcp-client.json');
-    const missing = [serverFile, serverConfig, clientConfig].filter((file) => !fs.existsSync(file));
+    const missing = [serverConfig, clientConfig].filter((file) => !fs.existsSync(file));
     if (missing.length > 0) {
       this.warning(`Installation appears incomplete; run \`cloudflare-mcp install\` (missing ${missing.join(', ')})`);
       return false;
@@ -159,14 +158,26 @@ Commands:
       const b = path.normalize(right);
       return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
     };
-    const expectedArgs = [serverFile];
+    // The CLI writes the flat Node server, while the unified installers write
+    // server/node and server/python. The Python installers write server/index.py or
+    // server/python/index.py, and their configs select Python rather than this Node
+    // process, so accept any absolute command that exists for those entries.
+    const installedServers = [
+      { file: path.join(this.serverDir, 'index.js'), command: process.execPath },
+      { file: path.join(this.serverDir, 'node', 'index.js') },
+      { file: path.join(this.serverDir, 'index.py') },
+      { file: path.join(this.serverDir, 'python', 'index.py') },
+    ];
+    const selectsServer = (entry) => {
+      if (entry.args.length !== 1) return false;
+      const installed = installedServers.find((candidate) => samePath(entry.args[0], candidate.file));
+      if (!installed || !fs.existsSync(installed.file)) return false;
+      if (installed.command) return samePath(entry.command, installed.command);
+      return path.isAbsolute(entry.command) && fs.existsSync(entry.command);
+    };
     for (const [file, entry] of [[serverConfig, server], [clientConfig, client]]) {
-      const selectsServer =
-        samePath(entry.command, process.execPath) &&
-        entry.args.length === expectedArgs.length &&
-        expectedArgs.every((arg, index) => samePath(entry.args[index], arg));
-      if (!selectsServer) {
-        this.warning(`${path.basename(file)} does not select the installed Node.js server; run \`cloudflare-mcp install\` again`);
+      if (!selectsServer(entry)) {
+        this.warning(`${path.basename(file)} does not select an installed server; run \`cloudflare-mcp install\` again`);
         return false;
       }
     }

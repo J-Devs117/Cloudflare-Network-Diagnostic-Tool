@@ -15,6 +15,19 @@ function Write-JsonFile {
     [System.IO.File]::WriteAllText($Path, $Json + [Environment]::NewLine, (New-Object System.Text.UTF8Encoding($false)))
 }
 
+function Test-TrustedExecutable {
+    # A later PATH directory can hold any file named node.exe or python.exe. Check the
+    # file's signature before probing it: the probe itself runs the candidate.
+    param([string]$Path)
+    try {
+        $signature = Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
+        return $signature.Status -eq "Valid"
+    }
+    catch {
+        return $false
+    }
+}
+
 function Find-Python {
     # `python.exe` on a stock Windows PATH is often the Microsoft Store alias, which prints a
     # notice and exits non-zero instead of running Python. Take the first python.exe or
@@ -22,6 +35,7 @@ function Find-Python {
     $ErrorActionPreference = "Continue"
     foreach ($name in @("python.exe", "py.exe")) {
         foreach ($candidate in @(Get-Command $name -All -ErrorAction SilentlyContinue)) {
+            if (-not (Test-TrustedExecutable $candidate.Source)) { continue }
             try {
                 & $candidate.Source -c "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)" 2>$null | Out-Null
                 if ($LASTEXITCODE -eq 0) { return $candidate }
@@ -38,6 +52,7 @@ function Find-Node {
     # are skipped, so an old node.exe first on PATH cannot stand in for a newer one.
     $ErrorActionPreference = "Continue"
     foreach ($candidate in @(Get-Command node.exe -All -ErrorAction SilentlyContinue)) {
+        if (-not (Test-TrustedExecutable $candidate.Source)) { continue }
         try {
             & $candidate.Source -e "process.exit(Number(process.versions.node.split('.')[0]) >= 18 ? 0 : 1)" 2>$null | Out-Null
             if ($LASTEXITCODE -eq 0) { return $candidate }

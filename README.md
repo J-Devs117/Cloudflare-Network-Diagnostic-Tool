@@ -54,7 +54,8 @@ The single-runtime installers place the server at `server/index.py` or
 ```
 
 The Python installer and the Node CLI use that folder on Windows too, so
-`node installers\cli.js status` reads the install a `.ps1` file wrote.
+`node installers\cli.js status` reads the install a `.ps1` file wrote, including one that
+selects the Python server.
 
 ### Python installer
 

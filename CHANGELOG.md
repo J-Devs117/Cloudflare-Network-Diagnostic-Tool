@@ -201,6 +201,11 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- `installers/cli.js status` now accepts a Python-owned install written by a PowerShell
+  installer instead of warning that the configs do not select the Node server, and
+  `Tools/check-installers.py` changes each config file on its own to hold both reads.
+  The PowerShell installers check a `PATH` candidate's Authenticode signature before
+  probing it, and the macOS `installers` checkout sets `persist-credentials: false`.
 - `export_results` with `format: json` now renders numbers in Python the way Node's
   `JSON.stringify` does: `1.0` is `1`, `1e16` is `10000000000000000`, and nested values
   use the same rendering. Previously Python wrote `1.0` and `1e+16`, the last remaining
