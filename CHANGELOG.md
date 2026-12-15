@@ -87,21 +87,29 @@ entries have been removed. The first version in this repository is `1.0.0`.
   every `concurrency.queue` key and value; `Tools/test_check_workflows.py` covers missing
   and single-slot queues for both audits. The lint step tells actionlint 1.7.12 to ignore
   only its unsupported-key message for `queue`, which the repository checker validates.
-- `Tools/check-verify-release.py` now judges a verifier run by the conclusions of its
+-   `Tools/check-verify-release.py` now judges a verifier run by the conclusions of its
   `verify` and `verify-windows` jobs when the workflow run itself did not conclude
   `success`, rather than treating a failed report or reconcile job as proof the bytes were
-  never checked. A jobs read that fails fails the audit closed, and a failed or missing
-  verification job still reports the release as unverified. `Tools/check-workflows.py`
-  pins the two verification job names so a rename cannot hide a successful check, and
+  never checked. It accepts a run only when its `display_title` is `Verify release <tag>`
+  for the exact release tag, so a green run of another tag cannot verify this release; the
+  workflow sets that top-level `run-name`. A jobs read that fails for a newer candidate
+  keeps a known successful workflow run, and fails the audit closed only when no run
+  proves verification; a read error on one release keeps the verdicts of the others. A
+  failed or missing verification job still reports the release as unverified.
+  `Tools/check-workflows.py` pins the tag-bound top-level `run-name` and the two
+  verification job names so a rename cannot hide a successful check, and
   `Tools/test_check_verify_release.py` covers both jobs passing on a failed or cancelled
-  workflow, a failed verification job, a missing job, a failed jobs read, and the skipped
-  jobs read for an older failed run behind a newer success.
+  workflow, a failed verification job, a missing job, tag mismatch, a jobs read failure
+  with and without known green proof, per-release isolation, and the skipped jobs read for
+  an older failed run behind a newer success.
 - `verify-release.yml` now serializes issue reconciliation per tag without dropping
   recorded reports or a pending run's verification conclusion. The report job records a
   failure as a comment or new issue and records a pass as a resolution comment on the open
   or newest closed tag issue, without changing issue state. Failure and resolution markers
-  carry the run attempt, and reconciliation orders history by run id and then run attempt,
-  so a rerun of the same run id can supersede an earlier attempt. A new `reconcile` job
+  carry the run attempt and observation time, and reconciliation orders history by
+  observation time, then run id and then run attempt, so a retry of an older run id can
+  supersede a pass recorded before that retry observed its result; legacy markers without
+  a time order by run id and then run attempt with time zero. A new `reconcile` job
   needs the report job, runs under `if: success()` so a rejected failure write stops
   reconciliation before an older resolution can close the issue, and has a concurrency
   group keyed on a SHA-256 hash of the exact tag published by the report job with
@@ -110,15 +118,18 @@ entries have been removed. The first version in this repository is `1.0.0`.
   another. Its issue lookups use paginated REST API reads instead of
   `gh issue list --limit 1000`, so every open and closed app-authored issue with the tag
   title is enumerated even past 1,000 issues, pull requests are ignored, and only the
-  exact app logins are kept. The newest reconcile reads the combined history: it closes
+  exact app logins are kept. The release lookup diagnostic also drops pull requests before
+  naming an open issue under the searched title, so a same-title pull request is not blamed
+  on the author filter. The newest reconcile reads the combined history: it closes
   every open issue when the newest resolution is newer than every failure, or reopens the
   closed issue holding the newest failure when it is newer than every resolution. A pass
   that finds no issue records no resolution, so a delayed older failure can create an
   issue that stays open until a newer pass records a resolution.
   `Tools/check-workflows.py` requires the split, the case-safe concurrency group and
   `queue: max`, the matching report and reconcile titles, paginated author-filtered open
-  and closed lookups, the exact app-login comment filter, run-attempt ordering, the
-  fail-closed history reads, and active close and reopen command lines;
+  and closed lookups, the exact app-login comment filter, observation-time ordering with
+  run id and attempt tie-breakers, the exact release-lookup diagnostic, the fail-closed
+  history reads, and active close and reopen command lines;
   `Tools/test_check_workflows.py` covers the interleavings, pagination past the first
   page, pull-request filtering, a newer pass staying closed after an older reconcile runs
   and a failure on a closed predecessor keeping an open successor from closing.

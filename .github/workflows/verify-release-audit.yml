@@ -1,12 +1,14 @@
 name: Verify release audit
 
 # Tools/check-verify-release.py asks GitHub for every published release, for the
-# `verify-release.yml` runs created after each one was published, and for a non-success
-# run's jobs when both verification jobs may still have passed, so it needs the API and a
-# token and cannot run in `Validate`: the workflow shapes are checked offline there, and the
-# question this asks — whether the bytes a release serves were ever verified — is answered
-# here. A run whose workflow failed or was cancelled after both verification jobs passed
-# still counts as verified; a failed jobs read fails the audit closed.
+# `verify-release.yml` runs created after each one was published whose display title names
+# its exact tag, and for a non-success run's jobs when both verification jobs may still
+# have passed, so it needs the API and a token and cannot run in `Validate`: the workflow
+# shapes are checked offline there, and the question this asks — whether the bytes a
+# release serves were ever verified — is answered here. A run for another tag never
+# counts. A run whose workflow failed or was cancelled after both verification jobs passed
+# still counts as verified; a failed jobs read keeps a known successful workflow run and
+# fails the audit closed only when no run proves verification.
 #
 # Scheduled rather than a job in ci.yml for the same two reasons the pin audit gives. The
 # token: `Validate` runs with the workflow's `GITHUB_TOKEN`, whose unauthenticated quota is
@@ -204,7 +206,7 @@ jobs:
           else
             opening=$(printf 'The %s verify release audit failed on run %s: %s published release(s) have no green verification.' "$trigger" "$run_url" "$count")
             detail=$failures
-            closing='Each line names the release, when it was published and what the verifier runs created after that publish concluded. A release lands here when the dispatch in release.yml never reached a successful verify-release.yml run — it was refused, the run failed, or the release was published by hand and never verified at all. Read the verification run the line names, fix what it reports, then re-run the verifier with workflow_dispatch for that tag: it is checked out from the default branch, so a fixed verifier applies to a release already published.'
+            closing='Each line names the release, when it was published and what the verifier runs for that exact tag created after that publish concluded. A release lands here when the dispatch in release.yml never reached a successful verify-release.yml run — it was refused, the run failed, or the release was published by hand and never verified at all. Read the verification run the line names, fix what it reports, then re-run the verifier with workflow_dispatch for that tag: it is checked out from the default branch, so a fixed verifier applies to a release already published.'
           fi
           # GitHub refuses a body past 65,536 characters with a 422 and files nothing, and
           # the log quoted above is the one input whose size nobody controls: a single line

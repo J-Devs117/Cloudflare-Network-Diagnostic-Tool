@@ -404,11 +404,12 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   something.
 - `.github/workflows/verify-release-audit.yml` — runs `Tools/check-verify-release.py`
   daily and on demand with the job's own `GITHUB_TOKEN`, asking for every published
-  release's `verify-release.yml` runs and failing a release with none created after its
-  publish that concluded `success`. It is the half `release.yml` cannot report: `gh
-  workflow run` asks GitHub for a run and never learns whether one was created, so a
-  refused dispatch, a red verifier or a release published by hand would otherwise leave
-  the bytes users download unchecked and unmentioned.
+  release's `verify-release.yml` runs and failing a release with none for its exact tag
+  (matched through `display_title` from the top-level `run-name`), created after its
+  publish, that concluded `success` or whose two verification jobs passed. It is the half
+  `release.yml` cannot report: `gh workflow run` asks GitHub for a run and never learns
+  whether one was created, so a refused dispatch, a red verifier or a release published
+  by hand would otherwise leave the bytes users download unchecked and unmentioned.
 - `.github/workflows/pin-review.yml` — runs `Tools/check-pins.py` on a pull request that
   changes a workflow, filtered to `.github/workflows/**`, with its own `GITHUB_TOKEN` and
   only `contents: read`, so a pin is judged at review instead of at the next daily run.

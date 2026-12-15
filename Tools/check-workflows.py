@@ -629,6 +629,11 @@ VERIFY_RELEASE_JOBS = {
     "verify": "Verify published assets",
     "verify-windows": "Verify published assets (Windows)",
 }
+# The run name that binds a verification run to the exact release tag. The API returns it
+# as `display_title`, which the release audit compares with the tag before counting the run.
+VERIFY_RELEASE_RUN_NAME = (
+    "Verify release ${{ github.event.release.tag_name || inputs.tag }}"
+)
 # The workflow whose jobs report the checks `main` requires besides the pin review, and
 # those checks: a matrix job's `name:` with the leg filled in, and — for the job that calls
 # the shared workflow — the called job's name in front. A leg renamed or dropped, or a job
@@ -1696,7 +1701,7 @@ RELEASE_CLOSED_NUMBERS = release_issue_command("closed", "closed_numbers") + ")"
 RELEASE_ISSUE_MISS_LOGINS = (
     'if [ -z "$number" ]; then '
     'if titled=$(gh api --paginate "repos/$GH_REPO/issues?state=open&per_page=100" '
-    '--jq ".[] | select(.title == $title_json) '
+    '--jq ".[] | select(.title == $title_json and .pull_request == null) '
     '| \\"#\\(.number) by \\(.user.login // \\"no author\\")\\"" | sed -n \'1p\'); then '
     "if [ -n \"$titled\" ]; then printf 'an open issue has the title the lookup "
     "searched for: %s, and the author test dropped it\\n' \"$titled\"; "
@@ -1706,22 +1711,42 @@ RELEASE_ISSUE_MISS_LOGINS = (
     "fi; fi"
 )
 RELEASE_RUN_ATTEMPT = "${{ github.run_attempt }}"
-RELEASE_REPORT_MARKER_FORMAT = "<!-- failure-report: %s attempt=%s -->"
-RELEASE_RESOLUTION_MARKER_FORMAT = "<!-- resolution: %s attempt=%s -->"
+RELEASE_OBSERVED_AT = "observed_at=$(date -u +%s)"
+RELEASE_REPORT_MARKER_FORMAT = "<!-- failure-report: %s attempt=%s at=%s -->"
+RELEASE_RESOLUTION_MARKER_FORMAT = "<!-- resolution: %s attempt=%s at=%s -->"
 RELEASE_KEY_LINES = (
     "release_key() {",
-    "grep -o 'actions/runs/[0-9]*\\( attempt=[0-9]*\\)\\?' | awk '{",
+    "grep -o 'actions/runs/[0-9]*\\( attempt=[0-9]*\\)\\?\\( at=[0-9]*\\)\\?' | awk '{",
     'run=$1; sub("actions/runs/", "", run)',
-    'att=$2; sub("attempt=", "", att)',
-    'if (att == "") att=1',
-    'if (length(run) <= 18 && run ~ /^[1-9][0-9]*$/ && length(att) <= 9 && att ~ /^[1-9][0-9]*$/) printf "%18s %9s %s %s\\n", run, att, run, att',
+    'att=$2; if (att ~ /^at=/) { at=att; sub("at=", "", at); att=1 } else { sub("attempt=", "", att); if (att == "") att=1; at=$3; sub("at=", "", at); if (at == "") at=0 }',
+    'if (length(at) <= 18 && (at == "0" || at ~ /^[1-9][0-9]*$/) && length(run) <= 18 && run ~ /^[1-9][0-9]*$/ && length(att) <= 9 && att ~ /^[1-9][0-9]*$/) printf "%018s %018s %09s %s %s %s\\n", at, run, att, run, att, at',
     "}' | sort | tail -1 || true",
     "}",
 )
 RELEASE_IS_NEWER_LINES = (
     "is_newer() {",
-    '[ -n "$1" ] && { [ -z "$3" ] || [ "$1" -gt "$3" ] || { [ "$1" -eq "$3" ] && [ "$2" -gt "$4" ]; }; }',
+    '[ -n "$2" ] && { [ -z "$5" ] || [ "$1" -gt "$4" ] || { [ "$1" -eq "$4" ] && { [ "$2" -gt "$5" ] || { [ "$2" -eq "$5" ] && [ "$3" -gt "$6" ]; }; }; }; }',
     "}",
+)
+RELEASE_BEST_LINES = (
+    "best_reported_at=0",
+    "best_reported=''",
+    "best_reported_attempt=1",
+    "best_resolved_at=0",
+    "best_resolved=''",
+    "best_resolved_attempt=1",
+)
+RELEASE_REPORT_FIELDS_LINES = (
+    "reported=$(printf '%s\\n' \"$reported_key\" | awk '{print $4}')",
+    "reported_attempt=$(printf '%s\\n' \"$reported_key\" | awk '{print $5}')",
+    "reported_at=$(printf '%s\\n' \"$reported_key\" | awk '{print $6}')",
+    'if [ -z "$reported" ]; then reported_attempt=1; reported_at=0; fi',
+)
+RELEASE_RESOLUTION_FIELDS_LINES = (
+    "resolved=$(printf '%s\\n' \"$resolved_key\" | awk '{print $4}')",
+    "resolved_attempt=$(printf '%s\\n' \"$resolved_key\" | awk '{print $5}')",
+    "resolved_at=$(printf '%s\\n' \"$resolved_key\" | awk '{print $6}')",
+    'if [ -z "$resolved" ]; then resolved_attempt=1; resolved_at=0; fi',
 )
 RELEASE_REPORT_READ = (
     "reports=$(printf '%s\\n%s\\n' \"$body\" \"$comments\" | awk "
@@ -1737,13 +1762,13 @@ RELEASE_REPORT_KEY = 'reported_key=$(printf \'%s\\n\' "$reports" | release_key)'
 RELEASE_RESOLUTION_KEY = 'resolved_key=$(printf \'%s\\n\' "$resolutions" | release_key)'
 RELEASE_RESOLVED_NEWER_GUARD = (
     'if [ -n "$best_resolved" ] && { [ -z "$best_reported" ] || '
-    'is_newer "$best_resolved" "$best_resolved_attempt" "$best_reported" '
-    '"$best_reported_attempt"; }; then'
+    'is_newer "$best_resolved_at" "$best_resolved" "$best_resolved_attempt" '
+    '"$best_reported_at" "$best_reported" "$best_reported_attempt"; }; then'
 )
 RELEASE_REPORTED_NEWER_GUARD = (
     'elif [ -n "$best_reported" ] && { [ -z "$best_resolved" ] || '
-    'is_newer "$best_reported" "$best_reported_attempt" "$best_resolved" '
-    '"$best_resolved_attempt"; }; then'
+    'is_newer "$best_reported_at" "$best_reported" "$best_reported_attempt" '
+    '"$best_resolved_at" "$best_resolved" "$best_resolved_attempt"; }; then'
 )
 RECONCILE_GROUP = "verify-release-reconcile-${{ needs.report.outputs.tag_key }}"
 TAG_KEY_OUTPUT = "${{ steps.tag_key.outputs.tag_key }}"
@@ -3395,6 +3420,13 @@ def check_verify_report(label, data):
     jobs = data.get("jobs")
     if not isinstance(jobs, dict) or not jobs:
         return fail(f"{label} has no jobs mapping")
+    run_name = data.get("run-name")
+    if run_name != VERIFY_RELEASE_RUN_NAME:
+        return fail(
+            f"{label}: top-level run-name is {run_name!r}; it must be "
+            f"{VERIFY_RELEASE_RUN_NAME!r} so the release audit can bind a run to the "
+            "exact tag through the API's display_title"
+        )
     for job_id, expected_name in VERIFY_RELEASE_JOBS.items():
         entry = jobs.get(job_id)
         if not isinstance(entry, dict):
@@ -3582,12 +3614,18 @@ def check_verify_report(label, data):
         )
     if (
         RELEASE_RUN_ATTEMPT not in script
+        or RELEASE_OBSERVED_AT not in script
         or RELEASE_REPORT_MARKER_FORMAT not in script
     ):
         return fail(
             f"{label}: the step that files the issue does not record "
-            "github.run_attempt with the failure marker, so a rerun of the same run "
-            "id cannot be ordered against an earlier attempt"
+            "github.run_attempt and the observation time with the failure marker, so a "
+            "rerun of an older run id cannot be ordered against a pass recorded before it"
+        )
+    if script.find(RELEASE_OBSERVED_AT) > script.find(RELEASE_REPORT_MARKER_FORMAT):
+        return fail(
+            f"{label}: the failure report records its observation time after writing the "
+            "failure marker, so the marker carries no time to order it by"
         )
     for asset in REPORT_ASSETS:
         if asset not in script:
@@ -3708,11 +3746,17 @@ def check_verify_report(label, data):
     if (
         RELEASE_RESOLUTION_MARKER_FORMAT not in recorded
         or RELEASE_RUN_ATTEMPT not in recorded
+        or RELEASE_OBSERVED_AT not in recorded
     ):
         return fail(
             f"{label}: the step that records the passing verification writes no "
-            "resolution marker with github.run_attempt, so a delayed failure cannot tell "
-            "that a newer passing attempt resolved the issue"
+            "resolution marker with github.run_attempt and observation time, so a delayed "
+            "failure cannot tell that a newer pass resolved the issue"
+        )
+    if recorded.find(RELEASE_OBSERVED_AT) > recorded.find(RELEASE_RESOLUTION_MARKER_FORMAT):
+        return fail(
+            f"{label}: the resolution records its observation time after writing the "
+            "resolution marker, so the marker carries no time to order it by"
         )
     if changes_issue_state(recorded):
         return fail(
@@ -3853,6 +3897,9 @@ def check_verify_report(label, data):
     if (
         not has_lines(reconcile_script, RELEASE_KEY_LINES)
         or not has_lines(reconcile_script, RELEASE_IS_NEWER_LINES)
+        or not has_lines(reconcile_script, RELEASE_BEST_LINES)
+        or not has_lines(reconcile_script, RELEASE_REPORT_FIELDS_LINES)
+        or not has_lines(reconcile_script, RELEASE_RESOLUTION_FIELDS_LINES)
         or RELEASE_REPORT_READ not in reconcile_script
         or RELEASE_RESOLUTION_READ not in reconcile_script
         or RELEASE_REPORT_KEY not in reconcile_script
@@ -3860,7 +3907,8 @@ def check_verify_report(label, data):
     ):
         return fail(
             f"{label}: the reconcile step does not compute the newest failure and "
-            "resolution from the issue body and app comments by run id and run attempt"
+            "resolution from the issue body and app comments by observation time, then "
+            "run id and run attempt"
         )
     resolved_guard = RELEASE_RESOLVED_NEWER_GUARD
     resolution_branch = branch_body(reconcile_script, resolved_guard)

@@ -1783,6 +1783,7 @@ class VerifyReportRule(unittest.TestCase):
                 "set -o errexit",
                 "set -o pipefail",
                 'run_url="https://github.com/o/r/actions/runs/${{ github.run_id }}"',
+                check_workflows.RELEASE_OBSERVED_AT,
                 'if [ "${{ inputs.simulate_failure }}" = \'true\' ]; then',
                 "  drilled='true'",
                 "  opening=$(printf 'Verifying %s was drilled on run %s by workflow_dispatch "
@@ -1799,7 +1800,7 @@ class VerifyReportRule(unittest.TestCase):
                 check_workflows.RELEASE_TITLE_JSON,
                 check_workflows.RELEASE_ISSUE_LOOKUP,
                 check_workflows.RELEASE_ISSUE_MISS_LOGINS,
-                "printf '<!-- failure-report: %s attempt=%s -->\\n' \"$run_url\" \"${{ github.run_attempt }}\"",
+                "printf '<!-- failure-report: %s attempt=%s at=%s -->\\n' \"$run_url\" \"${{ github.run_attempt }}\" \"$observed_at\"",
                 'if [ -n "$number" ]; then',
                 '  gh issue comment "$number" --body-file verify-report-issue.md',
                 "else",
@@ -1814,13 +1815,14 @@ class VerifyReportRule(unittest.TestCase):
                 "set -o errexit",
                 "set -o pipefail",
                 'run_url="https://github.com/o/r/actions/runs/${{ github.run_id }}"',
+                check_workflows.RELEASE_OBSERVED_AT,
                 check_workflows.RELEASE_TITLE_JSON,
                 check_workflows.RELEASE_ISSUE_LOOKUP,
                 'if [ -z "$number" ]; then',
                 "  " + check_workflows.RELEASE_CLOSED_ISSUE_LOOKUP,
                 "fi",
                 'if [ -n "$number" ]; then',
-                '  gh issue comment "$number" --body "$(printf \'Verifying %s passed again\\n\\n<!-- resolution: %s attempt=%s -->\' "$RELEASE_TAG" "$run_url" "${{ github.run_attempt }}")"',
+                '  gh issue comment "$number" --body "$(printf \'Verifying %s passed again\\n\\n<!-- resolution: %s attempt=%s at=%s -->\' "$RELEASE_TAG" "$run_url" "${{ github.run_attempt }}" "$observed_at")"',
                 "fi",
             ]
         )
@@ -1847,10 +1849,7 @@ class VerifyReportRule(unittest.TestCase):
                 "primary=$number",
                 *check_workflows.RELEASE_KEY_LINES,
                 *check_workflows.RELEASE_IS_NEWER_LINES,
-                "best_reported=''",
-                "best_reported_attempt=1",
-                "best_resolved=''",
-                "best_resolved_attempt=1",
+                *check_workflows.RELEASE_BEST_LINES,
                 "reported_issue=''",
                 "reported_state=OPEN",
                 "for number in $numbers; do",
@@ -1863,19 +1862,17 @@ class VerifyReportRule(unittest.TestCase):
                 "  " + check_workflows.RELEASE_RESOLUTION_READ,
                 "  " + check_workflows.RELEASE_REPORT_KEY,
                 "  " + check_workflows.RELEASE_RESOLUTION_KEY,
-                '  reported=$(printf \'%s\\n\' "$reported_key" | awk \'{print $3}\')',
-                '  reported_attempt=$(printf \'%s\\n\' "$reported_key" | awk \'{print $4}\')',
-                '  if [ -z "$reported_attempt" ]; then reported_attempt=1; fi',
-                '  resolved=$(printf \'%s\\n\' "$resolved_key" | awk \'{print $3}\')',
-                '  resolved_attempt=$(printf \'%s\\n\' "$resolved_key" | awk \'{print $4}\')',
-                '  if [ -z "$resolved_attempt" ]; then resolved_attempt=1; fi',
-                '  if is_newer "$reported" "$reported_attempt" "$best_reported" "$best_reported_attempt"; then',
+                *["  " + line for line in check_workflows.RELEASE_REPORT_FIELDS_LINES],
+                *["  " + line for line in check_workflows.RELEASE_RESOLUTION_FIELDS_LINES],
+                '  if is_newer "$reported_at" "$reported" "$reported_attempt" "$best_reported_at" "$best_reported" "$best_reported_attempt"; then',
+                "    best_reported_at=$reported_at",
                 "    best_reported=$reported",
                 "    best_reported_attempt=$reported_attempt",
                 "    reported_issue=$number",
                 "    reported_state=$state",
                 "  fi",
-                '  if is_newer "$resolved" "$resolved_attempt" "$best_resolved" "$best_resolved_attempt"; then',
+                '  if is_newer "$resolved_at" "$resolved" "$resolved_attempt" "$best_resolved_at" "$best_resolved" "$best_resolved_attempt"; then',
+                "    best_resolved_at=$resolved_at",
                 "    best_resolved=$resolved",
                 "    best_resolved_attempt=$resolved_attempt",
                 "  fi",
@@ -1985,6 +1982,7 @@ class VerifyReportRule(unittest.TestCase):
         if reconcile is not None:
             reconcile_job["steps"][0]["run"] = reconcile
         return {
+            "run-name": check_workflows.VERIFY_RELEASE_RUN_NAME,
             "on": {"workflow_dispatch": {"inputs": inputs}},
             "jobs": {
                 "verify": {
@@ -2151,6 +2149,74 @@ class VerifyReportRule(unittest.TestCase):
             "prints no line when its lookup finds nothing",
         )
 
+    def test_a_report_diagnostic_that_names_a_same_title_pull_request_fails(self):
+        # A pull request with the exact title is not an issue the author test dropped;
+        # naming it as one blames the wrong filter and hides the real cause.
+        old = check_workflows.RELEASE_ISSUE_MISS_LOGINS
+        stale = old.replace(" and .pull_request == null", "")
+        self.assertNotEqual(stale, old)
+        self.assert_fails(
+            self.workflow(filing=self.filing().replace(old, stale)),
+            "prints no line when its lookup finds nothing",
+        )
+
+    def test_a_workflow_without_a_tagged_run_name_fails(self):
+        for value in (None, "Verify release", "Verify release ${{ inputs.tag }}"):
+            with self.subTest(value=value):
+                check_workflows.problems.clear()
+                data = self.workflow()
+                if value is None:
+                    data.pop("run-name")
+                else:
+                    data["run-name"] = value
+                self.assert_fails(data, "top-level run-name")
+
+    def test_a_failure_report_without_an_observation_time_fails(self):
+        script = self.filing().replace(
+            check_workflows.RELEASE_OBSERVED_AT + "\n", ""
+        )
+        self.assert_fails(
+            self.workflow(filing=script),
+            "observation time with the failure marker",
+        )
+
+    def test_a_failure_report_with_the_old_marker_format_fails(self):
+        script = self.filing().replace(
+            "<!-- failure-report: %s attempt=%s at=%s -->",
+            "<!-- failure-report: %s attempt=%s -->",
+        )
+        self.assert_fails(
+            self.workflow(filing=script),
+            "observation time with the failure marker",
+        )
+
+    def test_a_resolution_without_an_observation_time_fails(self):
+        script = self.closing().replace(
+            check_workflows.RELEASE_OBSERVED_AT + "\n", ""
+        )
+        self.assert_fails(
+            self.workflow(closing=script),
+            "observation time, so a delayed failure",
+        )
+
+    def test_a_reconcile_step_that_orders_by_run_id_only_fails(self):
+        stale = "\n".join(
+            [
+                "is_newer() {",
+                '[ -n "$1" ] && { [ -z "$3" ] || [ "$1" -gt "$3" ] || '
+                '{ [ "$1" -eq "$3" ] && [ "$2" -gt "$4" ]; }; }',
+                "}",
+            ]
+        )
+        script = self.reconcile().replace(
+            "\n".join(check_workflows.RELEASE_IS_NEWER_LINES), stale
+        )
+        self.assertNotEqual(script, self.reconcile())
+        self.assert_fails(
+            self.workflow(reconcile=script),
+            "by observation time, then run id and run attempt",
+        )
+
     def test_a_report_that_prints_the_miss_line_before_the_lookup_fails(self):
         # The line tests `$number`, so one placed above the lookup always reads an empty
         # value: it says the title was missing when the listing was never asked.
@@ -2204,7 +2270,9 @@ class VerifyReportRule(unittest.TestCase):
         )
 
     def test_a_record_step_without_a_resolution_marker_fails(self):
-        closing = self.closing().replace("<!-- resolution: %s attempt=%s -->", "closed")
+        closing = self.closing().replace(
+            "<!-- resolution: %s attempt=%s at=%s -->", "closed"
+        )
         self.assert_fails(
             self.workflow(closing=closing), "records no passing verification"
         )
@@ -4972,11 +5040,12 @@ gh() {
             json.dumps(page) for page in pages
         )
 
-    def report(self, run_id, attempt=1):
+    def report(self, run_id, attempt=1, at=None):
+        observed = "" if at is None else f" at={at}"
         return (
             "<!-- failure-report: "
             f"https://github.com/example/repo/actions/runs/{run_id} "
-            f"attempt={attempt} -->"
+            f"attempt={attempt}{observed} -->"
         )
 
     def passing(self, run_id):
@@ -4986,11 +5055,12 @@ gh() {
             "applied the release contract to the bytes GitHub serves."
         )
 
-    def resolution(self, run_id, attempt=1):
+    def resolution(self, run_id, attempt=1, at=None):
+        observed = "" if at is None else f" at={at}"
         return (
             "<!-- resolution: "
             f"https://github.com/example/repo/actions/runs/{run_id} "
-            f"attempt={attempt} -->"
+            f"attempt={attempt}{observed} -->"
         )
 
     def test_report_refreshes_each_app_login_for_the_exact_tag(self):
@@ -5010,6 +5080,15 @@ gh() {
                 printed = author or "no author"
                 self.assertIn(f"#42 by {printed}, and the author test dropped it\n", result)
                 self.assertTrue(result.endswith(f"create: --title\ntitle: {self.title}\n"))
+
+    def test_same_title_pull_request_is_not_named_as_a_rejected_author(self):
+        pull = self.issue(7, pull_request=True)
+        result = self.output("report", issues=[pull])
+        diagnostic, action, title = result.splitlines()
+        self.assertIn("no open issue has the title the lookup searched for", diagnostic)
+        self.assertNotIn("author test dropped it", diagnostic)
+        self.assertEqual(action, "create: --title")
+        self.assertEqual(title, f"title: {self.title}")
 
     def test_no_matching_title_escapes_the_log_but_preserves_the_filed_title(self):
         other_tag = self.issue(title=self.title.replace(self.TAG, "v1.0"))
@@ -5229,7 +5308,11 @@ gh() {
         result = self.execute("record")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "comment: 42\n")
-        self.assertIn(self.resolution(self.RUN_ID), result.comment_body)
+        self.assertRegex(
+            result.comment_body,
+            r"<!-- resolution: https://github\.com/example/repo/actions/runs/100 "
+            r"attempt=1 at=[0-9]+ -->",
+        )
         self.assertIn(self.TAG, result.comment_body)
 
     def test_record_records_resolution_on_closed_issue_when_no_issue_is_open(self):
@@ -5238,7 +5321,11 @@ gh() {
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "comment: 42\n")
-        self.assertIn(self.resolution(self.RUN_ID), result.comment_body)
+        self.assertRegex(
+            result.comment_body,
+            r"<!-- resolution: https://github\.com/example/repo/actions/runs/100 "
+            r"attempt=1 at=[0-9]+ -->",
+        )
         self.assertIn(self.TAG, result.comment_body)
 
     def test_record_writes_the_resolution_marker_the_reconcile_reads(self):
@@ -5341,6 +5428,37 @@ gh() {
             result,
             "run 100 reopens issue #42: failure 101 is newer than resolution 101\n"
             "reopen: 42\n",
+        )
+
+    def test_a_retry_of_an_older_run_reopens_against_a_newer_run_pass(self):
+        pages = [[("app/github-actions", self.resolution("102", at=200))]]
+        result = self.output(
+            "reconcile",
+            issues=[],
+            closed_issues=[self.issue()],
+            body=self.report("90", attempt=2, at=300),
+            pages=pages,
+        )
+        self.assertEqual(
+            result,
+            "run 100 reopens issue #42: failure 90 is newer than resolution 102\n"
+            "reopen: 42\n",
+        )
+
+    def test_a_newer_pass_ordered_by_time_closes_against_an_older_run_id(self):
+        pages = [[
+            ("app/github-actions", self.resolution("90", at=300)),
+            ("app/github-actions", self.report("102", at=200)),
+        ]]
+        result = self.output(
+            "reconcile",
+            body=self.report("99", at=100),
+            pages=pages,
+        )
+        self.assertEqual(
+            result,
+            "run 100 closes issue #42: resolution 90 is newer than failure 102\n"
+            "close: 42\n",
         )
 
     def test_newer_failure_on_a_closed_predecessor_keeps_the_open_successor_open(self):

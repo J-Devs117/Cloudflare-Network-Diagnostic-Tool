@@ -329,7 +329,8 @@ paginated REST API reads pinned as `RELEASE_ISSUE_LOOKUP`, `RELEASE_CLOSED_ISSUE
 `RELEASE_OPEN_NUMBERS` and `RELEASE_CLOSED_NUMBERS`; the jq filter drops pull requests,
 keeps only the exact tag title and three app logins, and the paginated read has no
 1,000-issue window. Its miss line is pinned as `RELEASE_ISSUE_MISS_LOGINS` and uses the
-same paginated open-issue read. A step that
+same paginated open-issue read, also dropping pull requests so a same-title pull request
+is not named as an issue the author test dropped. A step that
 files also prints, when its lookup keeps none, the login of the one open issue holding the
 title it searched for, and says that the author test dropped it: that test is a guess about
 how one login renders, and on 2026-12-14 the log named no form at all, so the next miss
@@ -654,14 +655,19 @@ red, or a release published by hand leaves a live release whose bytes nobody che
 nothing else here reads a tag's runs, so the trace was a red row in the Actions tab on a
 tag nobody opens again. `Tools/check-verify-release.py` lists the newest published
 releases, skips drafts and judges prereleases — their assets are served to users too — and
-fails a release with no `verify-release.yml` run created at or after its publish whose two
+fails a release with no `verify-release.yml` run created at or after its publish whose
+top-level `display_title` is `Verify release <tag>` for that exact tag and whose two
 verification jobs both concluded `success`, naming for each how many runs came after the
 publish and what they concluded, so a red verifier reads differently from a missing one.
-For a run whose workflow did not conclude `success`, it reads the run's jobs through the
-Actions API and accepts it only when both `verify` and `verify-windows` jobs concluded
-`success`, because a later report or reconcile failure — such as a failed issue-history
-read — can make the workflow unsuccessful after the bytes were checked. A jobs read that
-fails fails the audit closed, and `Tools/check-workflows.py` pins the two job names. It
+The `run-name` puts the tag in `display_title`, so a green run for another tag never
+counts. For a run whose workflow did not conclude `success`, it reads the run's jobs
+through the Actions API and accepts it only when both `verify` and `verify-windows` jobs
+concluded `success`, because a later report or reconcile failure — such as a failed
+issue-history read — can make the workflow unsuccessful after the bytes were checked. A
+jobs read that fails for a newer candidate keeps a known successful workflow run, and
+fails the audit closed only when no run proves verification; a read error on one release
+keeps the other releases' verdicts. `Tools/check-workflows.py` pins the tag-bound top-level
+`run-name` and the two job names. It
 never compares the run's ref with the tag: the verifier is dispatched on the default
 branch so a fixed one
 applies to a release already published. A release published before this audit existed is
@@ -1292,15 +1298,17 @@ replacing the single pending slot, so a later same-tag verification cannot cance
 pending reconcile and hide its green workflow conclusion from the release audit. For a
 tag that has an issue, every report and resolution is recorded before the reconcile job
 queues. The newest reconcile reads every open and closed app-authored issue with the tag
-title and compares the combined history by run id and then run attempt, closing every open
-issue when the newest resolution is newer than every failure, or reopening the closed
-issue holding the newest failure when it is newer than every resolution. A pass that
+title and compares the combined history by observation time, then run id and then run
+attempt, closing every open issue when the newest resolution is newer than every failure,
+or reopening the closed issue holding the newest failure when it is newer than every
+resolution. Each marker records the UTC epoch time observed by the reporting step; legacy
+markers without `at=` order with time zero. A pass that
 finds no issue records no resolution, so a delayed older failure can create an issue that
 stays open until a newer pass records one. The read counts failure reports marked
-`<!-- failure-report: <run url> attempt=<n> -->` and resolutions marked
-`<!-- resolution: <run url> attempt=<n> -->` separately, keeps only the exact app logins
-on the lookups and the comment read, and fails closed when any body, state or comments
-request fails. The open and closed issue lookups enumerate every issue in each state
+`<!-- failure-report: <run url> attempt=<n> at=<epoch> -->` and resolutions marked
+`<!-- resolution: <run url> attempt=<n> at=<epoch> -->` separately, keeps only the exact
+app logins on the lookups and the comment read, and fails closed when any body, state or
+comments request fails. The open and closed issue lookups enumerate every issue in each state
 through `gh api --paginate`, drop pull requests, and keep only the exact title and app
 logins, so the read is not bounded by `gh issue list --limit 1000`. The top-level
 concurrency group stays per run so verification and report runs are never replaced while

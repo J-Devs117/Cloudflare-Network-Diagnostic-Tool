@@ -5,8 +5,9 @@ The live read is exercised by `.github/workflows/verify-release-audit.yml`; this
 what that run would mean, so a rule cannot stop firing — or an unverified release start
 passing — without a `Validate` run saying so:
 
-- a release with a `verify-release.yml` run created after its publish that concluded
-  `success` passes, and the line names the run and both times;
+- a release with a `verify-release.yml` run for its exact tag, created after its publish,
+  that concluded `success` passes, and the line names the run and both times; a run for
+  another tag does not count, and a run's tag is read from its `display_title`;
 - a release with no run at all fails, and the line says so rather than naming a
   conclusion: "never asked" and "asked and failed" need different fixes;
 - a run created before the publish is not that release's verification, even when the API
@@ -77,13 +78,23 @@ def release(
     }
 
 
-def run(created=LATER, conclusion="success", status="completed", number=9):
+def run(
+    created=LATER,
+    conclusion="success",
+    status="completed",
+    number=9,
+    tag="v1.0.1",
+    display_title=None,
+):
     """One verifier run as the API lists it."""
     return {
         "id": number,
         "created_at": created,
         "conclusion": conclusion if status == "completed" else None,
         "status": status,
+        "display_title": (
+            f"Verify release {tag}" if display_title is None else display_title
+        ),
         "html_url": f"https://github.com/o/r/actions/runs/{number}",
     }
 
@@ -228,7 +239,7 @@ class Accepted(Audit, unittest.TestCase):
         status, out, err, _server = self.report(
             [
                 ("/releases", releases(release(tag="v2.0.0-rc.1", prerelease=True))),
-                ("/runs", runs(run())),
+                ("/runs", runs(run(tag="v2.0.0-rc.1"))),
             ]
         )
 
@@ -277,6 +288,91 @@ class Accepted(Audit, unittest.TestCase):
         self.assertEqual(0, status, err)
         self.assertIn("workflow concluded cancelled", out)
 
+    def test_a_green_run_for_another_tag_does_not_verify_the_release(self):
+        status, out, err, server = self.report(
+            [
+                ("/releases", releases(release())),
+                ("/runs", runs(run(tag="v1.0.2"))),
+            ]
+        )
+
+        self.assertEqual(1, status)
+        self.assertEqual("", out)
+        self.assertIn(
+            "FAIL: release v1.0.1 (published 2026-12-01T10:00:00Z) has no green "
+            "verification run created after it: no run of the verifier for this tag "
+            "was created after the publish",
+            err,
+        )
+        self.assertFalse([path for path in server.asked if "/jobs" in path], server.asked)
+
+    def test_successful_jobs_in_a_non_successful_wrong_tag_run_do_not_verify(self):
+        status, out, err, server = self.report(
+            [
+                ("/releases", releases(release())),
+                (
+                    "/actions/runs/12/jobs",
+                    jobs(
+                        job("Verify published assets"),
+                        job("Verify published assets (Windows)"),
+                    ),
+                ),
+                (
+                    "/runs",
+                    runs(run(LATER, "failure", number=12, display_title="Verify release v1.0.2")),
+                ),
+            ]
+        )
+
+        self.assertEqual(1, status)
+        self.assertEqual("", out)
+        self.assertIn("for this tag was created after the publish", err)
+        self.assertFalse([path for path in server.asked if "/jobs" in path], server.asked)
+
+    def test_a_jobs_read_failure_does_not_hide_a_known_green_workflow_run(self):
+        status, out, err, server = self.report(
+            [
+                ("/releases", releases(release())),
+                ("/actions/runs/11/jobs", {"message": "nope"}),
+                (
+                    "/runs",
+                    runs(
+                        run(LATER, "success", number=10),
+                        run(RED_THEN_GREEN, "failure", number=11),
+                    ),
+                ),
+            ]
+        )
+
+        self.assertEqual(0, status, err)
+        self.assertEqual("", err)
+        self.assertIn(
+            "ok release v1.0.1: verify-release.yml concluded success on "
+            "https://github.com/o/r/actions/runs/10",
+            out,
+        )
+        self.assertTrue(any("/actions/runs/11/jobs" in path for path in server.asked))
+
+    def test_a_failed_jobs_read_keeps_other_release_verdicts(self):
+        status, out, err, _server = self.report(
+            [
+                (
+                    "/releases",
+                    releases(release(), release("v1.0.0", "2026-11-01T09:00:00Z")),
+                ),
+                ("created=%3E%3D2026-12-01", runs(run(LATER, tag="v1.0.1"))),
+                (
+                    "created=%3E%3D2026-11-01",
+                    runs(run(LATER, "failure", number=20, tag="v1.0.0")),
+                ),
+                ("/actions/runs/20/jobs", {"message": "nope"}),
+            ]
+        )
+
+        self.assertEqual(1, status)
+        self.assertIn("ok release v1.0.1", out)
+        self.assertIn("no jobs list", err)
+
     def test_a_successful_workflow_run_costs_no_jobs_read(self):
         status, out, err, server = self.report(
             [
@@ -319,8 +415,8 @@ class Refused(Audit, unittest.TestCase):
         self.assertEqual(1, status)
         self.assertIn(
             "FAIL: release v1.0.1 (published 2026-12-01T10:00:00Z) has no green "
-            "verification run created after it: no run of the verifier was created "
-            "after the publish",
+            "verification run created after it: no run of the verifier for this tag "
+            "was created after the publish",
             err,
         )
         self.assertIn("gh workflow run verify-release.yml -f tag=v1.0.1", err)
@@ -398,7 +494,9 @@ class Refused(Audit, unittest.TestCase):
         )
 
         self.assertEqual(1, status)
-        self.assertIn("no run of the verifier was created after the publish", err)
+        self.assertIn(
+            "no run of the verifier for this tag was created after the publish", err
+        )
 
     def test_every_published_release_is_judged_on_its_own(self):
         status, out, err, _server = self.report(
@@ -407,7 +505,8 @@ class Refused(Audit, unittest.TestCase):
                     "/releases",
                     releases(release("v1.0.1"), release("v1.0.0", "2026-11-01T09:00:00Z")),
                 ),
-                ("/runs", runs(run())),
+                ("created=%3E%3D2026-12-01", runs(run(LATER, tag="v1.0.1"))),
+                ("created=%3E%3D2026-11-01", runs(run(LATER, tag="v1.0.0"))),
             ]
         )
 
@@ -425,7 +524,7 @@ class Refused(Audit, unittest.TestCase):
             # Newest release's read first, then the older one's: the fake answers the
             # newest with the green run and older with none, which is what a per-release
             # read looks like.
-            ("created=%3E%3D2026-12-01", runs(run())),
+            ("created=%3E%3D2026-12-01", runs(run(LATER, tag="v1.0.1"))),
             ("created=%3E%3D2026-11-01", runs()),
         ]
         status, out, err, _server = self.report(server_answers)
@@ -463,7 +562,7 @@ class Limit(Audit, unittest.TestCase):
                 "/releases",
                 releases(release("v1.1.0"), release("v1.0.0", "2026-11-01T09:00:00Z")),
             ),
-            ("/runs", runs(run())),
+            ("/runs", runs(run(tag="v1.1.0"))),
         ]
         status, out, err, _server = self.report(answers, argv=("--repo", "o/r", "--max-releases", "1"))
 
@@ -501,12 +600,15 @@ class Pages(Audit, unittest.TestCase):
         )
 
     def test_a_release_on_the_second_page_is_judged(self):
-        filler = [release(f"v1.0.{index}") for index in range(verify.PAGE_SIZE)]
+        filler = [
+            release(f"v1.0.{index}", draft=True, published=None)
+            for index in range(verify.PAGE_SIZE)
+        ]
         status, out, err, _server = self.report(
             [
                 ("page=2", releases(release("v0.9.0", "2026-10-01T08:00:00Z"))),
                 ("/releases", releases(*filler)),
-                ("/runs", runs(run())),
+                ("/runs", runs(run(tag="v0.9.0"))),
             ],
             # The release on page two is the hundred-and-first, so the default limit would
             # cut it off before it was judged: the case is about the read, not the limit.
