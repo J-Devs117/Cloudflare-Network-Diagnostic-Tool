@@ -365,7 +365,7 @@ def input_decoding(env):
     for label, command, server_env in servers:
         for description, chunks, expected in cases:
             stdout, stderr = stdin_session(command, server_env, chunks)
-            want = json.dumps(expected, indent=2, ensure_ascii=False)
+            want = '{\n  "k": "' + expected["k"] + '"\n}'
             expect(
                 export_content(stdout) == want and not stderr.strip(),
                 f"{label} reads {description} as UTF-8",

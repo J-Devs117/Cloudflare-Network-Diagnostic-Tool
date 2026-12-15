@@ -201,6 +201,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- `export_results` with `format: json` now renders numbers in Python the way Node's
+  `JSON.stringify` does: `1.0` is `1`, `1e16` is `10000000000000000`, and nested values
+  use the same rendering. Previously Python wrote `1.0` and `1e+16`, the last remaining
+  difference between the two servers' export output. `Tools/check-conformance.py` adds a
+  JSON numbers case with `check_json_numbers`, and `Tools/test_parity.py` includes floats
+  in its export corpus. Docs updated in `docs/Modules.md`, `docs/TROUBLESHOOTING.md`,
+  `docs/ROADMAP.md` and `docs/Export.md`.
 - `server/index.js` filtered DNS answers at dial time, so a name whose first answer was
   public and whose second was loopback could still start a TLS handshake at the refused
   address: a ClientHello carrying the URL's name left the process before the connected

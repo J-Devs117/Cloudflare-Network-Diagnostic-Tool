@@ -645,6 +645,46 @@ def js_json(value):
     raise TypeError(f"cannot render {type(value).__name__} as JSON")
 
 
+def js_pretty_json(value, level=0):
+    """Pretty JSON with two-space indentation, as `JSON.stringify(value, null, 2)` writes it.
+
+    `json.dumps` writes a float as `1.0` where `JSON.stringify` writes `1`, and `1e+16`
+    where it writes `10000000000000000`. Building the document from `js_string` and
+    `js_number` gives `format: json` the same number and string text as the Node server.
+    """
+    if value is None:
+        return "null"
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if isinstance(value, str):
+        return '"' + js_string(value) + '"'
+    if isinstance(value, (int, float)):
+        return js_number(value)
+    step = "  "
+    if isinstance(value, list):
+        if not value:
+            return "[]"
+        items = (",\n").join(
+            step * (level + 1) + js_pretty_json(item, level + 1) for item in value
+        )
+        return "[\n" + items + "\n" + step * level + "]"
+    if isinstance(value, dict):
+        if not value:
+            return "{}"
+        members = (",\n").join(
+            step * (level + 1)
+            + '"'
+            + js_string(key)
+            + '": '
+            + js_pretty_json(item, level + 1)
+            for key, item in value.items()
+        )
+        return "{\n" + members + "\n" + step * level + "}"
+    raise TypeError(f"cannot render {type(value).__name__} as JSON")
+
+
 REQUEST_LINE_TOO_LONG = object()
 
 
@@ -940,7 +980,7 @@ class DiagnosticServer:
         if not isinstance(results, dict):
             raise ValueError("results must be an object")
         if format == "json":
-            content = json.dumps(results, indent=2, ensure_ascii=False)
+            content = js_pretty_json(results)
         else:
             rows = ["name,value"]
             for key, value in results.items():

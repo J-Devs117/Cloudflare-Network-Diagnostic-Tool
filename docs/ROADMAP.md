@@ -17,8 +17,8 @@ reference and [Architecture](./Architecture.md) for the design.
 # 🚀 Near term
 
 ### Servers
-- Close the remaining differences the runtimes still impose: IDNA2003 vs UTS#46 for a few
-  characters, and JSON float rendering in `format: json` output
+- Close the last difference the runtimes still impose: IDNA2003 vs UTS#46 for a few
+  characters
 - Conformance tests per tool, including malformed input and offline behaviour, run
   in CI on both platforms
 

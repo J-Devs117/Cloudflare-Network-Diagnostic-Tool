@@ -146,6 +146,26 @@ CSV_FORMULA_EXPECTED = {
 # A guarded carriage return is quoted as well, so it sits inside one CSV line and
 # `splitlines()` cannot be used to read it back: the whole quoted cell is asserted.
 CSV_FORMULA_GUARDED_CR = "\"'\r=1+1\""
+JSON_NUMBERS_ID = 54
+# The JSON form of the numbers case: the servers must agree and the document must be
+# `JSON.stringify(value, null, 2)`, so a shared mistake (both writing `1.0` or both
+# dropping the indentation) cannot pass. These keys are not index names, so both
+# servers keep their insertion order.
+JSON_NUMBERS_EXPECTED = """{
+  "count": 2,
+  "trailing": 1230,
+  "tiny": 1e-7,
+  "e16": 10000000000000000,
+  "e21": 1e+21,
+  "negzero": 0,
+  "nested": {
+    "a": 1,
+    "list": [
+      0.5,
+      2
+    ]
+  }
+}"""
 DOH_REDIRECT_ID = 31
 DOH_UPGRADE_ID = 45
 DOH_IDENTITY_ID = 46
@@ -422,6 +442,9 @@ REQUESTS = [
     # it, while a string that only holds one further in is untouched and the row is still
     # quoted for its comma. `check_csv_formula` asserts every one of them.
     {"jsonrpc": "2.0", "id": CSV_FORMULA_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "csv", "results": {"=cmd": "v", "equals": "=1+1", "plus": "+1", "minus": "-1", "at": "@SUM(A1)", "tab": "\t=1+1", "cr": "\r=1+1", "safe": "a=b", "quoted": "=a, b"}}}},
+    # The same numbers in `format: json`: compare() proves the servers agree and
+    # check_json_numbers pins the exact indented document.
+    {"jsonrpc": "2.0", "id": JSON_NUMBERS_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "json", "results": {"count": 2, "trailing": 1230.0, "tiny": 1e-7, "e16": 1e16, "e21": 1e21, "negzero": -0.0, "nested": {"a": 1.0, "list": [0.5, 2]}}}}},
     # Served by the loopback fixture in main(); the port is filled in by payload().
     {"jsonrpc": "2.0", "id": 26, "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": f"http://127.0.0.1:{DOH_PORT_PLACEHOLDER}/doh/{DOH_CAP}"}}},
     {"jsonrpc": "2.0", "id": 27, "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": f"http://127.0.0.1:{DOH_PORT_PLACEHOLDER}/doh/{DOH_CAP + 1}"}}},
@@ -995,6 +1018,15 @@ def check_csv_numbers(label, normalized):
             fail(f"{label}: CSV row {key!r} kept a trailing .0: {rows.get(key)!r}")
 
 
+def check_json_numbers(label, normalized):
+    """The pretty JSON document must render numbers the way Node's `JSON.stringify` does."""
+    response = next((item for item in normalized if item.get("id") == JSON_NUMBERS_ID), None)
+    structured = ((response or {}).get("result") or {}).get("structuredContent") or {}
+    content = structured.get("content")
+    if content != JSON_NUMBERS_EXPECTED:
+        fail(f"{label}: JSON numbers rendered as {content!r}, expected {JSON_NUMBERS_EXPECTED!r}")
+
+
 def check_csv_formula(label, normalized):
     """A formula-shaped cell must be prefixed, not passed through to a spreadsheet.
 
@@ -1059,6 +1091,7 @@ def run_server(command, workdir, label, doh_fixture):
     check_doh_scope(label, normalized)
     check_hosts_name(label, normalized)
     check_csv_numbers(label, normalized)
+    check_json_numbers(label, normalized)
     check_csv_formula(label, normalized)
     return normalized
 

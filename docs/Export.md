@@ -9,6 +9,10 @@ Two formats are supported: `json` and `csv`.
 ## JSON
 
 `format: "json"` (the default) pretty-prints the object with two-space indentation.
+Both servers render values the way `JSON.stringify` renders them: numbers use their
+shortest round-tripping digits with no `.0` tail (`1.0` becomes `1`, `1e16` becomes
+`10000000000000000`), a boolean is `true` or `false`, `null` stays `null`, and strings use
+JSON escaping. The two servers therefore produce the same document.
 
 ```json
 {"jsonrpc":"2.0","id":2,"method":"tools/call",

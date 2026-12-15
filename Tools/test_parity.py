@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Differential test: both servers must answer a randomized corpus identically.
 
-`Tools/check-conformance.py` pins 39 hand-written cases. That catches drift in the
+`Tools/check-conformance.py` pins 40 hand-written cases. That catches drift in the
 behaviour someone thought to list, and nothing else. This drives both servers with a
 seeded random corpus plus a fixed set of edge cases and fails on any difference in the
 JSON-RPC responses, so validation rules, error wording, argument defaults, protocol
@@ -179,6 +179,8 @@ RESULTS = [
     {}, {"a": 1}, {"note": "a, b"}, {"line": "a\r\nb"}, {"quote": 'a "b"'},
     {"accent": "héllo"}, {"emoji": "🙂"}, {"none": None}, {"empty": ""},
     {"nested": {"hosts": ["1.1.1.1", "8.8.8.8"]}}, {"count": 2},
+    {"count": 2, "trailing": 1230.0, "half": 0.5, "tiny": 1e-7, "e16": 1e16,
+     "e21": 1e21, "negzero": -0.0, "nested": {"a": 1.0, "list": [1.0, 2]}},
     [1, 2], "text", 42, None, True,
 ]
 
@@ -219,7 +221,7 @@ EDGE_MESSAGES = [
     [{}],
     {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "dns_check"}},
     {"jsonrpc": "2.0", "id": "id", "method": "tools/call", "params": {"name": 42}},
-    {"jsonrpc": "2.0", "id": "id", "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "json", "results": {"accent": "héllo"}}}},
+    {"jsonrpc": "2.0", "id": "id", "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "json", "results": {"accent": "héllo", "trailing": 1230.0, "tiny": 1e-7, "e16": 1e16, "e21": 1e21, "negzero": -0.0, "nested": {"a": 1.0}}}}},
     {"jsonrpc": "2.0", "id": "id", "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "csv", "results": {"accent": "héllo", "emoji": "🙂"}}}},
     {"jsonrpc": "2.0", "id": "id", "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "json", "results": None}}},
     {"jsonrpc": "2.0", "id": "id", "method": "tools/call", "params": {"name": "export_results", "arguments": None}},

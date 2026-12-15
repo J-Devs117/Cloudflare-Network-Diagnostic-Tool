@@ -146,10 +146,10 @@ A tool that completes but fails returns a normal result with
 
 | Behaviour | Node | Python |
 |---|---|---|
-| `format: json` holding a float | `JSON.stringify`, so `1.0` renders as `1` | `json.dumps`, so `1.0` renders as `1.0` |
 | `dns_check` with `ß` or `ς` | UTS#46: `xn--fa-hia.test`, `xn--3xa.test` | IDNA2003: `fass.test`, `xn--4xa.test` |
 
-Timestamps are not a difference: both servers stamp results
+`export_results` matches on both servers in both formats, including numbers. Timestamps
+are not a difference either: both servers stamp results
 `YYYY-MM-DDTHH:MM:SS.mmmZ` (UTC, milliseconds), `doh_test` echoes the `url` exactly as
 supplied on both (`https://host` keeps no trailing slash), and `dns_check` addresses are
 de-duplicated and sorted on both.
