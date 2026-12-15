@@ -381,6 +381,12 @@ SCHEDULE_SINCE = {
 # stops creating runs is reported nowhere at all. A removed one leaves this watch nothing to
 # age, which is why `Tools/check-workflows.py` holds it to a cron that fires at least weekly.
 CODEQL_WORKFLOW = "codeql.yml"
+# The pin audit and the pull-request review that runs the same pin checks on a candidate
+# tree. A rollback pull request that removes a bad pin makes Pin audit stale on `main` and
+# cannot refresh `main` before it merges; a passing Pin review on that pull request's head
+# is the proof that the merged tree passes, so the merge can land and refresh `main`.
+PIN_AUDIT = "pin-audit.yml"
+PIN_REVIEW = "pin-review.yml"
 # How much later than its own cron a delivered slot may be before the run is called
 # missing: a day. Measured here, a slot arrives hours late at best — the weekly scan's two
 # runs came 5h53m and 5h25m after their Friday — and a whole dropped slot of a daily cron
@@ -1487,6 +1493,19 @@ def runs_url(repo, workflow, ref):
     )
 
 
+def review_runs_url(repo, sha):
+    """The one-request lookup for a successful Pin review run on a pull request head.
+
+    The rollback exception is scoped to a pull request's own head commit: a success on
+    another ref cannot stand in for `main`, and only the candidate tree about to land is
+    what that merge will turn into `main`.
+    """
+    return (
+        f"https://api.github.com/repos/{repo}/actions/workflows/{PIN_REVIEW}/runs"
+        f"?head_sha={sha}&status=success&per_page=1"
+    )
+
+
 def schedule_runs_url(repo, workflow=NIGHTLY_WORKFLOW):
     """The newest run a workflow's own `schedule` created, whatever its conclusion.
 
@@ -2026,6 +2045,33 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             state, message = verdict(
                 name, newest_success(body), moment_now, args.max_age_hours
             )
+            # A rollback pull request can remove the bad pin that made Pin audit stale on
+            # `main`, but required Validate still reads `main`'s last success. On a pull
+            # request only, accept a successful Pin review on its head as proof that the
+            # merged tree passes: the merge's push runs Pin audit on the repaired `main`.
+            if (
+                state is False
+                and name == PIN_AUDIT
+                and not args.dispatch_stale
+                and os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+                and os.environ.get("GITHUB_HEAD_SHA")
+            ):
+                head = os.environ["GITHUB_HEAD_SHA"]
+                review_body, review_problem = (request or ask)(
+                    review_runs_url(args.repo, head), token
+                )
+                if (
+                    review_problem is None
+                    and isinstance(review_body, dict)
+                    and newest_success(review_body) is not None
+                ):
+                    state = True
+                    message = (
+                        f"{name} last succeeded on {MAIN} more than the "
+                        f"{args.max_age_hours:g}h bound ago, but {PIN_REVIEW} passed on "
+                        f"this pull request's head {head[:7]}: the merge runs Pin audit "
+                        f"on {MAIN}"
+                    )
         # The count the documentation points at instead of writing down, asked for every
         # audit on every judged run and printed whatever the audit's own state is: it
         # records what the trigger has done rather than judging the audit. An answer that

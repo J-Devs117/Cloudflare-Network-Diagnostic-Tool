@@ -441,6 +441,7 @@ ACTIONS_CONTEXT = (
     "GITHUB_EVENT_NAME",
     "GITHUB_REF",
     "GITHUB_SHA",
+    "GITHUB_HEAD_SHA",
     "GITHUB_STEP_SUMMARY",
 )
 
@@ -4205,6 +4206,67 @@ class Merges(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual(err, "")
         self.assertNotIn("tip of main", out)
+
+
+class Rollback(unittest.TestCase):
+    """A rollback pull request whose Pin review passed while Pin audit is stale on main."""
+
+    HEAD = "c" * 40
+    PR = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_HEAD_SHA": HEAD}
+
+    def test_a_passing_pin_review_on_the_pr_head_excuses_a_stale_pin_audit(self):
+        status, out, err = run_main(
+            request=replies(
+                healthy(
+                    **{
+                        "pin-audit.yml": (answer(40), None),
+                        "pin-review.yml/runs?head_sha": (answer(1), None),
+                    }
+                )
+            ),
+            environ=self.PR,
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(err, "")
+        self.assertIn(
+            "ok pin-audit.yml last succeeded on main more than the 36h bound ago, "
+            f"but pin-review.yml passed on this pull request's head {self.HEAD[:7]}",
+            out,
+        )
+        self.assertIn("4 of 4 audit(s) fresh, 0 stale, 0 unknown", out)
+
+    def test_a_stale_pin_audit_without_a_passing_pin_review_still_fails(self):
+        status, out, err = run_main(
+            request=replies(
+                healthy(
+                    **{
+                        "pin-audit.yml": (answer(40), None),
+                        "pin-review.yml/runs?head_sha": (counted(0), None),
+                    }
+                )
+            ),
+            environ=self.PR,
+        )
+        self.assertEqual(status, 1)
+        self.assertIn("FAIL: pin-audit.yml last succeeded 40.0h ago", err)
+        self.assertIn("3 of 4 audit(s) fresh, 1 stale, 0 unknown", out)
+
+    def test_a_passing_pin_review_does_not_excuse_a_stale_pin_audit_off_a_pr(self):
+        def request(url, token=None):
+            if "pin-review.yml" in url:
+                raise AssertionError(f"only a pull request may use this excuse: {url}")
+            return replies(healthy(**{"pin-audit.yml": (answer(40), None)}))(url, token)
+
+        status, _, err = run_main(
+            request=request,
+            environ={
+                "GITHUB_EVENT_NAME": "push",
+                "GITHUB_REF": "refs/heads/main",
+                "GITHUB_SHA": SKIPPED,
+            },
+        )
+        self.assertEqual(status, 1)
+        self.assertIn("FAIL: pin-audit.yml last succeeded 40.0h ago", err)
 
 
 if __name__ == "__main__":

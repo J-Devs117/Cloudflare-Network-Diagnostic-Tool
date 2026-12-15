@@ -67,7 +67,8 @@ jobs:
       # pull request is judged from its merge base, a push from the tip it replaces. It
       # only reads the diff, so the job reports a result either way: when nothing under
       # `.github/workflows/` changed, the audit steps are skipped and the check passes over
-      # pins that are already what the tree has.
+      # pins that are already what the tree has. A deletion counts too, so a rollback that
+      # removes a workflow is audited on the tree it would leave.
       - name: Check whether the change touches a workflow
         id: changed
         env:
@@ -87,12 +88,12 @@ jobs:
               base=''
             fi
             if [ -n "$base" ]; then
-              changed=$(git diff --name-only --diff-filter=ACMR "$base" "$PUSH_HEAD" -- '.github/workflows/**')
+              changed=$(git diff --name-only --diff-filter=ACMRD "$base" "$PUSH_HEAD" -- '.github/workflows/**')
             else
               changed=$(git ls-tree -r --name-only "$PUSH_HEAD" -- '.github/workflows')
             fi
           else
-            changed=$(git diff --name-only --diff-filter=ACMR "$PR_BASE...$PR_HEAD" -- '.github/workflows/**')
+            changed=$(git diff --name-only --diff-filter=ACMRD "$PR_BASE...$PR_HEAD" -- '.github/workflows/**')
           fi
           if [ -n "$changed" ]; then
             echo 'workflows=true' >> "$GITHUB_OUTPUT"
