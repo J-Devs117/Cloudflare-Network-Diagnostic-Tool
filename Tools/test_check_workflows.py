@@ -3066,6 +3066,14 @@ class ScheduledAuditRule:
         if closer is not False:
             steps.append(self.closer() if closer is True else closer)
         job = {"runs-on": "ubuntu-latest", "steps": steps}
+        serial_group = check_workflows.ISSUE_BODY_JOB_GROUPS.get(
+            self.AUDIT["workflow"]
+        )
+        if serial_group is not None:
+            job["concurrency"] = {
+                "group": serial_group,
+                "cancel-in-progress": False,
+            }
         if timeout is not None:
             job["timeout-minutes"] = timeout
         if title is None:
@@ -3116,6 +3124,37 @@ class ScheduledAuditRule:
         )
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         self.assertEqual(self.failures(data), [])
+
+    def serial_group(self):
+        """The audit's fixed group; skip when this audit has no shared issue body."""
+        group = check_workflows.ISSUE_BODY_JOB_GROUPS.get(self.AUDIT["workflow"])
+        if group is None:
+            self.skipTest("this audit does not replace a shared issue body")
+        return group
+
+    def test_an_issue_body_audit_requires_the_fixed_concurrency_group(self):
+        self.serial_group()
+        data = self.workflow(env=self.token())
+        del data["jobs"]["audit"]["concurrency"]
+        self.assert_fails(data, "does not set job-level concurrency.group")
+
+    def test_an_issue_body_audit_rejects_a_per_run_concurrency_group(self):
+        group = self.serial_group()
+        data = self.workflow(env=self.token())
+        data["jobs"]["audit"]["concurrency"]["group"] = group + "-${{ github.run_id }}"
+        self.assert_fails(data, "does not set job-level concurrency.group")
+
+    def test_an_issue_body_audit_must_not_cancel_a_running_edit(self):
+        self.serial_group()
+        data = self.workflow(env=self.token())
+        data["jobs"]["audit"]["concurrency"]["cancel-in-progress"] = True
+        self.assert_fails(data, "does not set `cancel-in-progress: false`")
+
+    def test_an_issue_body_audit_must_set_cancel_in_progress_false(self):
+        self.serial_group()
+        data = self.workflow(env=self.token())
+        del data["jobs"]["audit"]["concurrency"]["cancel-in-progress"]
+        self.assert_fails(data, "does not set `cancel-in-progress: false`")
 
     def test_missing_file_fails(self):
         problems = self.failures(None)

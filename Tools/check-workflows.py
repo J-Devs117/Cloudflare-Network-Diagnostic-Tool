@@ -660,6 +660,14 @@ RULESET_AUDIT_SCRIPT = "Tools/check-ruleset.py"
 # copies need one check that asks the schema rather than the tree.
 KEY_AUDIT_WORKFLOW = "key-drift-audit.yml"
 KEY_AUDIT_SCRIPT = "Tools/check-workflow-keys.py"
+# The scheduled audits whose failure reporter replaces the issue body in place. Their
+# audit job serializes per issue with cancel-in-progress: false, so two runs cannot both
+# read the same body and let the older edit replace newer findings; GitHub has no
+# conditional issue edit. Each group is the one fixed group for that audit's issue.
+ISSUE_BODY_JOB_GROUPS = {
+    RULESET_AUDIT_WORKFLOW: "ruleset-audit-issue",
+    VERIFY_AUDIT_WORKFLOW: "verify-release-audit-issue",
+}
 # The third scheduled audit: the checks required on `main`, judged against its tip, which
 # no other run watches once a pull request has merged.
 MAIN_HEALTH_WORKFLOW = "main-health-audit.yml"
@@ -4824,6 +4832,11 @@ past 65,536 characters is refused with a 422 that files nothing.
     to sit inside the branch that comparison opens, since a step can keep the comparison,
     leave its branch empty and write beside it.
 
+    An audit whose failure reporter replaces the issue body in place must also set a
+    job-level concurrency group named by `ISSUE_BODY_JOB_GROUPS`, with
+    `cancel-in-progress: false`, so two overlapping runs cannot both read the same body
+    and let the older edit replace the newer findings.
+
     Either way the body has to be written before it is posted, and the rule holds that
     on its own: every `--body-file` the reporter hands `gh` must name a file the same
     step redirects to *earlier in the script*, since a name nothing writes — or one
@@ -4884,6 +4897,35 @@ past 65,536 characters is refused with a 422 that files nothing.
     jobs = data.get("jobs")
     if not isinstance(jobs, dict) or not jobs:
         return fail(f"{label} has no jobs mapping, so the audit cannot be checked")
+
+    serial_group = ISSUE_BODY_JOB_GROUPS.get(audit["workflow"])
+    if serial_group is not None:
+        for name, job in jobs.items():
+            if not isinstance(job, dict):
+                continue
+            edits_issue = any(
+                isinstance(step, dict)
+                and "gh issue" in str(step.get("run") or "")
+                for step in job.get("steps") or ()
+            )
+            if not edits_issue:
+                continue
+            concurrency = job.get("concurrency")
+            if (
+                not isinstance(concurrency, dict)
+                or concurrency.get("group") != serial_group
+            ):
+                fail(
+                    f"{label}: job {name!r} does not set job-level concurrency.group "
+                    f"{serial_group!r}, so overlapping runs can both edit the same "
+                    "issue body and an older edit can replace newer findings"
+                )
+            elif concurrency.get("cancel-in-progress") is not False:
+                fail(
+                    f"{label}: job {name!r} does not set `cancel-in-progress: false`, "
+                    "so a newer run cancels an edit already in progress and can lose "
+                    "the report it was writing"
+                )
 
     invocation = audit_invocation(audit["script"])
     auditing = 0
