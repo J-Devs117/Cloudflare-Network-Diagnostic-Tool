@@ -62,13 +62,15 @@ All diagnostics use the standard library or the operating system's utilities:
 
 ## Hosting
 
-The MCP tools stay on Cloudflare. On 2026-12-15 Vercel was considered as a second host
-for the same tools behind an HTTP endpoint and was turned down, for four reasons:
+The MCP servers run locally over stdio and are not hosted. On 2026-12-15 Vercel was
+considered as a host for a proposed HTTP endpoint that would expose the same tools, and
+it was turned down for four reasons:
 
 - This repository already deploys to Cloudflare. `infra/main-health-dispatch` runs on a
   cron there, and [docs/Workers-Builds.md](./Workers-Builds.md) covers the two accounts.
 - An account already answers `/api/dns`, `/api/ssl`, `/api/http` and `/api/health` with
-  real diagnostics, so an HTTP endpoint has a host and a hostname to reuse.
+  real diagnostics, so the proposed HTTP endpoint would have a host and a hostname to
+  reuse.
 - One toolchain: `wrangler`, one login, one set of secrets. Vercel adds a second account,
   a second token set and a second deploy path, and brings no tool the stack lacks.
 - Every tool waits on the network rather than the CPU, and Workers bill CPU time per
@@ -76,7 +78,7 @@ for the same tools behind an HTTP endpoint and was turned down, for four reasons
   Vercel's Hobby plan is also for non-commercial use only, and this repository has a
   `LICENSE` and a release process.
 
-`trace_route` is out of scope for a hosted endpoint either way. It starts the system's
+`trace_route` is out of scope for either hosted option. It starts the system's
 `traceroute`, which Workers cannot do at all and a Vercel function has no program for. A
 hosted endpoint would report it as `unavailable`; the stdio servers keep it.
 
