@@ -396,6 +396,26 @@ def check_public_numeric_spelling():
 TIMESTAMP_FORMAT = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\Z")
 TIMESTAMP_PLACEHOLDER = "<timestamp>"
 
+# A payload nested past the shared export cap (100 levels) and one exactly at it. Nested
+# by a loop so the depth is counted, not typed out. Without the cap Python's recursive
+# writer raised where Node's answered; with it both must refuse alike and still export
+# the deepest payload that fits.
+EXPORT_DEEP_ID = 56
+EXPORT_EDGE_ID = 57
+EXPORT_DEPTH = 100
+EXPORT_DEEP_MESSAGE = f"results is nested deeper than {EXPORT_DEPTH} levels"
+
+
+def nested_payload(depth):
+    """`{"a": {"a": ...}}` nested exactly `depth` levels, the way an exported result can be."""
+    value = {}
+    for _ in range(depth - 1):
+        value = {"a": value}
+    return value
+
+
+EXPORT_EDGE_CONTENT = json.dumps(nested_payload(EXPORT_DEPTH), indent=2)
+
 REQUESTS = [
     {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
     {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
@@ -436,6 +456,10 @@ REQUESTS = [
     # it, while a string that only holds one further in is untouched and the row is still
     # quoted for its comma. `check_csv_formula` asserts every one of them.
     {"jsonrpc": "2.0", "id": CSV_FORMULA_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "csv", "results": {"=cmd": "v", "equals": "=1+1", "plus": "+1", "minus": "-1", "at": "@SUM(A1)", "tab": "\t=1+1", "cr": "\r=1+1", "safe": "a=b", "quoted": "=a, b"}}}},
+    # An exported payload past the 100-level cap is refused with the shared message, while
+    # one exactly at it still exports, identically on both servers (`check_export_depth`).
+    {"jsonrpc": "2.0", "id": EXPORT_DEEP_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "json", "results": nested_payload(EXPORT_DEPTH + 1)}}},
+    {"jsonrpc": "2.0", "id": EXPORT_EDGE_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "json", "results": nested_payload(EXPORT_DEPTH)}}},
     # Served by the loopback fixture in main(); the port is filled in by payload().
     {"jsonrpc": "2.0", "id": 26, "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": f"http://127.0.0.1:{DOH_PORT_PLACEHOLDER}/doh/{DOH_CAP}"}}},
     {"jsonrpc": "2.0", "id": 27, "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": f"http://127.0.0.1:{DOH_PORT_PLACEHOLDER}/doh/{DOH_CAP + 1}"}}},
@@ -957,6 +981,23 @@ def check_hosts_name(label, normalized):
         fail(f"{label}: localhost returned {actual!r} with status {structured.get('status')!r}, expected the hosts-file answer {expected}")
 
 
+def check_export_depth(label, normalized):
+    """The export depth cap is one answer, and the deepest allowed payload still exports.
+
+    Both servers agreeing is not enough: the refused depth is asserted from the shared
+    message, and the accepted one from the exact document, so two servers sharing a wrong
+    cap fail here as well.
+    """
+    deep = next((item for item in normalized if item.get("id") == EXPORT_DEEP_ID), None)
+    message = ((deep or {}).get("error") or {}).get("message")
+    if message != EXPORT_DEEP_MESSAGE:
+        fail(f"{label}: an export nested past the cap returned {json.dumps(deep)[:200]}, expected {EXPORT_DEEP_MESSAGE!r}")
+    edge = next((item for item in normalized if item.get("id") == EXPORT_EDGE_ID), None)
+    structured = ((edge or {}).get("result") or {}).get("structuredContent") or {}
+    if structured.get("status") != "ok" or structured.get("content") != EXPORT_EDGE_CONTENT:
+        fail(f"{label}: an export nested exactly at the cap returned {json.dumps(structured)[:200]}")
+
+
 def check_doh_redirect(label, normalized):
     """A redirect must come back as its status, not be followed to its target."""
     response = next((item for item in normalized if item.get("id") == DOH_REDIRECT_ID), None)
@@ -1074,6 +1115,7 @@ def run_server(command, workdir, label, doh_fixture):
     check_hosts_name(label, normalized)
     check_csv_numbers(label, normalized)
     check_csv_formula(label, normalized)
+    check_export_depth(label, normalized)
     return normalized
 
 

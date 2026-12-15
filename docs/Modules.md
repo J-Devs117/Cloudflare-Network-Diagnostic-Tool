@@ -216,7 +216,10 @@ latency, WARP status or location data feeds into this value.
 ## export_results
 
 Formats a caller-supplied result object. It never writes files — the formatted text
-is returned in `content`. See [Export](./Export.md).
+is returned in `content`. See [Export](./Export.md). A `results` object nested deeper
+than 100 levels is refused with a JSON-RPC error, the same depth cap a DoH body gets, so
+neither runtime's JSON writer reaches its own recursion limit; the deepest accepted
+payload still exports identically on both servers.
 
 ---
 

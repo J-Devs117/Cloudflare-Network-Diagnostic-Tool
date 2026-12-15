@@ -33,6 +33,10 @@ REQUEST_LINE_MESSAGE = "request line exceeded 1 MiB limit"
 # deeply nested document cannot exhaust the parser's stack (both servers cap it, so the
 # same body gets the same answer).
 MAX_DOH_JSON_DEPTH = 100
+# An exported payload nested past this is refused with one message from both servers: a
+# recursive writer would otherwise stop at its own runtime's limit and answer differently.
+MAX_EXPORT_DEPTH = 100
+EXPORT_DEEP_MESSAGE = f"results is nested deeper than {MAX_EXPORT_DEPTH} levels"
 DNS_INVALID = "domain is not a valid hostname"
 # The resolver's own wording is platform- and locale-specific: `getaddrinfo` says
 # "Name or service not known" where c-ares says `queryA ENOTFOUND …`. One message for
@@ -539,6 +543,25 @@ def json_bracket_depth(text):
     return deepest
 
 
+def export_too_deep(value):
+    """True when dicts or lists in `value` nest past the export cap.
+
+    An exported payload is capped at the same depth as a DoH body, and this walk is
+    iterative so a payload past the cap is answered with the shared message instead of
+    overflowing a recursive walker before the cap is seen.
+    """
+    stack = [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if depth > MAX_EXPORT_DEPTH:
+            return True
+        children = item.values() if isinstance(item, dict) else item
+        for child in children:
+            if isinstance(child, (dict, list)):
+                stack.append((child, depth + 1))
+    return False
+
+
 def reject_json_constant(name):
     """Refuse `NaN` and `Infinity`, the literals JSON does not have.
 
@@ -966,6 +989,8 @@ class DiagnosticServer:
             results = {}
         if not isinstance(results, dict):
             raise ValueError("results must be an object")
+        if export_too_deep(results):
+            raise ValueError(EXPORT_DEEP_MESSAGE)
         if format == "json":
             content = json.dumps(results, indent=2, ensure_ascii=False)
         else:

@@ -211,6 +211,11 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- `export_results` now refuses a `results` object nested deeper than 100 levels with one
+  message on both servers, the same depth cap a DoH body gets. Without it Python's
+  recursive `json.dumps` raised at its own limit while Node's `JSON.stringify` answered,
+  so the same call got two answers. `Tools/check-conformance.py` pins the refused depth,
+  the deepest accepted one and the identical exported text.
 - `server/index.js` filtered DNS answers at dial time, so a name whose first answer was
   public and whose second was loopback could still start a TLS handshake at the refused
   address: a ClientHello carrying the URL's name left the process before the connected

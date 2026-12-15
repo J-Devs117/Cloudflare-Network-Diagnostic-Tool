@@ -25,6 +25,10 @@ const REQUEST_LINE_MESSAGE = 'request line exceeded 1 MiB limit';
 // deeply nested document cannot exhaust the parser's stack (both servers cap it, so the
 // same body gets the same answer).
 const MAX_DOH_JSON_DEPTH = 100;
+// An exported payload nested past this is refused with one message from both servers: a
+// recursive writer would otherwise stop at its own runtime's limit and answer differently.
+const MAX_EXPORT_DEPTH = 100;
+const EXPORT_DEEP_MESSAGE = `results is nested deeper than ${MAX_EXPORT_DEPTH} levels`;
 // The whole request, connect and headers included; the same deadline server/index.py runs.
 const DOH_TIMEOUT_MS = 5000;
 // One message, and the same string in server/index.py, for a request over its deadline.
@@ -136,6 +140,21 @@ const jsonBracketDepth = (text) => {
     }
   }
   return deepest;
+};
+
+// True when objects or arrays in `value` nest past the export cap, walked without
+// recursion so a payload far past it is refused with the shared message rather than
+// overflowing the walk.
+const exportTooDeep = (value) => {
+  const stack = [[value, 1]];
+  while (stack.length) {
+    const [item, depth] = stack.pop();
+    if (depth > MAX_EXPORT_DEPTH) return true;
+    for (const child of Object.values(item)) {
+      if (child !== null && typeof child === 'object') stack.push([child, depth + 1]);
+    }
+  }
+  return false;
 };
 
 // `slice` counts UTF-16 units, so it can cut an emoji in half and leave an unpaired
@@ -501,6 +520,7 @@ class DiagnosticServer {
     // `results: null` means "nothing to export", the same as omitting it.
     if (results === null) results = {};
     if (typeof results !== 'object' || Array.isArray(results)) throw new TypeError('results must be an object');
+    if (exportTooDeep(results)) throw new TypeError(EXPORT_DEEP_MESSAGE);
     let content;
     if (format === 'json') {
       content = JSON.stringify(results, null, 2);
