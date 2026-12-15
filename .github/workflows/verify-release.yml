@@ -361,5 +361,13 @@ jobs:
               printf 'run %s reported on issue #%s after this pass started, so the issue stays open\n' "$reported" "$number"
             else
               gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again as of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, so both jobs applied the release contract to the bytes GitHub serves. The next failure opens this again."
+              # A failing run for this tag can append its report between the read above
+              # and this close, and the close would hide it. Read the comments again and
+              # reopen the issue when a run newer than this one is named.
+              comments=$(gh api --paginate "repos/$GH_REPO/issues/$number/comments" --jq '.[].body')
+              reported=$(printf '%s\n' "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+              if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+                gh issue reopen "$number" --comment "Run $reported reported a failure for $RELEASE_TAG after this pass read the issue, so the issue stays open."
+              fi
             fi
           fi

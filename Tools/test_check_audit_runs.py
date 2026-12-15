@@ -806,20 +806,39 @@ class Reading(unittest.TestCase):
         body["total_count"] = 0
         self.assertIsNotNone(check_audit_runs.newest_success(body))
 
+    def test_a_fork_run_is_not_this_repository_s_success(self):
+        # `branch=main` matches a fork's pull request branch of that name as well as this
+        # repository's `main`: the fork's success is skipped, and the next run is read.
+        body = {
+            "total_count": 2,
+            "workflow_runs": [
+                {
+                    "head_repository": {"full_name": "someone/Cloudflare-Network-Diagnostic-Tool"},
+                    "updated_at": ago(2),
+                },
+                {
+                    "head_repository": {"full_name": "owner/name"},
+                    "updated_at": ago(400),
+                },
+            ],
+        }
+        run = check_audit_runs.newest_success(body, "owner/name")
+        self.assertEqual(check_audit_runs.moment_of(run), NOW - timedelta(hours=400))
+
     def test_the_last_success_is_read_on_main(self):
         # The push and `schedule` triggers fire on `main`, so a success on another ref is
         # not freshness for them: the lookup asks for that branch alone.
         self.assertEqual(
             check_audit_runs.runs_url("owner/name", "pin-audit.yml", "main"),
             "https://api.github.com/repos/owner/name/actions/workflows/pin-audit.yml"
-            "/runs?branch=main&status=success&per_page=1",
+            "/runs?branch=main&status=success&per_page=100",
         )
 
     def test_the_last_success_is_read_on_the_ref_it_is_asked_about(self):
         self.assertEqual(
             check_audit_runs.runs_url("owner/name", "pin-audit.yml", "release"),
             "https://api.github.com/repos/owner/name/actions/workflows/pin-audit.yml"
-            "/runs?branch=release&status=success&per_page=1",
+            "/runs?branch=release&status=success&per_page=100",
         )
 
     def test_the_conclusion_time_is_preferred_over_the_trigger(self):
@@ -1056,7 +1075,7 @@ class Running(unittest.TestCase):
         for name in ("pin-audit.yml", "ruleset-audit.yml", "main-health-audit.yml"):
             self.assertIn(
                 "https://api.github.com/repos/owner/name/actions/workflows/"
-                f"{name}/runs?branch=main&status=success&per_page=1",
+                f"{name}/runs?branch=main&status=success&per_page=100",
                 urls,
             )
             self.assertIn(
@@ -1427,7 +1446,7 @@ class Weekly(unittest.TestCase):
     # The watchdog ages the workflow's newest success of any trigger, on the judged branch:
     # a dispatch re-reads the same code as a cron run, so it is a repair rather than a run
     # that leaves the line red.
-    LOOKUP = "codeql.yml/runs?branch=main&status=success&per_page=1"
+    LOOKUP = "codeql.yml/runs?branch=main&status=success&per_page=100"
 
     def weekly(self, **overrides):
         answers = {
@@ -3138,7 +3157,10 @@ class Dispatching(unittest.TestCase):
             "one last-success lookup per audit and one for the weekly scan",
         )
         self.assertEqual(
-            sum("per_page=10" in url and "event=" not in url for url in self.asked),
+            sum(
+                url.endswith("per_page=10") and "event=" not in url
+                for url in self.asked
+            ),
             1,
             "one dedupe lookup, for the audit that turned out to be stale",
         )
@@ -3870,7 +3892,7 @@ class Dispatching(unittest.TestCase):
         )
         self.assertIn(
             "https://api.github.com/repos/owner/name/actions/workflows/"
-            "codeql.yml/runs?branch=release&status=success&per_page=1",
+                            "codeql.yml/runs?branch=release&status=success&per_page=100",
             self.urls,
         )
         self.assertIn("record codeql.yml's `schedule` last fired 200.0h ago", out)

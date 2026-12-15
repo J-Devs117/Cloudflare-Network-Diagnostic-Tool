@@ -761,14 +761,44 @@ def newest_run(body):
     return first if isinstance(first, dict) else None
 
 
-def newest_success(body):
-    """The newest run a `branch=main&status=success&per_page=1` lookup answered, or None.
+def own_run(run, repo):
+    """Whether a run's head is the selected repository, not a fork's copy of the ref.
+
+    `branch=main` matches a pull request's branch name as well as `main` itself, and a
+    pull request from a fork can carry that name: the run is listed here, but its head is
+    the fork's, so its success says nothing about this repository's `main`. The head
+    repository is the one that ran the code. A run whose answer carries neither repository
+    field is read as this repository's, since nothing there says otherwise.
+    """
+    for key in ("head_repository", "repository"):
+        owner = run.get(key)
+        if isinstance(owner, dict) and isinstance(owner.get("full_name"), str):
+            return owner["full_name"].lower() == repo.lower()
+    return True
+
+
+def newest_success(body, repo=None):
+    """The newest run a `branch=…&status=success` lookup answered, or None.
 
     The same read as `newest_run`, named for the question its caller asks: an audit's age
     is measured from its last success, where a cron's own is measured from the newest run
     its `schedule` created, whatever conclusion that run reached.
+
+    With `repo`, a run whose head is another repository is skipped: a fork's pull request
+    can carry the judged branch's name, and its success is not this repository's. The
+    lookup asks for a page rather than one run for that reason, so the next run is read
+    instead of the first one being taken whatever it is.
     """
-    return newest_run(body)
+    runs = body.get("workflow_runs") if isinstance(body, dict) else None
+    if not isinstance(runs, list):
+        return None
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        if repo is not None and not own_run(run, repo):
+            continue
+        return run
+    return None
 
 
 def stamp_of(value):
@@ -1608,10 +1638,14 @@ def runs_url(repo, workflow, ref):
     where the audits' push and `schedule` triggers fire; the repair judges the ref it
     dispatches on, the same ref it then looks for the started run under, so a press cannot
     read one branch's successes and report a run on another as that branch's repair.
+
+    A page rather than one run, because a fork's pull request can carry the judged branch's
+    name: the first run is not always this repository's, and `newest_success` skips the
+    ones that are not.
     """
     return (
         f"https://api.github.com/repos/{repo}/actions/workflows/{workflow}/runs"
-        f"?branch={ref}&status=success&per_page=1"
+        f"?branch={ref}&status=success&per_page=100"
     )
 
 
@@ -2214,7 +2248,7 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
         for name in names:
             body, problem = success(name)
             if problem is None:
-                run = newest_success(body)
+                run = newest_success(body, args.repo)
                 if (
                     run is None
                     and here(name, MAIN) is False
@@ -2230,7 +2264,9 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
         if overdue:
             for name in overdue:
                 body, _ = success(name)
-                note = dispatch_note(newest_success(body), moment_now, MAX_AGE_HOURS)
+                note = dispatch_note(
+                    newest_success(body, args.repo), moment_now, MAX_AGE_HOURS
+                )
                 say(
                     f"FAIL: {name} {note}, so this {args.max_age_hours:g}h press would "
                     "start it, and the success that start produces would stand in for that "
@@ -2252,7 +2288,7 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             state = None
             message = f"{name}: {problem}, so nothing is known about it"
         elif (
-            newest_success(body) is None
+            newest_success(body, args.repo) is None
             and here(name, MAIN) is False
             and has_run(name, args.ref) is False
         ):
@@ -2263,7 +2299,7 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             )
         else:
             state, message = verdict(
-                name, newest_success(body), moment_now, args.max_age_hours
+                name, newest_success(body, args.repo), moment_now, args.max_age_hours
             )
         # The count the documentation points at instead of writing down, asked for every
         # audit on every judged run and printed whatever the audit's own state is: it
@@ -2293,7 +2329,9 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             # that fault until the next press: the summary counts what the press left stale,
             # and a held audit is not in that count, so the finding cannot be read off it.
             # `dispatch_note` is what the two lines share, so they quote one date.
-            note = dispatch_note(newest_success(body), moment_now, args.max_age_hours)
+            note = dispatch_note(
+                newest_success(body, args.repo), moment_now, args.max_age_hours
+            )
             # The audit is stale, which is what this mode exists to repair, so the one
             # question left is whether something is already on its way to the ref this press
             # would start it on: a dispatch beside a run that has not concluded doubles the
@@ -2394,7 +2432,7 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
                 continue
             since, due = schedule_start(name, scheduled.get(name) or [])
             if is_scan:
-                run = newest_success(body)
+                run = newest_success(body, args.repo)
                 state, line = weekly_verdict(name, run, moment_now, bound, since, due)
                 if state == "fresh":
                     say(f"ok {line}, inside the {bound:g}h bound its own cron allows")
@@ -2622,7 +2660,7 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             )
             codeql, codeql_line = weekly_verdict(
                 CODEQL_WORKFLOW,
-                newest_run(codeql_body),
+                newest_success(codeql_body, args.repo),
                 moment_now,
                 weekly_bound,
                 codeql_since,
@@ -2825,7 +2863,7 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
                         # the merge this exists to report, even when its file has since
                         # left the branch, so the success is read before the lookup.
                         served, trouble = success(name)
-                        if trouble is None and newest_success(served) is None:
+                        if trouble is None and newest_success(served, args.repo) is None:
                             if here(name, tip["sha"]) is False:
                                 state = "new"
                                 message = (

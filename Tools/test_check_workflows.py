@@ -3240,10 +3240,21 @@ class ScheduledAuditRule:
             "also runs `gh issue comment`",
         )
 
+    def require_body_compare(self):
+        """Skip a case about `body_compare` on an audit that no longer declares it.
+
+        The pin audit replaces the body on every failing run, so the comparison is not
+        its contract; the ruleset and verify-release audits still declare it, and the
+        cases run there.
+        """
+        if not self.AUDIT.get("body_compare"):
+            self.skipTest("this audit replaces the body on every failing run")
+
     def test_a_report_that_rewrites_without_reading_the_open_body_fails(self):
         # The opening line names the run, so a step that always edits rewrites the same
         # finding set every night. Reading what the open issue quotes is what lets a
         # repeated set write nothing.
+        self.require_body_compare()
         run = "\n".join(
             line
             for line in self.reporter()["run"].splitlines()
@@ -3255,6 +3266,7 @@ class ScheduledAuditRule:
         )
 
     def test_a_report_that_rewrites_every_run_fails(self):
+        self.require_body_compare()
         run = "\n".join(
             line
             for line in self.reporter()["run"].splitlines()
@@ -3269,6 +3281,7 @@ class ScheduledAuditRule:
         # The comparison can be there and decide nothing: a step that leaves its branch
         # empty and runs the edit on the next line keeps all three fragments and rewrites a
         # body that already names these findings. The write has to sit inside the branch.
+        self.require_body_compare()
         lines = self.reporter()["run"].splitlines()
         at = next(
             i for i, line in enumerate(lines) if check_workflows.ISSUE_BODY_DIFFERS in line

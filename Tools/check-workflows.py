@@ -960,9 +960,11 @@ SCHEDULED_AUDITS = (
             "so the body that names the pins which do not resolve now is buried under "
             "one comment per failing run"
         ),
-        # The step replaces an open body only when the findings it quotes differ from the
-        # open body's own, which is what lets a repeated set write nothing at all.
-        "body_compare": True,
+        # The step replaces the open body on every failing run, even when the findings it
+        # quotes are the same: the body names the run that wrote it, and the closer reads
+        # the newest run the issue names, so a body left alone would keep an older run's
+        # URL as the newest report and a passing run could close the issue over a newer
+        # failure. One issue, and no comment per run.
         # The dispatch-only drill, for the issue steps a passing run never reaches. `input`
         # is what a dispatch sets, `marker` identifies the step that writes the canned
         # failure, `log` is the file the reporter reads, and `claim` is the wording the

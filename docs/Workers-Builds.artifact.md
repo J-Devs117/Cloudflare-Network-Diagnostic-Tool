@@ -125,7 +125,7 @@ These checks come from the GitHub App, not from a workflow file, so the next com
 **With one command** (verified against this repository; needs `curl` and `python3`). Pass the commit to judge — a SHA, or a branch whose newest commit was pushed after the disconnect — and a commit pushed before it, whose count of checks that are not Workers Builds is what the judged commit must still reach:
 
 ```bash
-REPO=hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0
+REPO=hyrated117/Cloudflare-Network-Diagnostic-Tool
 AFTER=${1:?pass a commit SHA or branch pushed after you disconnected}
 BEFORE=${2:?pass a commit SHA or branch pushed before you disconnected}
 dir=$(mktemp -d) || exit 1
