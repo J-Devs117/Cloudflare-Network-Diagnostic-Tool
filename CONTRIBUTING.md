@@ -339,7 +339,12 @@ it too, by `check_verify_report`. Every
 step that closes an issue also leaves it open when a newer run has written on it: it reads
 the newest run id the issue's body and comments name, since a run id only grows, and
 closes only when that run is not newer than itself, so a pass that finishes after a newer
-revision reported a failure cannot take that report away. `ISSUE_LAST_RUN`,
+revision reported a failure cannot take that report away. Only a failure report counts: a
+passing run's close comment names its own run URL too, so every failure report ends with
+`<!-- failure-report: <run url> -->`, and the read keeps only the URL inside that marker,
+pinned as `ISSUE_REPORT_MARKER`. Without the distinction, a second passing run's close
+comment reads as a newer report and reopens the issue the first pass just closed.
+`ISSUE_LAST_RUN`,
 `ISSUE_RUN_ID`, `ISSUE_READ_RUNS` and `ISSUE_NEWER_REPORT` pin the read, the id it compares
 against, the call that runs the read and the guard, and each comparison needs the call
 after the lookup it reads: a closer that defines the reader and never calls it, or calls it
@@ -1241,7 +1246,9 @@ it read: GitHub has no close that is conditional on the state a read saw, so an 
 verification can read the issue, a newer failure can comment, and the older one then close
 over that report. The step therefore reads the newest run again after the close and reopens
 the issue when a newer id is there, with a comment saying why it came back, and the rule
-requires that second read and the reopen after it. The same rule holds every audit named in
+requires that second read and the reopen after it. The read counts only failure reports,
+marked `<!-- failure-report: <run url> -->`, so a newer passing comment cannot reopen the
+issue. The same rule holds every audit named in
 `REOPENING_AUDITS` — `pin-audit.yml`, `ruleset-audit.yml`, `main-health-audit.yml`,
 `verify-release-audit.yml` and `key-drift-audit.yml` — because the race is the same one:
 each close there is followed by the read again and the reopen. The reporter

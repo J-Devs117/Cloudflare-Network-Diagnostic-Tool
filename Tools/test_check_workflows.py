@@ -2123,6 +2123,19 @@ class VerifyReportRule(unittest.TestCase):
         self.assertNotIn(check_workflows.ISSUE_REPORTED_RANGE, closing)
         self.assert_fails(self.workflow(closing=closing), "past its integer range")
 
+    def test_a_closer_that_counts_passing_run_urls_fails(self):
+        # A passing run's close comment names that run URL too. A read that scans every
+        # run URL treats a newer passing run as a failure report and reopens the issue,
+        # so the read keeps only text inside the failure-report marker.
+        closing = self.closing().replace(
+            "grep -o '" + check_workflows.ISSUE_REPORT_MARKER + "' | ", "", 1
+        )
+        self.assertNotIn(check_workflows.ISSUE_REPORT_MARKER, closing)
+        self.assert_fails(
+            self.workflow(closing=closing),
+            "only the failure-report marker",
+        )
+
     def test_a_closer_that_never_reads_again_after_closing_fails(self):
         # The read before the close cannot see a report written after it, and GitHub has no
         # close conditional on what that read saw, so the step reads again after closing.
@@ -4133,6 +4146,22 @@ class MainHealthNewestReportRule(unittest.TestCase):
                 )
 
     @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_a_step_that_reads_every_run_url_fails(self):
+        # A passing run's close comment names its run URL too, and is not a failure
+        # report: the read keeps only text inside the failure-report marker.
+        for name in self.STEPS:
+            with self.subTest(step=name):
+                data = self.shipped()
+                step = self.step(data, name)
+                marker = "grep -o '" + check_workflows.ISSUE_REPORT_MARKER + "' | "
+                self.assertIn(marker, step["run"])
+                step["run"] = step["run"].replace(marker, "")
+                self.assertIn(
+                    "only the failure-report marker",
+                    "\n".join(self.failures(data)),
+                )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
     def test_a_step_that_closes_without_comparing_fails(self):
         for name in self.STEPS:
             with self.subTest(step=name):
@@ -4177,7 +4206,13 @@ gh() {
             [ "$FAIL_READ" != comments ] || return 9
             jq -cr "${@: -1}" <<< "$COMMENT_PAGES"
             ;;
-        'issue comment'|'issue close'|'issue create')
+        'issue close')
+            printf '%s: %s\n' "$2" "$3"
+            if [ -n "${LATE_COMMENT_PAGES:-}" ]; then
+                COMMENT_PAGES=$LATE_COMMENT_PAGES
+            fi
+            ;;
+        'issue comment'|'issue create'|'issue reopen')
             printf '%s: %s\n' "$2" "$3"
             if [ "$2" = create ]; then
                 printf 'title: %s\n' "$4"
@@ -4206,7 +4241,9 @@ gh() {
             "author": {"login": login} if login is not None else None,
         }
 
-    def execute(self, action, *, issues=None, body="", pages=(), fail_read=""):
+    def execute(
+        self, action, *, issues=None, body="", pages=(), late_pages=(), fail_read=""
+    ):
         name = {
             "report": "File the failure against the tag",
             "close": "Close the issue when the release verifies",
@@ -4231,18 +4268,19 @@ gh() {
             "AUDIT_ISSUE": self.title,
             "ISSUES": json.dumps([self.issue()] if issues is None else issues),
             "ISSUE": json.dumps({"body": body}),
-            "COMMENT_PAGES": "\n".join(
-                json.dumps([
-                    {"user": {"login": login}, "body": f"actions/runs/{run_id}"}
-                    for login, run_id in page
-                ])
-                for page in pages
-            ),
+            "COMMENT_PAGES": self.comment_pages(pages),
+            "LATE_COMMENT_PAGES": self.comment_pages(late_pages),
             "FAIL_READ": fail_read,
         }
         with tempfile.TemporaryDirectory() as directory:
+            # The script holds an em dash, and Python cannot encode a non-ASCII
+            # argument under LC_ALL=C: write it as UTF-8 and run the file by its
+            # ASCII name so the strict locale stays in force.
+            pathlib.Path(directory, "step.sh").write_text(
+                self.GH + script, encoding="utf-8"
+            )
             return subprocess.run(
-                ["bash", "--noprofile", "--norc", "-c", self.GH + script],
+                ["bash", "--noprofile", "--norc", "step.sh"],
                 cwd=directory, env=env, stdin=subprocess.DEVNULL, capture_output=True,
                 encoding="utf-8", timeout=5,
             )
@@ -4252,6 +4290,29 @@ gh() {
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(run.stderr, "")
         return run.stdout
+
+    @staticmethod
+    def comment_pages(pages):
+        return "\n".join(
+            json.dumps([
+                {"user": {"login": login}, "body": body}
+                for login, body in page
+            ])
+            for page in pages
+        )
+
+    def report(self, run_id):
+        return (
+            "<!-- failure-report: "
+            f"https://github.com/example/repo/actions/runs/{run_id} -->"
+        )
+
+    def passing(self, run_id):
+        return (
+            "Verifying some tag passes again as of run "
+            f"https://github.com/example/repo/actions/runs/{run_id}, so both jobs "
+            "applied the release contract to the bytes GitHub serves."
+        )
 
     def test_report_refreshes_each_app_login_for_the_exact_tag(self):
         for login in self.APP_LOGINS:
@@ -4307,8 +4368,11 @@ gh() {
     def test_newest_app_comment_can_keep_issue_open_even_on_a_later_page(self):
         for login in self.APP_LOGINS:
             with self.subTest(login=login):
-                pages = [[(login, "101")], [(login, "999999999999999999"), (login, "99")]]
-                result = self.output("close", body="actions/runs/102", pages=pages)
+                pages = [
+                    [(login, self.report("101"))],
+                    [(login, self.report("999999999999999999")), (login, self.report("99"))],
+                ]
+                result = self.output("close", body=self.report("102"), pages=pages)
                 self.assertEqual(
                     result,
                     "run 999999999999999999 reported on issue #42 after this pass "
@@ -4317,18 +4381,46 @@ gh() {
 
     def test_invalid_ids_do_not_mask_a_newer_valid_run_in_the_issue_body(self):
         invalid = ("99999999999999999999", "9999999999999999999", "0103", "0", "")
-        pages = [[("app/github-actions", value) for value in invalid]]
-        result = self.output("close", body="actions/runs/101", pages=pages)
+        pages = [[("app/github-actions", self.report(value)) for value in invalid]]
+        result = self.output("close", body=self.report("101"), pages=pages)
         self.assertEqual(
             result,
             "run 101 reported on issue #42 after this pass started, so the report stays open\n",
         )
 
     def test_same_older_or_missing_run_closes_despite_newer_participant_comments(self):
-        pages = [[("example-github-actions", "999"), ("contributor", "998")]]
-        for body in ("actions/runs/100", "actions/runs/99", "No run was linked"):
+        pages = [[
+            ("example-github-actions", self.report("999")),
+            ("contributor", self.report("998")),
+        ]]
+        for body in (self.report("100"), self.report("99"), "No run was linked"):
             with self.subTest(body=body):
                 self.assertEqual(self.output("close", body=body, pages=pages), "close: 42\n")
+
+    def test_a_newer_passing_comment_does_not_keep_the_issue_open(self):
+        # A later passing run closes the same issue with a comment that names its run.
+        # Only a failure report may keep or reopen the issue, so that comment is ignored.
+        pages = [[("app/github-actions", self.passing("200"))]]
+        result = self.output("close", body=self.report("99"), pages=pages)
+        self.assertEqual(result, "close: 42\n")
+
+    def test_a_passing_comment_after_the_close_does_not_reopen_the_issue(self):
+        late = [[("app/github-actions", self.passing("200"))]]
+        result = self.output("close", body=self.report("99"), late_pages=late)
+        self.assertEqual(result, "close: 42\n")
+
+    def test_a_failure_report_after_the_close_reopens_the_issue(self):
+        late = [[("app/github-actions", self.report("200"))]]
+        result = self.output("close", body=self.report("99"), late_pages=late)
+        self.assertEqual(result, "close: 42\nreopen: 42\ncomment: 42\n")
+
+    def test_an_unmarked_run_url_does_not_count_as_a_failure_report(self):
+        result = self.output(
+            "close",
+            body="actions/runs/200",
+            pages=[[("app/github-actions", "actions/runs/201")]],
+        )
+        self.assertEqual(result, "close: 42\n")
 
 
 class MainHealthMissLineRule(unittest.TestCase):

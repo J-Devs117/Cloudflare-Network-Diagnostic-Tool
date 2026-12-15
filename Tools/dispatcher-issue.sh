@@ -144,6 +144,8 @@ if [ -n "$stalled" ]; then
         printf '%s\n\n' "$list"
         # shellcheck disable=SC2016 # prose again: `main` here is the branch, not a command
         printf '`infra/main-health-dispatch/README.md` names the token, the two ways to set it, and the logs a failed cron writes. This workflow keeps its own cron as the fallback, so `main` is still judged: what stopped is the quarter-hour timer. A hand dispatch of this workflow creates the same event, so this line can also be a press that arrived long before the timer did. A press alone closes nothing, because a clear needs two dispatches inside the bound. A later run that finds the timer starting this workflow again closes this issue.\n'
+        # The closer counts only text inside this marker as a failure report.
+        printf '<!-- failure-report: %s -->\n' "$run_url"
     } > "$body_out"
 elif [ "$state" = 'complete' ]; then
     action=close

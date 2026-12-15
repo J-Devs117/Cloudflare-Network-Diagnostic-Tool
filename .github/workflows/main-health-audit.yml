@@ -404,6 +404,8 @@ jobs:
               printf '%s\n\n' '    no audit body: the tree could not be read, or the body script stopped before writing one'
               printf 'A drill this run asked for is not named here either. The failure is in a step ahead of the audit, so the run log names it: the checkout, or the workflow itself.\n'
             } > main-health-issue.md
+            # The closer counts only text inside this marker as a failure report.
+            printf '<!-- failure-report: %s -->\n' "$run_url" >> main-health-issue.md
           fi
           # A drill is not a fault, and this step is the one a fault reaches: a drilled run
           # looks the drill's issue up instead, so the body of a real finding is never
@@ -454,7 +456,7 @@ jobs:
           read_runs() {
             body=$(gh issue view "$1" --json body --jq '.body')
             comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[].body')
-            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
+            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o '<!-- failure-report: [^>]*-->' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
           }
           # A staged deadline log judged nothing either, so this step closes nothing at all:
           # the real audit issue and the deadline issue both stay as they are, and the next
@@ -570,7 +572,7 @@ jobs:
           read_runs() {
             issue_body=$(gh issue view "$1" --json body --jq '.body')
             issue_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[].body')
-            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
+            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o '<!-- failure-report: [^>]*-->' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
           }
           escalated=$(grep '^escalate: ' main-health.log || true)
           # A walk that stopped short has not dated a streak past the deadline it stopped
@@ -607,7 +609,7 @@ jobs:
             # keeps one issue per set rather than one comment per run. A closed issue is a
             # streak that cleared, so the next one files a fresh issue.
             list=$(printf '%s\n' "$escalated" | sed 's/^escalate: /- /')
-            body=$(printf 'The main health audit on run %s found a check no merge waits on that has stayed red on every recent commit past the deadline this audit gives one. No push to this repository repairs a build that fails before it reads the tree, which is why this is one issue rather than a failing run.\n\n%s\n\nThe lines came from %s, which is where the checks behind them are read.' "$run_url" "$list" "$run_url")
+            body=$(printf 'The main health audit on run %s found a check no merge waits on that has stayed red on every recent commit past the deadline this audit gives one. No push to this repository repairs a build that fails before it reads the tree, which is why this is one issue rather than a failing run.\n\n%s\n\nThe lines came from %s, which is where the checks behind them are read.\n\n<!-- failure-report: %s -->' "$run_url" "$list" "$run_url" "$run_url")
             if [ -z "$number" ]; then
               gh issue create --title "$DEADLINE_ISSUE" --body "$body"
             else
@@ -719,7 +721,7 @@ jobs:
           read_runs() {
             issue_body=$(gh issue view "$1" --json body --jq '.body')
             issue_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[].body')
-            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
+            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o '<!-- failure-report: [^>]*-->' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
           }
           stalled=$(grep '^stalled: ' pr-runs.log || true)
           state=$(sed -n 's/^state: \([a-z]*\).*/\1/p' pr-runs.log | head -1)
@@ -755,7 +757,7 @@ jobs:
               canned=$(printf 'The main health audit was drilled with simulate_pr_stall on run %s. No head of any pull request was read, so nothing here is known to be stalled: the line below is canned, and it is the one a real finding files.\n\n ' "$run_url")
               canned=${canned% }
             fi
-            body=$(printf '%sThe main health audit on run %s found an open pull request whose required checks cannot report: its head did not start both ci.yml and pin-review.yml, or GitHub holds one of those runs for approval on a fork. Every required check is a job in one of the two.\n\n%s\n\nThe lines came from %s, where the heads are read. An empty commit on the branch starts both workflows, since both trigger on pull_request; a dispatch of ci.yml on it starts that one only, because pin-review.yml has no workflow_dispatch; and a held run starts when a maintainer approves it on the Checks page of the pull request.' "$canned" "$run_url" "$list" "$run_url")
+            body=$(printf '%sThe main health audit on run %s found an open pull request whose required checks cannot report: its head did not start both ci.yml and pin-review.yml, or GitHub holds one of those runs for approval on a fork. Every required check is a job in one of the two.\n\n%s\n\nThe lines came from %s, where the heads are read. An empty commit on the branch starts both workflows, since both trigger on pull_request; a dispatch of ci.yml on it starts that one only, because pin-review.yml has no workflow_dispatch; and a held run starts when a maintainer approves it on the Checks page of the pull request.\n\n<!-- failure-report: %s -->' "$canned" "$run_url" "$list" "$run_url" "$run_url")
             if [ -z "$number" ]; then
               gh issue create --title "$PR_RUNS_ISSUE" --body "$body"
             else
@@ -879,7 +881,7 @@ jobs:
           read_runs() {
             issue_body=$(gh issue view "$1" --json body --jq '.body')
             issue_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[].body')
-            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
+            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o '<!-- failure-report: [^>]*-->' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
           }
           plan=$(sh Tools/dispatcher-issue.sh \
             --log dispatcher-watch.log \

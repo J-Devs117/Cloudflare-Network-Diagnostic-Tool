@@ -95,6 +95,16 @@ entries have been removed. The first version in this repository is `1.0.0`.
   it, as one rule per step, and `Tools/test_check_workflows.py` drops each in turn and
   expects the rule to name it. The closer rule is one function, `close_reopen_problems`,
   and it judges every step of every scheduled audit that closes an issue.
+- Every failure report the audits and `verify-release.yml` file now ends with a
+  `<!-- failure-report: <run url> -->` marker, and each closer reads only the run URL
+  inside that marker. A passing run's close comment names its own run too, so the read
+  counted it as a newer report and reopened an issue a second passing run had just
+  closed. `ISSUE_REPORT_MARKER` pins the read, and `Tools/test_check_workflows.py` proves
+  a newer passing comment neither keeps an issue open nor reopens it while a newer failure
+  report still reopens it.
+- `VerifyReleaseIssueBehavior` now writes its script to a UTF-8 temporary file and runs
+  Bash with the ASCII path, so the em dash in the release title does not fail under
+  `LC_ALL=C`.
 - `Tools/check-workflows.py` now requires every `SCHEDULED_AUDITS` entry to declare
   `newest`: the freshness rule runs only for an entry that declares it, so an audit added
   without the read and the guard passed `Validate` while `CONTRIBUTING.md` said it could

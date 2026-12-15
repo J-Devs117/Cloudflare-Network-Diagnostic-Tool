@@ -919,6 +919,11 @@ NEWEST_RUN = {
         "reopening it, so a report written between that read and the close stays closed "
         "with the issue"
     ),
+    "unmarked": (
+        "reads every run URL on the issue without keeping only the failure-report "
+        "marker, so a newer passing run's close comment counts as a newer report and "
+        "reopens the issue"
+    ),
 }
 # The scheduled audits: each asks GitHub what it stores, nothing gates on any of them, so
 # each must keep its triggers, its timeout, its token, its command and — since a red
@@ -1601,6 +1606,10 @@ ISSUE_MISS_LOGINS_DEADLINE = issue_miss_logins("DEADLINE_ISSUE")
 # decimal values of no more than 18 digits — under the largest 64-bit integer — and drops
 # a leading zero, which a shell can read as an invalid octal number.
 ISSUE_REPORTED_RANGE = "length($NF) <= 18 && $NF !~ /^0/"
+# A close comment from a passing run names that run's URL too, as a failure report does.
+# Only a failure report may keep or reopen the issue, so every failure report carries this
+# marker around the run URL it names, and the read keeps only the URL inside it.
+ISSUE_REPORT_MARKER = "<!-- failure-report: [^>]*-->"
 # The start of the read, whatever body it reads. The forms below pin the whole line; this
 # marker is what tells a read that lacks the range from a step with no read at all, so the
 # rule names the right one.
@@ -1609,9 +1618,9 @@ ISSUE_LAST_RUN_READ = "reported=$(printf '%s"
 
 def issue_last_run(body, comments):
     return (
-        f"""{ISSUE_LAST_RUN_READ}\\n%s\\n' "${body}" "${comments}" | grep -o """
-        f"'actions/runs/[0-9]*' | awk -F/ '{ISSUE_REPORTED_RANGE} {{print $NF}}' | "
-        "sort -n | tail -1 || true)"
+        f"""{ISSUE_LAST_RUN_READ}\\n%s\\n' "${body}" "${comments}" | """
+        f"grep -o '{ISSUE_REPORT_MARKER}' | grep -o 'actions/runs/[0-9]*' | "
+        f"awk -F/ '{ISSUE_REPORTED_RANGE} {{print $NF}}' | sort -n | tail -1 || true)"
     )
 
 
@@ -1683,6 +1692,8 @@ def newest_run_problems(script, messages):
     """Yield missing freshness checks in diagnostic order."""
     if ISSUE_LAST_RUN_READ in script and ISSUE_REPORTED_RANGE not in script:
         yield messages["unbounded"]
+    if ISSUE_LAST_RUN_READ in script and ISSUE_REPORT_MARKER not in script:
+        yield messages["unmarked"]
     if not any(form in script for form in ISSUE_LAST_RUN_FORMS):
         yield messages["unread"]
     if ISSUE_RUN_ID not in script:

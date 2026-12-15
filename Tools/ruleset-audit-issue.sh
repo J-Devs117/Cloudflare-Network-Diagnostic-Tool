@@ -185,6 +185,9 @@ fi
 # nothing here rather than an uncapped body: the workflow writes its own body for that run.
 detail=$(printf '%s\n' "$detail" | sh "$body_dir/cap-issue-body.sh") || exit 1
 
+# The closer reads only text inside this marker as a failure report, so a passing run's
+# close comment cannot keep the issue open or reopen it after the close.
 printf '%s\n\n' "$opening"
 printf '%s\n' "$detail" | sed 's/^/    /'
 printf '\n%s\n' "$closing"
+printf '<!-- failure-report: %s -->\n' "$run_url"

@@ -234,6 +234,8 @@ jobs:
               printf '%s\n\n' '    no audit body: the tree could not be read, or the body script stopped before writing one'
               printf 'A drill this run asked for is not named here either. The failure is in a step ahead of the audit, so the run log names it: the checkout, or the workflow itself.\n'
             } > ruleset-audit-issue.md
+            # The closer counts only text inside this marker as a failure report.
+            printf '<!-- failure-report: %s -->\n' "$run_url" >> ruleset-audit-issue.md
           fi
           # A drill is not a fault, and this step is the one a fault reaches: a drilled run
           # looks the drill's issue up instead, so it never replaces the body a real finding
@@ -293,7 +295,7 @@ jobs:
           read_runs() {
             body=$(gh issue view "$1" --json body --jq '.body')
             comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[].body')
-            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
+            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o '<!-- failure-report: [^>]*-->' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
           }
           if [ -n "$number" ]; then
             read_runs "$number"
