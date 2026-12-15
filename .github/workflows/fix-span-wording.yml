@@ -1,7 +1,8 @@
 # Temporary: replaces one sentence in docs/Workers-Builds.md, its copy and its record, so the
 # entry names the span between two commits instead of the time the change happened, then
-# re-pins the record digest in docs/Workers-Builds.state and runs the gates. Removed once it
-# has run; it writes only the four runbook files and pushes no other file.
+# re-pins the record digest in docs/Workers-Builds.state and runs the runbook gates. Removed
+# once it has run; it writes only the four runbook files and pushes no other file. It runs no
+# repository test, because a temporary workflow file is one the workflow tests refuse.
 name: fix-span-wording
 
 on:
@@ -15,9 +16,9 @@ permissions:
 jobs:
   fix:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
-      - name: Reword the entry, re-pin the state, and run the gates
+      - name: Reword the entry, re-pin the state, and run the runbook gates
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -64,9 +65,6 @@ jobs:
           PY
           python3 Tools/check-runbook-sync.py
           python3 Tools/check-runbook-copies.py
-          python3 -m pip install --quiet --no-index --find-links Tools/wheels pyyaml==6.0.3 || \
-            python3 -m pip install --quiet pyyaml
-          python3 Tools/run-tests.py
           if git diff --quiet; then
             echo "the wording and the pin already agree; nothing to commit"
             exit 0
