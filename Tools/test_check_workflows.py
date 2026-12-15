@@ -65,7 +65,10 @@ creates no run at all for a pull request that changes anything else, while the f
 inside the job — a step output the audit is gated on, in a job named for the required
 check — passes, and a `security-scan.yml` whose guard step stops naming one of the three
 files it diffs, or whose comparison runs the base branch's checker without
-`--report-only`, each fail, while the shipped workflow passes, and a step that reads
+`--report-only`, each fail, while the shipped workflow passes,
+and a Checkmarx scan whose `build` job runs without the preflight secret gate, or
+whose preflight job stops testing a secret or writing `ready` false, fails, while
+the gated shape passes, and a step that reads
 `github.base_ref` whose
 `if:` does not hold it to a pull request — no limit at all, a disjunction, a negation, an
 ordering, a second event beside the pull request, a comparison taken of the bracketed
@@ -6736,6 +6739,204 @@ class AlertRegisterRule(unittest.TestCase):
             / check_workflows.ALERT_WORKFLOW
         )
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        self.assertEqual(self.failures(data), [])
+
+
+class CheckmarxScanRule(unittest.TestCase):
+    """A skipped Checkmarx scan must never leave the `build` check passing."""
+
+    def setUp(self):
+        check_workflows.problems.clear()
+
+    def failures(self, data):
+        quiet(check_workflows.check_checkmarx_scan, "checkmarx-one.yml", data)
+        return check_workflows.problems
+
+    def workflow(self):
+        return {
+            "on": {"pull_request": None},
+            "jobs": {
+                "preflight": {
+                    "runs-on": "ubuntu-latest",
+                    "timeout-minutes": 5,
+                    "env": {
+                        "CX_TENANT_SET": "${{ secrets.CX_TENANT != '' }}",
+                        "CX_CLIENT_ID_SET": "${{ secrets.CX_CLIENT_ID != '' }}",
+                        "CX_CLIENT_SECRET_SET": (
+                            "${{ secrets.CX_CLIENT_SECRET != '' }}"
+                        ),
+                    },
+                    "outputs": {"ready": "${{ steps.check.outputs.ready }}"},
+                    "steps": [
+                        {
+                            "name": "Check the scan secrets",
+                            "id": "check",
+                            "run": (
+                                'if [ "$CX_TENANT_SET" = \'true\' ] && '
+                                '[ "$CX_CLIENT_ID_SET" = \'true\' ] && '
+                                '[ "$CX_CLIENT_SECRET_SET" = \'true\' ]; then\n'
+                                '  echo "ready=true" >> "$GITHUB_OUTPUT"\n'
+                                "else\n"
+                                '  echo "ready=false" >> "$GITHUB_OUTPUT"\n'
+                                "fi\n"
+                            ),
+                        }
+                    ],
+                },
+                "build": {
+                    "needs": "preflight",
+                    "if": "needs.preflight.outputs.ready == 'true'",
+                    "runs-on": "ubuntu-latest",
+                    "timeout-minutes": 30,
+                    "steps": [
+                        {
+                            "name": "Checkmarx One scan",
+                            "uses": "checkmarx/ast-github-action@" + SHA,
+                        }
+                    ],
+                },
+            },
+        }
+
+    def assert_fails(self, data, expected):
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(expected, problems[0])
+
+    def test_the_gated_shape_passes(self):
+        self.assertEqual(self.failures(self.workflow()), [])
+
+    def test_missing_file_fails(self):
+        problems = self.failures(None)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("is missing", problems[0])
+
+    def test_missing_preflight_job_fails(self):
+        data = self.workflow()
+        del data["jobs"]["preflight"]
+        self.assert_fails(data, "has no 'preflight' job")
+
+    def test_missing_build_job_fails(self):
+        data = self.workflow()
+        del data["jobs"]["build"]
+        self.assert_fails(data, "has no 'build' job")
+
+    def test_build_without_needs_fails(self):
+        data = self.workflow()
+        del data["jobs"]["build"]["needs"]
+        self.assert_fails(data, "does not need 'preflight'")
+
+    def test_build_with_a_needs_list_passes(self):
+        data = self.workflow()
+        data["jobs"]["build"]["needs"] = ["preflight"]
+        self.assertEqual(self.failures(data), [])
+
+    def test_build_without_a_gate_fails(self):
+        data = self.workflow()
+        del data["jobs"]["build"]["if"]
+        self.assert_fails(data, "instead of \"needs.preflight.outputs.ready == 'true'\"")
+
+    def test_a_gate_on_another_value_fails(self):
+        data = self.workflow()
+        data["jobs"]["build"]["if"] = "github.event_name == 'pull_request'"
+        self.assert_fails(data, "so a skipped scan can still report a passing build")
+
+    def test_a_gate_with_another_way_in_fails(self):
+        data = self.workflow()
+        data["jobs"]["build"]["if"] += " || true"
+        self.assert_fails(data, "so a skipped scan can still report a passing build")
+
+    def test_a_gate_wrapped_in_expression_braces_passes(self):
+        data = self.workflow()
+        data["jobs"]["build"]["if"] = (
+            "${{ needs.preflight.outputs.ready == 'true' }}"
+        )
+        self.assertEqual(self.failures(data), [])
+
+    def test_missing_ready_output_fails(self):
+        data = self.workflow()
+        del data["jobs"]["preflight"]["outputs"]
+        self.assert_fails(data, "has no output 'ready' from a step")
+
+    def test_ready_output_from_the_wrong_field_fails(self):
+        data = self.workflow()
+        data["jobs"]["preflight"]["outputs"]["ready"] = (
+            "${{ steps.check.outputs.ok }}"
+        )
+        self.assert_fails(data, "has no output 'ready' from a step")
+
+    def test_ready_output_from_a_missing_step_fails(self):
+        data = self.workflow()
+        data["jobs"]["preflight"]["outputs"]["ready"] = (
+            "${{ steps.absent.outputs.ready }}"
+        )
+        self.assert_fails(data, "does not define")
+
+    def test_missing_secret_mapping_fails(self):
+        for secret in check_workflows.CHECKMARX_SECRETS:
+            with self.subTest(secret=secret):
+                check_workflows.problems.clear()
+                data = self.workflow()
+                del data["jobs"]["preflight"]["env"][secret + "_SET"]
+                self.assert_fails(data, f"env '{secret}_SET'")
+
+    def test_a_secret_mapped_without_the_empty_check_fails(self):
+        data = self.workflow()
+        data["jobs"]["preflight"]["env"]["CX_TENANT_SET"] = (
+            "${{ secrets.CX_TENANT }}"
+        )
+        self.assert_fails(data, "is not reported as false")
+
+    def test_a_secret_mapped_by_the_wrong_secret_fails(self):
+        data = self.workflow()
+        data["jobs"]["preflight"]["env"]["CX_TENANT_SET"] = (
+            "${{ secrets.CX_CLIENT_ID != '' }}"
+        )
+        self.assert_fails(data, "is not reported as false")
+
+    def test_ready_check_that_drops_a_secret_fails(self):
+        data = self.workflow()
+        step = data["jobs"]["preflight"]["steps"][0]
+        step["run"] = step["run"].replace(
+            " && [ \"$CX_CLIENT_SECRET_SET\" = 'true' ]", ""
+        )
+        self.assert_fails(data, "does not require all three secret flags")
+
+    def test_ready_check_that_uses_or_fails(self):
+        data = self.workflow()
+        step = data["jobs"]["preflight"]["steps"][0]
+        step["run"] = step["run"].replace(" ] && [", " ] || [")
+        self.assert_fails(data, "does not require all three secret flags")
+
+    def test_missing_ready_false_write_fails(self):
+        data = self.workflow()
+        step = data["jobs"]["preflight"]["steps"][0]
+        step["run"] = step["run"].replace(
+            '  echo "ready=false" >> "$GITHUB_OUTPUT"\n', ""
+        )
+        self.assert_fails(data, "never writes ready=false to $GITHUB_OUTPUT")
+
+    def test_missing_ready_true_write_fails(self):
+        data = self.workflow()
+        step = data["jobs"]["preflight"]["steps"][0]
+        step["run"] = step["run"].replace(
+            '  echo "ready=true" >> "$GITHUB_OUTPUT"\n', ""
+        )
+        self.assert_fails(data, "never writes ready=true to $GITHUB_OUTPUT")
+
+    @unittest.skipUnless(HAVE_YAML, "the shipped workflow is parsed from disk")
+    def test_the_shipped_workflow_passes(self):
+        import yaml
+
+        path = (
+            pathlib.Path(__file__).resolve().parent.parent
+            / ".github"
+            / "workflows"
+            / check_workflows.CHECKMARX_WORKFLOW
+        )
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if True in data:  # PyYAML resolves the bare key `on` as the boolean True.
+            data["on"] = data.pop(True)
         self.assertEqual(self.failures(data), [])
 
 

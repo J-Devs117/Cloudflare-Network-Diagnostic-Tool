@@ -24,10 +24,51 @@ permissions:
 
 # A workflow run is made up of one or more jobs that can run sequentially or in parallel
 jobs:
-  # This workflow contains a single job called "build"
-  build:
+  # The scan needs three Actions secrets. A job-level `if` cannot read `secrets`, so
+  # this job maps each secret to a boolean in `env` and publishes `ready` as an output.
+  # The env holds no secret value.
+  preflight:
+    name: Check the scan secrets
     # Fork and Dependabot runs cannot use the scan's Actions secrets.
     if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    env:
+      CX_TENANT_SET: ${{ secrets.CX_TENANT != '' }}
+      CX_CLIENT_ID_SET: ${{ secrets.CX_CLIENT_ID != '' }}
+      CX_CLIENT_SECRET_SET: ${{ secrets.CX_CLIENT_SECRET != '' }}
+
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+
+    steps:
+      # Name each absent secret and write the skip to the job summary. Leave `ready`
+      # false so the build job is skipped rather than reported as a pass.
+      - name: Check the scan secrets
+        id: check
+        run: |
+          if [ "$CX_TENANT_SET" = 'true' ] && [ "$CX_CLIENT_ID_SET" = 'true' ] && [ "$CX_CLIENT_SECRET_SET" = 'true' ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "The Checkmarx scan was skipped because one or more scan secrets are absent." >> "$GITHUB_STEP_SUMMARY"
+            echo "The build job is skipped too, so its check does not pass."
+            echo "These Actions secrets are not set:"
+            for name in CX_TENANT CX_CLIENT_ID CX_CLIENT_SECRET; do
+              flag="${name}_SET"
+              if [ "${!flag}" != "true" ]; then
+                echo "  - $name"
+                echo "::warning title=Checkmarx secrets::The Actions secret $name is not set, so the scan is skipped."
+              fi
+            done
+          fi
+
+  # The scan job. It runs only when all three scan secrets are present; otherwise
+  # GitHub marks it skipped.
+  build:
+    needs: preflight
+    if: needs.preflight.outputs.ready == 'true'
     permissions:
       contents: read # for actions/checkout to fetch code
       security-events: write # for github/codeql-action/upload-sarif to upload SARIF results
@@ -37,42 +78,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
-    # The scan needs three Actions secrets. A step cannot read `secrets` in `if`,
-    # so the job maps each secret to a boolean in `env` and each step tests `env`.
-    # The env holds no secret value, so checkout and the upload step never see
-    # one. An absent secret gives `false`.
-    env:
-      CX_TENANT_SET: ${{ secrets.CX_TENANT != '' }}
-      CX_CLIENT_ID_SET: ${{ secrets.CX_CLIENT_ID != '' }}
-      CX_CLIENT_SECRET_SET: ${{ secrets.CX_CLIENT_SECRET != '' }}
-
     # Steps represent a sequence of tasks that will be executed as part of the job
-    # A step's own `if:` replaces the implicit `success()` check, so every conditional
-    # step here starts with `success()`: a failed checkout or scan skips the steps after.
     steps:
       # This step checks out a copy of your repository.
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # This step names the secrets that are absent, so the skipped scan has a reason.
-      # It also writes one line to the job summary, so a green run does not hide the skip.
-      - name: Report the missing scan secrets
-        if: success() && (env.CX_TENANT_SET != 'true' || env.CX_CLIENT_ID_SET != 'true' || env.CX_CLIENT_SECRET_SET != 'true')
-        run: |
-          echo "The Checkmarx scan was skipped because one or more scan secrets are absent." >> "$GITHUB_STEP_SUMMARY"
-          echo "The Checkmarx scan and the SARIF upload will be skipped."
-          echo "These Actions secrets are not set:"
-          for name in CX_TENANT CX_CLIENT_ID CX_CLIENT_SECRET; do
-            flag="${name}_SET"
-            if [ "${!flag}" != "true" ]; then
-              echo "  - $name"
-              echo "::warning title=Checkmarx secrets::The Actions secret $name is not set, so the scan is skipped."
-            fi
-          done
       # This step creates the Checkmarx One scan
       - name: Checkmarx One scan
-        if: success() && env.CX_TENANT_SET == 'true' && env.CX_CLIENT_ID_SET == 'true' && env.CX_CLIENT_SECRET_SET == 'true'
         uses: checkmarx/ast-github-action@9c1bfed80f9bd77c29c1f1b5847734f25be30bfc # 2.3.48
         with:
           base_uri: https://ast.checkmarx.net  # This should be replaced by your base uri for Checkmarx One
@@ -81,7 +95,6 @@ jobs:
           cx_tenant: ${{ secrets.CX_TENANT }} # This should be replaced by your tenant for Checkmarx One
           scan_params: --report-format sarif --output-path .
       - name: Upload SARIF file
-        if: success() && env.CX_TENANT_SET == 'true' && env.CX_CLIENT_ID_SET == 'true' && env.CX_CLIENT_SECRET_SET == 'true'
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           # Path to SARIF file relative to the root of the repository

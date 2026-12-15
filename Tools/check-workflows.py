@@ -3,7 +3,7 @@
 unpinned code, drop half of a command without saying so, discard a command's failure,
 cancel a run that is waiting for a runner, or hold a step no job reads.
 
-All 30 checks are about failures GitHub reports as nothing at all.
+All 31 checks are about failures GitHub reports as nothing at all.
 Keys: a workflow file is a set of mappings — the top level, each job, each step, the
 filter under each `on` event and a job's `strategy` — and GitHub reads a fixed set of keys
 in each. A key outside that set is not a syntax error: the file parses, the workflow
@@ -75,6 +75,14 @@ The conclusions are in `needs.<job>.result`, so no step in a job with `needs` an
 `always()` may guard on either function. `verify-release.yml`'s reporter is where a drill
 against a published tag showed it, which is why the rule reads every workflow rather than
 that one file.
+
+Checkmarx gate: a missing Checkmarx secret must never leave the `build` check green. A
+job-level `if:` cannot read `secrets`, so a `preflight` job maps the three secrets to
+booleans in its `env` and publishes `ready`, true only when all three are set. The
+`build` job must need `preflight` and run only when
+`needs.preflight.outputs.ready == 'true'`, so GitHub reports it as skipped when a secret
+is absent. A job that runs with the scan steps skipped is the fault this rule catches:
+the row is green while nothing scanned.
 
 Pins: an action referenced by tag, branch or nothing can change under a commit that
 already passed. Every `uses:` must name a commit SHA, a docker image digest, or a local
@@ -759,6 +767,34 @@ ALERT_EVENT_COMPARISON = re.compile(
 )
 # An expression holds no double-quoted string, so only the single-quoted event is read.
 ALERT_EVENT_ALLOWED = ("'pull_request'",)
+# The Checkmarx scan needs three Actions secrets. Neither a job `if:` nor a step `if:`
+# can read `secrets`, so a `preflight` job maps each to a boolean in its `env` and
+# publishes `ready`. The `build` job must wait on that job and run only when `ready` is
+# true, or a missing secret skips the scan steps while the `build` check stays green.
+CHECKMARX_WORKFLOW = "checkmarx-one.yml"
+CHECKMARX_PREFLIGHT = "preflight"
+CHECKMARX_BUILD = "build"
+CHECKMARX_READY = "ready"
+CHECKMARX_SECRETS = ("CX_TENANT", "CX_CLIENT_ID", "CX_CLIENT_SECRET")
+# The job output must read the step's output, not a literal or another field.
+CHECKMARX_OUTPUT = re.compile(
+    r"^\$\{\{\s*steps\.([\w-]+)\.outputs\.ready\s*\}\}$"
+)
+# Each secret maps to a boolean by comparing it with the empty string.
+CHECKMARX_SECRET_FLAG = re.compile(
+    r"^\$\{\{\s*secrets\.([A-Z0-9_]+)\s*!=\s*''\s*\}\}$"
+)
+# `ready` may be true only when all three secret flags are true. The exact conjunction
+# is held so a dropped clause or an `||` cannot let a missing secret leave it true.
+CHECKMARX_READY_CHECK = re.compile(
+    r"""\bif\s+\[\s*"\$CX_TENANT_SET"\s*=\s*'true'\s*\]\s*&&\s*"""
+    r"""\[\s*"\$CX_CLIENT_ID_SET"\s*=\s*'true'\s*\]\s*&&\s*"""
+    r"""\[\s*"\$CX_CLIENT_SECRET_SET"\s*=\s*'true'\s*\]\s*;\s*then\b"""
+)
+# The step must write both outcomes to the step output file.
+CHECKMARX_READY_WRITE = re.compile(
+    r'\becho\s+"ready=(true|false)"\s*>>\s*"\$GITHUB_OUTPUT"'
+)
 # A step that runs, tests, passes on or exports `github.base_ref` needs a base branch, and
 # only a pull request has one: a push, the cron and a dispatch leave it empty, so the step
 # reads nothing or fails on an empty path, and no run says which. The limit asked of its
@@ -5983,6 +6019,126 @@ def check_alert_register(label, data):
         )
 
 
+def check_checkmarx_scan(label, data):
+    """A missing Checkmarx secret must leave the `build` check skipped, not passing.
+
+    The three secrets are mapped to booleans in `preflight` because neither a job `if:`
+    nor a step `if:` can read `secrets`. `preflight` publishes `ready`, true only when
+    all three are set, and `build` waits on that job and runs only when `ready` is true.
+    A single job that skips its scan steps still reports green, which is the failure this
+    rule exists for.
+    """
+    if data is None:
+        return fail(
+            f"{label} is missing; the Checkmarx scan and its build check are gone"
+        )
+
+    before = len(problems)
+    jobs = data.get("jobs")
+    if not isinstance(jobs, dict) or not jobs:
+        return fail(f"{label} has no jobs mapping, so the scan's gate cannot be read")
+
+    preflight = jobs.get(CHECKMARX_PREFLIGHT)
+    build = jobs.get(CHECKMARX_BUILD)
+    if not isinstance(preflight, dict):
+        fail(
+            f"{label} has no {CHECKMARX_PREFLIGHT!r} job; the scan needs a job that "
+            "publishes whether its three secrets are set"
+        )
+    if not isinstance(build, dict):
+        fail(f"{label} has no {CHECKMARX_BUILD!r} job, so no Checkmarx check would run")
+    if not isinstance(preflight, dict) or not isinstance(build, dict):
+        return
+
+    needs = build.get("needs")
+    if isinstance(needs, str):
+        waiting = [needs]
+    elif isinstance(needs, (list, tuple)):
+        waiting = [str(item) for item in needs]
+    else:
+        waiting = []
+    if CHECKMARX_PREFLIGHT not in waiting:
+        fail(
+            f"{label}: job {CHECKMARX_BUILD!r} does not need "
+            f"{CHECKMARX_PREFLIGHT!r}, so it can run while the scan is skipped"
+        )
+
+    gate = str(build.get("if") or "").strip()
+    if gate.startswith("${{") and gate.endswith("}}"):
+        gate = gate[3:-2].strip()
+    gate = " ".join(gate.split())
+    expected_gate = (
+        f"needs.{CHECKMARX_PREFLIGHT}.outputs.{CHECKMARX_READY} == 'true'"
+    )
+    if gate != expected_gate:
+        fail(
+            f"{label}: job {CHECKMARX_BUILD!r} has if: {gate!r} instead of "
+            f"{expected_gate!r}, so a skipped scan can still report a passing build"
+        )
+
+    env = preflight.get("env") if isinstance(preflight.get("env"), dict) else {}
+    for secret in CHECKMARX_SECRETS:
+        flag = secret + "_SET"
+        value = str(env.get(flag) or "").strip()
+        match = CHECKMARX_SECRET_FLAG.match(value)
+        if match is None or match.group(1) != secret:
+            fail(
+                f"{label}: {CHECKMARX_PREFLIGHT!r} env {flag!r} is {value!r} instead "
+                f"of '${{{{ secrets.{secret} != '' }}}}', so an absent {secret} is not "
+                "reported as false"
+            )
+
+    outputs = preflight.get("outputs")
+    ready = outputs.get(CHECKMARX_READY) if isinstance(outputs, dict) else None
+    ready_text = str(ready or "").strip()
+    output = CHECKMARX_OUTPUT.match(ready_text)
+    if output is None:
+        fail(
+            f"{label}: {CHECKMARX_PREFLIGHT!r} has no output {CHECKMARX_READY!r} "
+            "from a step, so the build job has nothing to gate on"
+        )
+        return
+
+    step_id = output.group(1)
+    steps = [
+        step for step in preflight.get("steps") or [] if isinstance(step, dict)
+    ]
+    check = next(
+        (
+            step
+            for step in steps
+            if str(step.get("id") or "").strip() == step_id
+        ),
+        None,
+    )
+    if check is None:
+        fail(
+            f"{label}: output {CHECKMARX_READY!r} reads step {step_id!r}, which "
+            f"{CHECKMARX_PREFLIGHT!r} does not define"
+        )
+        return
+
+    script = str(check.get("run") or "")
+    if not CHECKMARX_READY_CHECK.search(script):
+        fail(
+            f"{label}: the step producing {CHECKMARX_READY!r} does not require all "
+            "three secret flags, so an absent secret can still leave ready true"
+        )
+    written = set(CHECKMARX_READY_WRITE.findall(script))
+    for value in ("true", "false"):
+        if value not in written:
+            fail(
+                f"{label}: the step producing {CHECKMARX_READY!r} never writes "
+                f"ready={value} to $GITHUB_OUTPUT"
+            )
+
+    if len(problems) == before:
+        print(
+            f"ok {label}: a missing scan secret skips the build check instead of "
+            "passing it"
+        )
+
+
 def check_base_ref(loaded):
     """A step that reads `github.base_ref` must run on a pull request alone.
 
@@ -6726,6 +6882,13 @@ def main():
             f".github/workflows/{ALERT_WORKFLOW}", loaded[ALERT_WORKFLOW]
         )
 
+    if CHECKMARX_WORKFLOW not in present:
+        check_checkmarx_scan(f".github/workflows/{CHECKMARX_WORKFLOW}", None)
+    elif CHECKMARX_WORKFLOW in loaded:
+        check_checkmarx_scan(
+            f".github/workflows/{CHECKMARX_WORKFLOW}", loaded[CHECKMARX_WORKFLOW]
+        )
+
     if DISPATCH_WORKFLOW not in present:
         fail(f".github/workflows/{DISPATCH_WORKFLOW} is missing")
     else:
@@ -6754,7 +6917,8 @@ def main():
             "writes twice, scheduled "
             "macOS checks, macOS calls in a gate, the release's dispatch of the "
             "verifier, the report a failed verification files, the alert register's "
-            "pull-request comparison, a step that reads the base branch where there is "
+            "pull-request comparison, the Checkmarx scan's secret gate, a step that "
+            "reads the base branch where there is "
             "none, the shared checks "
             "workflow, the scheduled audits, the dispatcher issue step, the daily run "
             "that judges a quiet tip of main, the weekly CodeQL cron the watch ages, "
