@@ -94,6 +94,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 
 ### Changed
+- `docs/Architecture.md` now records the hosting decision: the MCP tools stay on
+  Cloudflare and are not also hosted on Vercel. The note gives the four reasons — this
+  repository already deploys a Worker there, an account already answers `/api/dns`,
+  `/api/ssl`, `/api/http` and `/api/health`, network-bound tools fit the free plan's CPU
+  limit, and Vercel's Hobby plan is for non-commercial use only — and the `trace_route`
+  gap that applies to either host.
 - Both servers cap one request line at 1 MiB of UTF-8 bytes. Python's
   `for line in sys.stdin` and Node's growing buffer read until a newline arrived, so one
   client could make either process hold a line of any size. A longer line now gets one
