@@ -1616,8 +1616,9 @@ neither row and six carry both, and no commit in the sample carries only one.
 first that carries neither.** No commit falls between them: a read with
 `since=2026-12-12T15:00:00Z` and `until=2026-12-14T10:19:20Z` against `main` returns
 exactly these two, so the gap of one day and eighteen hours holds no push to test.
-The change therefore happened inside that gap, and no commit exists that would narrow
-it further.
+The change therefore lies between the observed commits, `181f9f1a` and `dc044bc4`. The
+table does not show whether its timestamps are push times, so this is the span between
+those commits, not a measured change time.
 
 The two rows on `181f9f1a` started at 16:06:16Z, fifty-four seconds after the push, and
 both are `completed` with conclusion `failure`, so neither is a late arrival. That
