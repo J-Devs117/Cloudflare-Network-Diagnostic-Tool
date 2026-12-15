@@ -3824,11 +3824,30 @@ class Dispatching(unittest.TestCase):
             l for l in out.splitlines() if l.startswith("ok codeql.yml's newest successful scan ")
         )
         self.assertIn("newest successful scan is 200.0h ago", line)
-        # The fresh line names the bound too, so a reader of the press can tell how much of
-        # it the scan has left instead of only when it last fired.
-        self.assertIn("inside the 360h bound", line)
-        # `security-scan.yml` prints 192h on its own fresh line, so this reads one line.
-        self.assertNotIn("192h bound", line)
+        # The fresh line names the bound too, so a reader can tell how much of it the scan
+        # has left instead of only when it last fired. That number is read from this line
+        # and never written here, and the judged line is run one hour either side of it, so
+        # a changed forgiven slot cannot leave the fresh text naming a bound the judged
+        # line does not use. It also keeps one slot out: a decimal 192h here would mean the
+        # press held the scan to the bound `Validate` had moved off.
+        shown = float(line.split("inside the ", 1)[1].split("h bound", 1)[0])
+        self.assertGreater(shown, 200.0)
+        for age, expected in ((shown + 1.0, 1), (shown, 0)):
+            status, _, err = run_main(
+                request=replies(
+                    healthy(
+                        **{
+                            "codeql.yml/runs?branch=main&status=success": (
+                                answer(age),
+                                None,
+                            )
+                        }
+                    )
+                )
+            )
+            self.assertEqual(status, expected, age)
+            if expected:
+                self.assertIn(f"{shown:g}h bound", err)
 
     def test_a_failed_scheduled_scan_does_not_hide_a_stale_success(self):
         failed = answer(200.0)
