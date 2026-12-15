@@ -71,8 +71,14 @@ jobs:
       # the issue that finding is reported in. So a drill files under a title of its
       # own, chosen in the step below before it looks the issue up.
       AUDIT_DRILL_ISSUE: 'Pin audit: a drill of the audit issue steps (nothing was judged)'
-    # No concurrency group: a dispatch and a scheduled run are not two attempts at one
-    # commit, and neither cancels the other.
+    # One issue is rewritten by every failing run, so two reporters that overlap would
+    # both read the open body before either edits it, and an older run could overwrite a
+    # newer report. They take turns; the run id checked below still decides which report
+    # the body keeps, so the order they run in does not matter. `cancel-in-progress` is
+    # false so a run already auditing is never stopped by one that arrives later.
+    concurrency:
+      group: pin-audit-issue
+      cancel-in-progress: false
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -180,16 +186,25 @@ jobs:
           if [ "${{ inputs.simulate_failure }}" = 'true' ]; then
             AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
           fi
-          # The body quotes what this run read, and it names the run that wrote it. It is
-          # replaced on every failing run, even when the findings are the same: the closer
-          # reads the newest run the issue names, so a body left alone would keep an older
-          # run's URL as the newest report, and a passing run that started before this
-          # failure could then close the issue over it. One issue, and no comment per run.
+          # The body quotes what this run read, and it names the run that wrote it. A
+          # newer failing run replaces the body, even when the findings are the same: the
+          # closer reads the newest run the issue names, so a body left alone would keep an
+          # older run's URL as the newest report, and a passing run that started before
+          # this failure could then close the issue over it. An older run that finishes
+          # late leaves the newer body alone. One issue, and no comment per run.
+          run_id=${{ github.run_id }}
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"app/github-actions\") | .number" | head -1)
           if [ -z "$number" ]; then
             gh issue create --title "$AUDIT_ISSUE" --body-file pin-audit-issue.md
           else
-            gh issue edit "$number" --body-file pin-audit-issue.md
+            body=$(gh issue view "$number" --json body --jq '.body')
+            comments=''
+            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+            if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+              printf 'run %s already wrote issue #%s, newer than this run %s, so the body stays\n' "$reported" "$number" "$run_id"
+            else
+              gh issue edit "$number" --body-file pin-audit-issue.md
+            fi
           fi
 
       # An issue that outlives its fault is noise nobody re-reads, so a passing run closes

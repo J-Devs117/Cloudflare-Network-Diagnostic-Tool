@@ -639,12 +639,15 @@ proves that copy runs and not that the audit still runs — from inside `ci.yml`
 job — a check required on `main`, so the next pull request reports it — and fails when that
 run is older than a day and a half (`--max-age-hours`, exclusive: a run exactly that old
 still passes), when the audit has never succeeded, or when no `*-audit.yml` is found to watch
-at all. It also ages `codeql.yml`'s weekly `schedule` against two slots of its own cron plus
-a day — fifteen days for the shipped Friday cron, three if the file were edited to a daily
-one — so one Friday GitHub drops passes and two in a row fail, whatever its run concluded:
-the cron is not the workflow's only run — every push and pull request scans — but it is the
-only one that re-reads unchanged code against CodeQL's current queries, and a red weekly
-scan opens no issue. That watch reads a workflow's cron, its bound and its start point from
+at all. It also judges `codeql.yml` by its newest successful scan of any trigger against
+two slots of its own cron plus a day — fifteen days for the shipped Friday cron, three if
+the file were edited to a daily one — so one Friday GitHub drops passes and two in a row
+fail only when no scan has succeeded in that time: a successful push, pull request or
+dispatch scan clears the line, and the schedule history is reported separately on a
+`record` line rather than judged. The cron is not the workflow's only run — every push and
+pull request scans — but the weekly scan is the one that re-reads unchanged code against
+CodeQL's current queries, and a red weekly scan opens no issue. That watch reads a
+workflow's cron, its bound and its start point from
 the file, so a removed `schedule` fails its judged run too — one `ci.yml` run later, though,
 and not on the edit. So `Tools/check-workflows.py` is what holds the schedule in place, on
 the pull request itself: it fails a `codeql.yml` whose `schedule` was dropped or whose cron
@@ -657,10 +660,10 @@ cron on the next run. Each of those schedules is also aged from a recorded start
 the nightly: `NIGHTLY_SINCE` holds the moment `ci.yml`'s `schedule:` reached `main` beside
 the daily cron that landed with it and the commit that set that cron, and each
 `SCHEDULE_SINCE` entry holds the same three for its own file. The first slot of that cron is
-read forward from the moment, and a schedule that has never produced a run fails `Validate`
+read forward from the moment, and a schedule with no successful scan yet fails `Validate`
 once that slot and the bound have passed — a fortnight and a day for the shipped Friday
-cron, so a `codeql.yml` whose schedule never fires waits fifteen days for its first run,
-where one slot plus a day gave it eight — instead of sitting in `waiting` for good. The
+cron, so a `codeql.yml` with no success at all waits fifteen days for its first, where one
+slot plus a day gave it eight — instead of sitting in `waiting` for good. The
 moment, the cron and the commit are one entry because the wait means something only while the
 first two describe the same trigger: a cron edited without its moment re-recorded fails
 `Validate` rather than being aged from a start that landed with a different one, and

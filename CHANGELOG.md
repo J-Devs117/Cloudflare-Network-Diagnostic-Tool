@@ -117,7 +117,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   forgives, and `WEEKLY_MISSED_SLOTS` is the codeql watch's one. The repair press asks for
   it too, so `dispatch-stale-audits.yml` no longer starts, on every daily press, a scan
   that `Validate` calls fresh. It prints the bound that watch uses, 360h and not 192h, and
-  a codeql schedule that never produces a run waits fifteen days for its first, not eight.
+  a `codeql.yml` with no successful scan yet waits fifteen days for its first, not eight.
   `Tools/test_check_audit_runs.py` pins the 360h bound, one dropped week passing, two
   failing, a daily cron moving the bound to 72h, and the press forgiving the same week.
 - `main-health-audit.yml`'s dispatcher watch now runs after a failed audit as well, so a

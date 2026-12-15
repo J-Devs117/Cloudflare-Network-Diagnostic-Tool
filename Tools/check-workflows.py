@@ -609,6 +609,26 @@ REPORT_DRILL_INPUT = "simulate_failure"
 REPORT_DRILL_MARKER = "canned verify-release drill"
 REPORT_DRILL_HONEST = "was drilled on run"
 REPORT_CLAIM = "failed on run"
+# Both a failure report and a passing close name a run's URL, so a reader that counts every
+# run URL treats a success comment as a failure: two passes can then reopen a recovered
+# issue, or an older pass can reopen it when it reads the newer one's comment. Only the
+# lines that report a failure count as reports; the close comment says the tag passes again.
+VERIFY_FAILURE_RUN = (
+    "reported=$(printf '%s\\n%s\\n' \"$body\" \"$comments\" | "
+    "grep -oE '(failed|was drilled) on run https?://[^ ]*actions/runs/[0-9]+' | "
+    "grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)"
+)
+VERIFY_PASS_RUN = (
+    "passing=$(printf '%s\\n%s\\n' \"$body\" \"$comments\" | "
+    "grep -oE 'passes again as of run https?://[^ ]*actions/runs/[0-9]+' | "
+    "grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)"
+)
+VERIFY_REOPEN = (
+    'if [ -n "$reported" ] && { [ -z "$passing" ] || '
+    '[ "$reported" -gt "$passing" ]; }; then'
+)
+VERIFY_ISSUE_STATE = "state=$(gh issue view \"$number\" --json state --jq '.state')"
+VERIFY_CLOSED = "if [ \"$state\" = 'CLOSED' ]; then"
 # The audit that reads back what that dispatch started. `gh workflow run` only asks for a
 # run: it cannot report whether one was created, and a refused dispatch, a verifier that
 # concluded red, or a release published by hand with no dispatch at all leaves a live
@@ -913,6 +933,23 @@ NEWEST_RUN = {
         "past the first hundred comments is missed and the close takes that report away"
     ),
 }
+# The same ordering for the step that writes the issue: a run that finishes late must not
+# replace a newer run's report, because the closer reads the run the body names as the
+# newest report and could then close the issue over the newer failure.
+NEWEST_REPORT = {
+    "unread": (
+        "does not read the run the issue body names, so it cannot tell whether a newer "
+        "run already reported and replaces that report"
+    ),
+    "uncompared": (
+        "compares the run the body names with no id of its own, so the guard reads an "
+        "empty value and every numeric test against it fails"
+    ),
+    "unguarded": (
+        "replaces the issue body without comparing the run it names with this one, so a "
+        "delayed older run overwrites a newer run's report"
+    ),
+}
 # The scheduled audits: each asks GitHub what it stores, nothing gates on any of them, so
 # each must keep its triggers, its timeout, its token, its command and — since a red
 # scheduled row is read by nobody — one issue that its failures open, refresh and close.
@@ -983,6 +1020,10 @@ SCHEDULED_AUDITS = (
         # The pass closes only an issue no newer run has written on, so an older run that
         # finishes late cannot take a newer report away.
         "newest": NEWEST_RUN,
+        # The reporter also keeps the newest run's report: a delayed older failure must not
+        # replace a newer run's body, which would let the closer read the older run as the
+        # newest report and close over the newer failure.
+        "newest_reporter": NEWEST_REPORT,
         "drill": {
             "input": "simulate_failure",
             "marker": "canned pin-audit drill",
@@ -1522,6 +1563,10 @@ ISSUE_LOOKUP = (
 # Release tags come from event data, so encode the title before passing it to jq.
 VERIFY_ISSUE_TITLE = """issue_title=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')"""
 VERIFY_ISSUE_LOOKUP = ISSUE_LOOKUP.replace(r'\"$AUDIT_ISSUE\"', '$issue_title')
+# The same lookup over open and closed issues, for the failure reporter: a passing run can
+# close the tag's issue while a failure is being composed, and a second issue would leave
+# two threads for one tag.
+VERIFY_ISSUE_ALL_LOOKUP = VERIFY_ISSUE_LOOKUP.replace("--state open", "--state all")
 # The author login `gh` reports for the audit's bot. A participant can file an issue with the
 # audit's own title, so a lookup that reads the title alone can write to that issue or close
 # it as the audit's. Every lookup that names an audit issue carries this test.
@@ -1780,6 +1825,25 @@ def branch_body(script, marker):
         r"^" + re.escape(indent) + r"(?:elif\b|else\b|fi\b)", re.MULTILINE
     ).search(script, at)
     return script[start : ends.start() if ends else len(script)]
+
+
+def branch_else_body(script, marker):
+    """The lines of the `else` branch of the `if` that holds `marker`, or None."""
+    at = script.find(marker)
+    if at < 0:
+        return None
+    start = script.rfind("\n", 0, at) + 1
+    line = script[start : script.find("\n", start) if script.find("\n", start) >= 0 else len(script)]
+    indent = line[: len(line) - len(line.lstrip())]
+    rest = script[at:]
+    else_match = re.search(r"^" + re.escape(indent) + r"else\b.*$", rest, re.MULTILINE)
+    if else_match is None:
+        return None
+    body = rest[else_match.end() :]
+    end = re.search(
+        r"^" + re.escape(indent) + r"(?:elif\b|else\b|fi\b)", body, re.MULTILINE
+    )
+    return body[: end.start()] if end else body
 
 
 def drill_condition(name):
@@ -2987,13 +3051,13 @@ def check_release_dispatch(label, data):
     print(f"ok {label}: publishes the release, then dispatches {VERIFY_WORKFLOW}")
 
 
-def has_verify_issue_lookup(script):
+def has_verify_issue_lookup(script, lookup=VERIFY_ISSUE_LOOKUP):
     """Both verification steps must encode the same tag-specific title before lookup."""
     lines = [line.strip() for line in script.splitlines()]
     lookups = [line for line in lines if "gh issue list" in line and not line.startswith("#")]
-    return lookups == [VERIFY_ISSUE_LOOKUP] and (
+    return lookups == [lookup] and (
         VERIFY_ISSUE_TITLE in lines
-        and lines.index(VERIFY_ISSUE_TITLE) < lines.index(VERIFY_ISSUE_LOOKUP)
+        and lines.index(VERIFY_ISSUE_TITLE) < lines.index(lookup)
     )
 
 
@@ -3174,17 +3238,49 @@ def check_verify_report(label, data):
             "so it cannot say where the digest diverged and the reader has to open the "
             "run log"
         )
-    if not has_verify_issue_lookup(script):
+    if not has_verify_issue_lookup(script, VERIFY_ISSUE_ALL_LOOKUP):
         return fail(
             f"{label}: the step that files the issue does not read the issue through the "
-            f"one lookup pinned as `VERIFY_ISSUE_LOOKUP` (--limit 1000), so a full issue list "
-            "hides the report and a second issue is filed"
+            f"one lookup pinned as `VERIFY_ISSUE_ALL_LOOKUP` (--state all, --limit 1000), "
+            "so a closed issue for the tag is missed and a second one is filed"
         )
     if not all(line in script for line in ISSUE_CAP_LINES):
         return fail(
             f"{label}: the step that files the issue quotes its body without capping it "
             f"through `{ISSUE_CAP}`, so a long `gh` error can push the body past 65,536 "
             "characters and GitHub refuses it with a 422 that files nothing"
+        )
+    for line, problem in (
+        (
+            VERIFY_FAILURE_RUN,
+            "does not read the failure reports back, so it cannot tell a newer pass from "
+            "an older failure",
+        ),
+        (
+            VERIFY_PASS_RUN,
+            "does not read the passing runs that closed the issue, so an older failure "
+            "can reopen it",
+        ),
+        (ISSUE_RUN_ID, NEWEST_RUN["uncompared"]),
+        (
+            VERIFY_REOPEN,
+            "does not compare the failure with the passing run before reopening",
+        ),
+        (
+            VERIFY_ISSUE_STATE,
+            "does not read the issue state before reopening it",
+        ),
+        (
+            VERIFY_CLOSED,
+            "does not check that the issue is closed before reopening it",
+        ),
+    ):
+        if line not in script:
+            return fail(f"{label}: the step that files the issue {problem}")
+    if "gh issue reopen" not in script:
+        return fail(
+            f"{label}: the step that files the issue never reopens a closed issue, so a "
+            "failure that lands after a passing close stays hidden"
         )
 
     if not closers:
@@ -3233,12 +3329,41 @@ def check_verify_report(label, data):
         )
 
     for line, problem in (
-        (ISSUE_LAST_RUN, NEWEST_RUN["unread"]),
+        (VERIFY_FAILURE_RUN, NEWEST_RUN["unread"]),
         (ISSUE_RUN_ID, NEWEST_RUN["uncompared"]),
         (ISSUE_NEWER_REPORT, NEWEST_RUN["unguarded"]),
+        (
+            VERIFY_PASS_RUN,
+            "does not read the passing runs that closed the issue, so a success comment "
+            "counts as a failure",
+        ),
+        (
+            VERIFY_REOPEN,
+            "does not compare the newest failure report with the newest passing run "
+            "before reopening",
+        ),
+        (
+            VERIFY_ISSUE_STATE,
+            "does not read the issue state before reopening it",
+        ),
+        (
+            VERIFY_CLOSED,
+            "does not check that the issue is closed before reopening it",
+        ),
     ):
         if line not in closed:
             return fail(f"{label}: the step that closes the issue {problem}")
+    if "gh issue reopen" not in closed:
+        return fail(
+            f"{label}: the step that closes the issue never reopens it when a newer "
+            "failure arrives after the close, so the failure stays hidden"
+        )
+    if closed.count(VERIFY_FAILURE_RUN) < 2:
+        return fail(
+            f"{label}: the step that closes the issue does not read the failure reports "
+            "again after the close, so a failure posted between the read and the close "
+            "stays hidden"
+        )
 
     # The drill is what makes the two steps above reachable on GitHub at all, since the
     # other way is a real broken release on a published tag. It is held to the shape that
@@ -5622,8 +5747,67 @@ past 65,536 characters is refused with a 422 that files nothing.
                 if entry.get("name")
                 else "a step that closes an issue"
             )
-            for problem in newest_run_problems(script, newest, who):
-                fail(f"{label}: {problem}")
+            for forms, lost in (
+                (ISSUE_LAST_RUN_FORMS, newest["unread"]),
+                ((ISSUE_RUN_ID,), newest["uncompared"]),
+                ((ISSUE_NEWER_REPORT,), newest["unguarded"]),
+            ):
+                if not any(form in script for form in forms):
+                    fail(f"{label}: {who} {lost}")
+    # The reporter keeps the newest report too: a delayed older failure must not replace a
+    # newer run's body, or the closer reads the older run as the newest report and could
+    # close the issue over the newer failure. Two reporters that overlap must also take
+    # turns, or both read the open body before either edits it; the run-id guard still
+    # decides which report is kept, so the order they run in does not matter.
+    newest_reporter = audit.get("newest_reporter")
+    if newest_reporter:
+        reported_script = guarded[0]["script"]
+        for forms, lost in (
+            (ISSUE_LAST_RUN_FORMS, newest_reporter["unread"]),
+            ((ISSUE_RUN_ID,), newest_reporter["uncompared"]),
+            ((ISSUE_NEWER_REPORT,), newest_reporter["unguarded"]),
+        ):
+            if not any(form in reported_script for form in forms):
+                fail(f"{label}: the step that reports a failure {lost}")
+        guard_body = branch_else_body(reported_script, ISSUE_NEWER_REPORT)
+        if f"gh issue {refresh}" in reported_script and (
+            guard_body is None or f"gh issue {refresh}" not in guard_body
+        ):
+            fail(
+                f"{label}: the step that reports a failure runs `gh issue {refresh}` "
+                "outside the branch that keeps a newer report, so a delayed older run "
+                "overwrites the newer run's report"
+            )
+        job = next(
+            (
+                item
+                for item in jobs.values()
+                if isinstance(item, dict)
+                and any(
+                    isinstance(step, dict)
+                    and str(step.get("run") or "") == reported_script
+                    for step in item.get("steps") or []
+                )
+            ),
+            None,
+        )
+        serial = job.get("concurrency") if isinstance(job, dict) else None
+        group = serial.get("group") if isinstance(serial, dict) else None
+        if (
+            not isinstance(group, str)
+            or not group.strip()
+            or "github.run_id" in group
+        ):
+            fail(
+                f"{label}: the job that reports a failure has no shared concurrency group, "
+                "so two failing runs can read the open body before either edits it and an "
+                "older report can replace a newer one"
+            )
+        elif serial.get("cancel-in-progress"):
+            fail(
+                f"{label}: the job that reports a failure cancels a running audit, so a "
+                "failing run can be stopped before it reports"
+            )
     if len(problems) == before:
         print(
             f"ok {label}: {audit['summary']}, with its own token, reporting its "
