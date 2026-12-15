@@ -144,23 +144,30 @@ CAP = (
 )
 
 def body_refresh(path):
-    """The lines a reporter uses to replace an open body only when its findings differ.
+    """The lines a reporter uses to replace an open body when findings or marker differ.
 
-    The findings are the lines the body quotes, so the open issue's own quoted lines are
-    what they are compared against: the opening line names the run, which changes every
-    run, and a step that always edited would rewrite the same set every night.
+    The findings are the lines the body quotes, and the marker names this run. A newer
+    marker on the open issue stops an older run from overwriting it; otherwise the body is
+    replaced when the findings differ or when the marker is missing or old, so a repeated
+    set still records this run and migrates a legacy body.
     """
     return (
         MISS
         + "\n"
         f"findings=$(sed -n 's/^    //p' {path})\n"
+        "run_id=${{ github.run_id }}\n"
         'if [ -z "$number" ]; then\n'
         f'  gh issue create --title "$AUDIT_ISSUE" --body-file {path}\n'
         "else\n"
-        "  open=$(gh issue view \"$number\" --json body --jq '.body' | "
-        "sed -n 's/^    //p')\n"
-        '  if [ "$open" != "$findings" ]; then\n'
-        f'    gh issue edit "$number" --body-file {path}\n'
+        "  " + check_workflows.ISSUE_BODY_READ + "\n"
+        "  " + check_workflows.ISSUE_OPEN_BODY + "\n"
+        "  " + check_workflows.ISSUE_BODY_RUN + "\n"
+        "  " + check_workflows.ISSUE_BODY_OLDER_GUARD + "\n"
+        "    printf 'a newer run already wrote this issue, so this body stays as it is\\n'\n"
+        "  else\n"
+        "    " + check_workflows.ISSUE_BODY_DIFFERS + "\n"
+        f'      gh issue edit "$number" --body-file {path}\n'
+        "    fi\n"
         "  fi\n"
         "fi"
     )
@@ -1771,7 +1778,13 @@ class VerifyReportRule(unittest.TestCase):
                 # A pass can close the issue between the lookup and that comment, so the
                 # fixture reads the state after it and reopens a closed issue.
                 "  " + check_workflows.ISSUE_REPORTED_STATE,
-                '    gh issue reopen "$number"',
+                "  " + check_workflows.ISSUE_REPORTED_CLOSED,
+                "    " + check_workflows.ISSUE_REPORTER_RESOLVED,
+                '    if [ -n "$resolved" ] && [ "$resolved" -gt "$run_id" ]; then',
+                "      printf 'a newer pass already resolved this issue\\n'",
+                "    else",
+                '      gh issue reopen "$number"',
+                "    fi",
                 "  fi",
                 "else",
                 '  gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md',
@@ -1792,7 +1805,7 @@ class VerifyReportRule(unittest.TestCase):
                 "read_runs() {",
                 '  body=$(gh issue view "$1" --json body --jq \'.body\')',
                 '  comments=$(gh api --paginate "repos/o/r/issues/$1/comments" '
-                "--jq '.[].body')",
+                "--jq '.[] | " + check_workflows.ISSUE_APP_COMMENT_FILTER + "')",
                 "  " + check_workflows.ISSUE_LAST_RUN,
                 "}",
                 'if [ -n "$number" ]; then',
@@ -2022,7 +2035,13 @@ class VerifyReportRule(unittest.TestCase):
         block = (
             "\n  "
             + check_workflows.ISSUE_REPORTED_STATE
-            + '\n    gh issue reopen "$number"\n  fi'
+            + "\n  "
+            + check_workflows.ISSUE_REPORTED_CLOSED
+            + "\n    "
+            + check_workflows.ISSUE_REPORTER_RESOLVED
+            + '\n    if [ -n "$resolved" ] && [ "$resolved" -gt "$run_id" ]; then'
+            + "\n      printf 'a newer pass already resolved this issue\\n'"
+            + "\n    else\n      gh issue reopen \"$number\"\n    fi\n  fi"
         )
         script = self.filing().replace(block, "", 1)
         self.assertNotIn(check_workflows.ISSUE_REPORTED_STATE, script)
@@ -2036,8 +2055,9 @@ class VerifyReportRule(unittest.TestCase):
         # comment, the test always finds the issue open.
         lines = self.filing().splitlines()
         at = lines.index("  " + check_workflows.ISSUE_REPORTED_STATE)
-        block = lines[at : at + 3]
-        del lines[at : at + 3]
+        end = lines.index("  fi", at) + 1
+        block = lines[at:end]
+        del lines[at:end]
         comment = lines.index('  gh issue comment "$number" --body-file verify-report-issue.md')
         lines[comment:comment] = block
         script = "\n".join(lines)
@@ -2048,6 +2068,15 @@ class VerifyReportRule(unittest.TestCase):
         self.assert_fails(
             self.workflow(filing=script),
             "does not read the issue's state after its comment",
+        )
+
+    def test_a_report_that_ignores_a_newer_resolution_fails(self):
+        script = self.filing().replace(
+            check_workflows.ISSUE_REPORTER_RESOLVED + "\n", ""
+        )
+        self.assert_fails(
+            self.workflow(filing=script),
+            "without reading whether a newer passing run resolved it",
         )
 
     def test_a_report_that_prints_the_miss_line_before_the_lookup_fails(self):
@@ -2120,7 +2149,6 @@ class VerifyReportRule(unittest.TestCase):
         # the guard takes its close branch: one comment naming a 20-digit number would
         # close the report a newer failure wrote.
         closing = self.closing().replace(check_workflows.ISSUE_REPORTED_RANGE + " ", "", 1)
-        self.assertNotIn(check_workflows.ISSUE_REPORTED_RANGE, closing)
         self.assert_fails(self.workflow(closing=closing), "past its integer range")
 
     def test_a_closer_that_counts_passing_run_urls_fails(self):
@@ -2128,12 +2156,24 @@ class VerifyReportRule(unittest.TestCase):
         # run URL treats a newer passing run as a failure report and reopens the issue,
         # so the read keeps only text inside the failure-report marker.
         closing = self.closing().replace(
-            "grep -o '" + check_workflows.ISSUE_REPORT_MARKER + "' | ", "", 1
+            "/" + check_workflows.ISSUE_REPORT_MARKER + "/", "", 1
         )
         self.assertNotIn(check_workflows.ISSUE_REPORT_MARKER, closing)
         self.assert_fails(
             self.workflow(closing=closing),
             "only the failure-report marker",
+        )
+
+    def test_a_closer_that_ignores_successful_resolutions_fails(self):
+        # A closer that reads only failure markers can reopen an issue a newer passing run
+        # already resolved; the read keeps resolutions separately and compares them.
+        closing = self.closing().replace(
+            check_workflows.ISSUE_LAST_RUN,
+            check_workflows.ISSUE_LAST_RUN.split("; resolved=", 1)[0],
+        )
+        self.assert_fails(
+            self.workflow(closing=closing),
+            "without also reading successful resolutions",
         )
 
     def test_a_closer_that_never_reads_again_after_closing_fails(self):
@@ -2777,7 +2817,7 @@ class ScheduledAuditRule:
             + LOOKUP
             + '\nif [ -n "$number" ]; then\n  '
             + check_workflows.ISSUE_READ_RUNS
-            + '\n  if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then\n'
+            + '\n  ' + check_workflows.ISSUE_NEWER_REPORT + '\n'
             '    printf \'a newer run reported, so the issue stays open\\n\'\n'
             "  else\n"
             '    gh issue close "$number" --comment "$AUDIT_ISSUE"\n'
@@ -3136,6 +3176,28 @@ class ScheduledAuditRule:
             "also runs `gh issue comment`",
         )
 
+    def test_a_report_that_never_reads_the_open_body_marker_fails(self):
+        run = "\n".join(
+            line
+            for line in self.reporter()["run"].splitlines()
+            if check_workflows.ISSUE_BODY_RUN not in line
+        )
+        self.assert_fails(
+            self.workflow(env=self.token(), reporter=self.reporter(run=run)),
+            "never reads the newest report on the open issue",
+        )
+
+    def test_a_report_that_never_checks_for_a_newer_open_body_fails(self):
+        run = "\n".join(
+            line
+            for line in self.reporter()["run"].splitlines()
+            if check_workflows.ISSUE_BODY_OLDER_GUARD not in line
+        )
+        self.assert_fails(
+            self.workflow(env=self.token(), reporter=self.reporter(run=run)),
+            "never checks whether a newer run already wrote the open body",
+        )
+
     def test_a_report_that_rewrites_without_reading_the_open_body_fails(self):
         # The opening line names the run, so a step that always edits rewrites the same
         # finding set every night. Reading what the open issue quotes is what lets a
@@ -3147,7 +3209,7 @@ class ScheduledAuditRule:
         )
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run)),
-            "never reads the open issue's own quoted lines",
+            "never reads the open issue's own body",
         )
 
     def test_a_report_that_rewrites_every_run_fails(self):
@@ -3392,7 +3454,7 @@ class ScheduledAuditRule:
             + "\n"
             + check_workflows.ISSUE_READ_RUNS
             + "\n"
-            + 'if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then\n'
+            + check_workflows.ISSUE_NEWER_REPORT + '\n'
             + '  printf \'a newer run reported, so the issue stays open\\n\'\n'
             + "else\n"
             + close
@@ -4153,7 +4215,7 @@ class MainHealthNewestReportRule(unittest.TestCase):
             with self.subTest(step=name):
                 data = self.shipped()
                 step = self.step(data, name)
-                marker = "grep -o '" + check_workflows.ISSUE_REPORT_MARKER + "' | "
+                marker = "/" + check_workflows.ISSUE_REPORT_MARKER + "/"
                 self.assertIn(marker, step["run"])
                 step["run"] = step["run"].replace(marker, "")
                 self.assertIn(
@@ -4169,6 +4231,32 @@ class MainHealthNewestReportRule(unittest.TestCase):
                 self.without(self.step(data, name), [check_workflows.ISSUE_NEWER_REPORT])
                 self.assertIn(
                     f"the step {name!r} closes the issue without comparing that run",
+                    "\n".join(self.failures(data)),
+                )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_a_step_that_ignores_successful_resolutions_fails(self):
+        data = self.shipped()
+        step = self.step(data, self.STEPS[0])
+        reported_only = check_workflows.ISSUE_LAST_RUN.split("; resolved=", 1)[0]
+        step["run"] = step["run"].replace(check_workflows.ISSUE_LAST_RUN, reported_only)
+        self.assertIn(
+            "without also reading successful resolutions",
+            "\n".join(self.failures(data)),
+        )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_a_step_that_reads_participant_comments_fails(self):
+        for name in self.STEPS:
+            with self.subTest(step=name):
+                data = self.shipped()
+                step = self.step(data, name)
+                self.assertIn(check_workflows.ISSUE_APP_COMMENT_FILTER, step["run"])
+                step["run"] = step["run"].replace(
+                    check_workflows.ISSUE_APP_COMMENT_FILTER, ". [].body"
+                )
+                self.assertIn(
+                    f"the step {name!r} reads comments from every participant",
                     "\n".join(self.failures(data)),
                 )
 
@@ -4279,8 +4367,11 @@ gh() {
             pathlib.Path(directory, "step.sh").write_text(
                 self.GH + script, encoding="utf-8"
             )
+            bash = shutil.which("bash")
+            if bash is None:
+                raise unittest.SkipTest("bash is not installed")
             return subprocess.run(
-                ["bash", "--noprofile", "--norc", "step.sh"],
+                [bash, "--noprofile", "--norc", "step.sh"],
                 cwd=directory, env=env, stdin=subprocess.DEVNULL, capture_output=True,
                 encoding="utf-8", timeout=5,
             )
@@ -4312,6 +4403,12 @@ gh() {
             "Verifying some tag passes again as of run "
             f"https://github.com/example/repo/actions/runs/{run_id}, so both jobs "
             "applied the release contract to the bytes GitHub serves."
+        )
+
+    def resolution(self, run_id):
+        return (
+            "<!-- resolution: "
+            f"https://github.com/example/repo/actions/runs/{run_id} -->"
         )
 
     def test_report_refreshes_each_app_login_for_the_exact_tag(self):
@@ -4420,6 +4517,72 @@ gh() {
             body="actions/runs/200",
             pages=[[("app/github-actions", "actions/runs/201")]],
         )
+        self.assertEqual(result, "close: 42\n")
+
+    def test_newer_resolution_supersedes_a_newer_failure_report(self):
+        # Pass 100 closes while a failure 101 and a resolution 102 land. The resolution
+        # is newer, so the second read does not reopen the issue over failure 101.
+        late = [[
+            ("app/github-actions", self.report("101")),
+            ("app/github-actions", self.resolution("102")),
+        ]]
+        result = self.output("close", body=self.report("99"), late_pages=late)
+        self.assertEqual(result, "close: 42\n")
+
+    def test_resolution_older_than_a_newer_failure_still_reopens(self):
+        late = [[
+            ("app/github-actions", self.resolution("98")),
+            ("app/github-actions", self.report("101")),
+        ]]
+        result = self.output("close", body=self.report("99"), late_pages=late)
+        self.assertEqual(result, "close: 42\nreopen: 42\ncomment: 42\n")
+
+    def test_an_unmarked_legacy_body_report_keeps_the_issue_open(self):
+        body = (
+            "The pin audit failed on run "
+            "https://github.com/example/repo/actions/runs/101: "
+            "1 pin(s) could not be confirmed."
+        )
+        result = self.output("close", body=body)
+        self.assertEqual(
+            result,
+            "run 101 reported on issue #42 after this pass started, so the report "
+            "stays open\n",
+        )
+
+    def test_an_unmarked_legacy_older_body_report_still_closes(self):
+        body = (
+            "The pin audit failed on run "
+            "https://github.com/example/repo/actions/runs/99: "
+            "1 pin(s) could not be confirmed."
+        )
+        self.assertEqual(self.output("close", body=body), "close: 42\n")
+
+    def test_an_unmarked_legacy_failure_comment_keeps_the_issue_open(self):
+        for comment in (
+            "The key audit failed on run "
+            "https://github.com/example/repo/actions/runs/101: "
+            "1 difference(s) between the schema and the rule.",
+            "Verifying v1 failed on run "
+            "https://github.com/example/repo/actions/runs/101: Linux failed.",
+        ):
+            with self.subTest(comment=comment):
+                pages = [[("app/github-actions", comment)]]
+                result = self.output("close", body=self.report("99"), pages=pages)
+                self.assertEqual(
+                    result,
+                    "run 101 reported on issue #42 after this pass started, so the "
+                    "report stays open\n",
+                )
+
+    def test_a_participant_legacy_failure_comment_does_not_keep_the_issue_open(self):
+        comment = (
+            "The key audit failed on run "
+            "https://github.com/example/repo/actions/runs/101: "
+            "1 difference(s) between the schema and the rule."
+        )
+        pages = [[("contributor", comment)]]
+        result = self.output("close", body=self.report("99"), pages=pages)
         self.assertEqual(result, "close: 42\n")
 
 
@@ -6294,11 +6457,15 @@ class DeadlineDrillRule(unittest.TestCase):
     def test_a_drill_title_chosen_with_no_close_fails(self):
         data = self.shipped()
         step = self.escalator(data)
-        step["run"] = "\n".join(
-            line
-            for line in step["run"].splitlines()
-            if 'gh issue close "$number" --comment "A drill' not in line
+        lines = step["run"].splitlines()
+        at = next(
+            i
+            for i, line in enumerate(lines)
+            if line.lstrip().startswith("close_comment=$(printf")
+            and "A drill's issue is closed by the next successful run" in line
         )
+        del lines[at + 1]
+        step["run"] = "\n".join(lines)
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("last without closing it", problems[0])

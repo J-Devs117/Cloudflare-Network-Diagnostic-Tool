@@ -220,9 +220,10 @@ value authorises different requests, or none — and a step guarded by `if: fail
 both open and refresh the issue, so the first failure is filed and later ones are
 reported on the same issue rather than a new one each — by a comment, or by replacing the
 body, which is what every audit here does and what its entry's `refresh` names, and an
-audit whose entry sets `body_compare` must read the findings its body quotes and the open
-body's own and rewrite the body only when the two differ, with that rewrite inside the
-branch the comparison opens rather than beside it — and a step
+audit whose entry sets `body_compare` must read the findings its body quotes, the open
+body's newest failure marker and its run id, and rewrite the body when the findings differ
+or the marker is old or missing unless a newer marker is there, with that rewrite inside
+the branch the comparison opens rather than beside it — and a step
 guarded by `if: success()` must close it
 again, or the issue outlives the fault it describes. Both steps find the issue by one
 title, kept in a job-level `AUDIT_ISSUE` each step must read: a copy in a step is a second
@@ -924,6 +925,14 @@ NEWEST_RUN = {
         "marker, so a newer passing run's close comment counts as a newer report and "
         "reopens the issue"
     ),
+    "unresolved": (
+        "reads failure reports without also reading successful resolutions, so a "
+        "newer passing run cannot supersede an older reported failure"
+    ),
+    "participants": (
+        "reads comments from every participant without keeping only the app's logins, "
+        "so a participant comment can keep or reopen an issue as if an audit wrote it"
+    ),
 }
 # The scheduled audits: each asks GitHub what it stores, nothing gates on any of them, so
 # each must keep its triggers, its timeout, its token, its command and — since a red
@@ -972,8 +981,9 @@ SCHEDULED_AUDITS = (
             "so the body that names the pins which do not resolve now is buried under "
             "one comment per failing run"
         ),
-        # The step replaces an open body only when the findings it quotes differ from the
-        # open body's own, which is what lets a repeated set write nothing at all.
+        # The step replaces an open body when the findings it quotes differ from the open
+        # body's own or its failure marker is missing or old, unless the open body carries
+        # a newer marker. A repeated set still records its run and migrates a legacy body.
         "body_compare": True,
         # The dispatch-only drill, for the issue steps a passing run never reaches. `input`
         # is what a dispatch sets, `marker` identifies the step that writes the canned
@@ -1608,20 +1618,47 @@ ISSUE_MISS_LOGINS_DEADLINE = issue_miss_logins("DEADLINE_ISSUE")
 ISSUE_REPORTED_RANGE = "length($NF) <= 18 && $NF !~ /^0/"
 # A close comment from a passing run names that run's URL too, as a failure report does.
 # Only a failure report may keep or reopen the issue, so every failure report carries this
-# marker around the run URL it names, and the read keeps only the URL inside it.
-ISSUE_REPORT_MARKER = "<!-- failure-report: [^>]*-->"
+# marker around the run URL it names, and the read keeps only the URL inside it. The marker
+# is a line of its own, anchored so indented diagnostic text cannot look like one.
+ISSUE_REPORT_MARKER = "^<!-- failure-report: [^>]*-->$"
+# A passing run records its resolution in its close comment, separately from failure
+# markers: a newer resolution supersedes an older failure, and an ordinary passing comment
+# carries no marker and changes nothing.
+ISSUE_RESOLUTION_MARKER = "^<!-- resolution: [^>]*-->$"
+# Reports written before markers existed are read from the first line of an issue body and
+# from the opening lines of the key-drift and verify-release failure comments.
+ISSUE_LEGACY_BODY = "^(The .*audit|Verifying )"
+ISSUE_APP_COMMENT_FILTER = (
+    'select(.user.login == "github-actions[bot]" or '
+    '.user.login == "app/github-actions" or '
+    '.user.login == "github-actions") | .body'
+)
+ISSUE_LEGACY_REPORT = (
+    "^(Verifying .* (failed|was drilled) on run|"
+    "The key audit (failed|was drilled) on run|"
+    "The .* key audit (failed|was drilled) on run)"
+)
 # The start of the read, whatever body it reads. The forms below pin the whole line; this
 # marker is what tells a read that lacks the range from a step with no read at all, so the
 # rule names the right one.
 ISSUE_LAST_RUN_READ = "reported=$(printf '%s"
+ISSUE_LAST_RESOLUTION_READ = "resolved=$(printf '%s"
 
 
 def issue_last_run(body, comments):
-    return (
-        f"""{ISSUE_LAST_RUN_READ}\\n%s\\n' "${body}" "${comments}" | """
-        f"grep -o '{ISSUE_REPORT_MARKER}' | grep -o 'actions/runs/[0-9]*' | "
+    source = f"printf '%s\\n%s\\n' \"${body}\" \"${comments}\""
+    reports = (
+        f"reported=$({source} | awk '(NR == 1 && /{ISSUE_LEGACY_BODY}/) || "
+        f"/{ISSUE_REPORT_MARKER}/ || /{ISSUE_LEGACY_REPORT}/ {{ print }}' | "
+        "grep -o 'actions/runs/[0-9]*' | "
         f"awk -F/ '{ISSUE_REPORTED_RANGE} {{print $NF}}' | sort -n | tail -1 || true)"
     )
+    resolutions = (
+        f"resolved=$({source} | grep -o '{ISSUE_RESOLUTION_MARKER}' | "
+        "grep -o 'actions/runs/[0-9]*' | "
+        f"awk -F/ '{ISSUE_REPORTED_RANGE} {{print $NF}}' | sort -n | tail -1 || true)"
+    )
+    return reports + "; " + resolutions
 
 
 ISSUE_LAST_RUN = issue_last_run("body", "comments")
@@ -1637,7 +1674,10 @@ ISSUE_RUN_ID = "run_id=${{ github.run_id }}"
 # the guard exists for: the read and the call are two edits, and only the call makes the
 # guard read the issue.
 ISSUE_READ_RUNS = 'read_runs "$number"'
-ISSUE_NEWER_REPORT = 'if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then'
+ISSUE_NEWER_REPORT = (
+    'if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ] && '
+    '{ [ -z "$resolved" ] || [ "$reported" -gt "$resolved" ]; }; then'
+)
 # A close cannot be conditional on what a read saw, so `verify-release.yml` reads the issue
 # again after closing it and reopens it on a newer run id, which puts back a report that
 # landed between the read and the close. The reporter has the other half of that race — a
@@ -1648,8 +1688,15 @@ ISSUE_NEWER_REPORT = 'if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; th
 ISSUE_CLOSE = 'gh issue close "$number"'
 ISSUE_REOPEN = 'gh issue reopen "$number"'
 ISSUE_COMMENT = 'gh issue comment "$number" --body-file'
-ISSUE_REPORTED_STATE = (
-    "if [ \"$(gh issue view \"$number\" --json state --jq '.state')\" = \"CLOSED\" ]; then"
+ISSUE_REPORTED_STATE = 'state=$(gh issue view "$number" --json state --jq \'.state\')'
+ISSUE_REPORTED_CLOSED = 'if [ "$state" = "CLOSED" ]; then'
+ISSUE_REPORTER_RESOLVED = (
+    "resolved=$(gh api --paginate "
+    "\"repos/${{ github.repository }}/issues/$number/comments\" --jq "
+    "'.[] | select(.user.login == \"github-actions[bot]\" or "
+    ".user.login == \"app/github-actions\" or .user.login == \"github-actions\") | .body' | "
+    f"grep -o '{ISSUE_RESOLUTION_MARKER}' | grep -o 'actions/runs/[0-9]*' | "
+    f"awk -F/ '{ISSUE_REPORTED_RANGE} {{print $NF}}' | sort -n | tail -1 || true)"
 )
 
 # Every audit whose steps close an issue reads the issue again after a close and reopens it
@@ -1690,10 +1737,22 @@ ISSUE_FRESHNESS_MARKERS = re.compile(
 
 def newest_run_problems(script, messages):
     """Yield missing freshness checks in diagnostic order."""
-    if ISSUE_LAST_RUN_READ in script and ISSUE_REPORTED_RANGE not in script:
-        yield messages["unbounded"]
+    for line in script.splitlines():
+        if ISSUE_LAST_RUN_READ in line and ISSUE_REPORTED_RANGE not in line.split(
+            "; resolved=", 1
+        )[0]:
+            yield messages["unbounded"]
+            break
     if ISSUE_LAST_RUN_READ in script and ISSUE_REPORT_MARKER not in script:
         yield messages["unmarked"]
+    if ISSUE_LAST_RUN_READ in script and ISSUE_LAST_RESOLUTION_READ not in script:
+        yield messages["unresolved"]
+    if (
+        "issues/$1/comments" in script
+        and ".body" in script
+        and ISSUE_APP_COMMENT_FILTER not in script
+    ):
+        yield messages["participants"]
     if not any(form in script for form in ISSUE_LAST_RUN_FORMS):
         yield messages["unread"]
     if ISSUE_RUN_ID not in script:
@@ -1730,18 +1789,28 @@ ISSUE_CAP_LINES = (
     f"""detail=$(printf '%s\\n' "$detail" | sh {ISSUE_CAP})""",
     "fi",
 )
-# An open body that is replaced names the findings of the run that replaced it, and the
-# opening line carries that run's URL, which changes every run: a step that always edits
-# rewrites the same set every night and the edit history records nothing a reader can use.
-# The findings are the lines the body quotes, so the step reads them from the body it
-# composed and from the open issue's own body, and replaces the body only when the two
-# differ. The read of the open body is the one `gh issue view` this step makes.
+# An open body that is replaced names the findings and the run that replaced it, and the
+# opening line carries that run's URL. The findings are the lines the body quotes, so the
+# step reads them from the body it composed and from the open issue's own body, and reads
+# that body's newest failure marker and run id as well. It replaces the body when the
+# findings differ or the marker is missing or old, unless a newer marker is already there:
+# every failing run records itself and a legacy unmarked body gains a marker. The read of
+# the open body is the one `gh issue view` this step makes.
 ISSUE_FINDINGS_LINE = "findings=$(sed -n 's/^    //p' "
+ISSUE_BODY_READ = "issue_body=$(gh issue view \"$number\" --json body --jq '.body')"
 ISSUE_OPEN_BODY = (
-    "open=$(gh issue view \"$number\" --json body --jq '.body' | "
-    "sed -n 's/^    //p')"
+    "open=$(printf '%s\\n' \"$issue_body\" | sed -n 's/^    //p')"
 )
-ISSUE_BODY_DIFFERS = 'if [ "$open" != "$findings" ]; then'
+ISSUE_BODY_RUN = (
+    "body_run=$(printf '%s\\n' \"$issue_body\" | awk 'NR == 1 || "
+    "/^<!-- failure-report: [^>]*-->$/ { print }' | grep -o 'actions/runs/[0-9]*' | "
+    "awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)"
+)
+ISSUE_BODY_OLDER_GUARD = 'if [ -n "$body_run" ] && [ "$body_run" -gt "$run_id" ]; then'
+ISSUE_BODY_DIFFERS = (
+    'if [ "$open" != "$findings" ] || ! printf \'%s\\n\' "$issue_body" | '
+    'grep -qxF "<!-- failure-report: $run_url -->"; then'
+)
 
 
 def branch_bodies(script, marker):
@@ -3115,11 +3184,20 @@ def check_verify_report(label, data):
     # and a closed issue is reopened. The closer covers the other half of that race.
     commented = script.find(ISSUE_COMMENT)
     state_seen = script.find(ISSUE_REPORTED_STATE, max(commented, 0))
-    if commented < 0 or state_seen < 0 or script.find(ISSUE_REOPEN, state_seen) < 0:
+    closed_seen = script.find(ISSUE_REPORTED_CLOSED, max(state_seen, 0))
+    resolved_seen = script.find(ISSUE_REPORTER_RESOLVED, max(closed_seen, 0))
+    reopened = script.find(ISSUE_REOPEN, max(resolved_seen, 0))
+    if commented < 0 or state_seen < 0 or closed_seen < 0 or reopened < 0:
         return fail(
             f"{label}: the step that files the issue does not read the issue's state after "
             "its comment and reopen an issue it finds closed, so a report written between "
             "its lookup and that comment lands on an issue a pass closed and stays there"
+        )
+    if resolved_seen < 0:
+        return fail(
+            f"{label}: the step that files the issue reopens a closed issue without "
+            "reading whether a newer passing run resolved it, so a delayed failure undoes "
+            "a recovery"
         )
     if (step.get("env") or {}).get("GH_TOKEN") != AUDIT_TOKEN:
         return fail(
@@ -4303,11 +4381,12 @@ past 65,536 characters is refused with a 422 that files nothing.
     trying to show, and `comment` stays an accepted form for an audit that has to keep
     each run's own words. Each audit must carry its own form and none of the other, so
     neither drifts into the other's way of writing without a case saying so. An audit that
-    declares `body_compare` is held further: its step reads the findings the body quotes
-    and the open body's own, and replaces the body only when the two differ, so a set that
-    did not change writes nothing at all. The replacement has to sit inside the branch
-    that comparison opens, since a step can keep the comparison, leave its branch empty
-    and write beside it.
+    declares `body_compare` is held further: its step reads the findings the body quotes,
+    the open body's own, its newest failure marker and run id. It replaces the body when
+    the findings differ or the marker is missing or old unless a newer marker is there, so
+    every failing run records itself and a legacy body gains a marker. The replacement has
+    to sit inside the branch that comparison opens, since a step can keep the comparison,
+    leave its branch empty and write beside it.
 
     Either way the body has to be written before it is posted, and the rule holds that
     on its own: every `--body-file` the reporter hands `gh` must name a file the same
@@ -4483,12 +4562,11 @@ past 65,536 characters is refused with a 422 that files nothing.
     ):
         return
 
-    # A replaced body names the findings this run read, and a step that always replaces it
-    # rewrites the issue on every failing run even when nothing changed: the opening line
-    # carries the run's own URL, so the same set is written again every night. The audit's
-    # entry asks for that comparison with `body_compare`, and the step is held to reading
-    # the quoted lines of both bodies and replacing the one only when they differ, which is
-    # what keeps one issue per set rather than one comment per run.
+    # A replaced body names the findings and the failure marker this run read. The audit's
+    # entry asks for that comparison with `body_compare`: the step reads the quoted lines
+    # of both bodies, the open body's newest marker and run id, and replaces the body when
+    # the findings differ or the marker is missing or old unless a newer marker is there.
+    # This keeps one issue per set, records every failing run and migrates a legacy body.
     if audit.get("body_compare"):
         for line, missing, cost in (
             (
@@ -4502,10 +4580,25 @@ past 65,536 characters is refused with a 422 that files nothing.
                 "so it has nothing to compare the findings it just composed against",
             ),
             (
+                ISSUE_BODY_READ,
+                "never reads the open issue's own body",
+                "so it cannot read that body's newest report or update its marker",
+            ),
+            (
+                ISSUE_BODY_RUN,
+                "never reads the newest report on the open issue",
+                "so an older run can replace a newer report or leave the old marker in place",
+            ),
+            (
+                ISSUE_BODY_OLDER_GUARD,
+                "never checks whether a newer run already wrote the open body",
+                "so a run that finished late can overwrite a newer report",
+            ),
+            (
                 ISSUE_BODY_DIFFERS,
                 "never compares the two before it rewrites the body",
-                "so every failing run edits the issue even when the set of findings is "
-                "the same",
+                "so a run whose findings match the open body leaves the old failure marker "
+                "and opening run in place",
             ),
         ):
             if line not in script:

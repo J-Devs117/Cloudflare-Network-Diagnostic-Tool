@@ -183,8 +183,9 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   and a copy in one step would be a second place to drift from, and the lookup also takes
   the author, one of the three logins the `github-actions` app renders as —
   `github-actions[bot]`, `app/github-actions` and `github-actions` — the account both steps
-  write as, named one by one because a substring test would accept a participant's login
-  that only holds the name, and an issue a participant files under the audit's title is
+  write as. Each login is named one by one because a substring test would accept a
+  participant's login that only holds the name, and an issue a participant files under the
+  audit's title is
   neither written to nor closed as the audit's, and both must set
   `GH_TOKEN` to `${{ secrets.GITHUB_TOKEN }}` in their own env, since an unauthenticated
   `gh` refuses the write and the issue would be neither filed nor closed, and the reporter
@@ -205,18 +206,22 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   step that files an issue carries that line rather than only the two of an audit's pair,
   each with the title it passes `--title` — main-health files four issues, so its
   deadline, pull-request and dispatcher steps are held to theirs —
-  and every step that can close an issue reads the newest run id
-  the issue names and leaves it open when a newer run wrote there, so an older pass cannot
-  close a newer report — keeping only ids of at most 18 digits, because a value past Bash's
-  integer range makes the comparison error, and an error closes the issue — and the
-  reporter refreshes
-  it by replacing the body, because a comment per run would bury the set a reader comes
-  for; `Tools/check-workflows.py` names each audit's form in its
-  `SCHEDULED_AUDITS` entry, fails the other one, and holds an entry that sets
-  `body_compare` to reading the lines its body quotes and the open body's own and writing
-  only when the two differ. That write has to sit inside the branch the comparison opens,
-  not beside it, since an edit made after the comparison runs on a run whose findings
-  already match the open body.
+  and every step that can close an issue reads the newest failure and resolution run ids
+  the issue names. It leaves the issue open when a newer failure is newer than its own run
+  and newer than the newest resolution, so an older pass cannot close a newer report or
+  reopen an issue a newer pass resolved. It keeps only ids of at most 18 digits because a
+  value past Bash's integer range makes the comparison error and an error closes the issue.
+  Failure markers are anchored lines, and older unmarked reports are read from an audit or
+  `Verifying` first line and the key-drift or verify-release failure comment wording.
+  Comment reads keep only the three app logins, so a participant comment changes nothing.
+  The reporter refreshes the body by replacing it, because a comment per run would bury the
+  set a reader comes for. `Tools/check-workflows.py` names each audit's form in its
+  `SCHEDULED_AUDITS` entry and fails the other one. An entry that sets `body_compare` reads
+  the quoted lines and the open body's newest failure marker. It rewrites the body when the
+  findings differ or the marker is missing or old, and a newer marker stops an older run
+  from replacing it. That write has to sit inside the branch the comparison opens, not
+  beside it, since an edit made after the comparison runs on a run whose findings already
+  match the open body.
   `.github/workflows/ruleset-audit.yml` keeps the same steps for the same reason, since
   nothing gates on it either: a daily cron, `workflow_dispatch` and a timeout; a step that
   hands `Tools/check-ruleset.py` to an interpreter with

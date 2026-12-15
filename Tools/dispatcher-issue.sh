@@ -149,7 +149,7 @@ if [ -n "$stalled" ]; then
     } > "$body_out"
 elif [ "$state" = 'complete' ]; then
     action=close
-    printf 'The main health audit on run %s found two dispatches inside the bound, so the timer is starting this workflow again. One press of Run workflow leaves one run, and a timer asking every fifteen minutes leaves more. Another stop files a new issue.\n' "$run_url" > "$comment_out"
+    printf 'The main health audit on run %s found two dispatches inside the bound, so the timer is starting this workflow again. One press of Run workflow leaves one run, and a timer asking every fifteen minutes leaves more. Another stop files a new issue.\n\n<!-- resolution: %s -->\n' "$run_url" "$run_url" > "$comment_out"
 else
     action=keep
     # An answer that could not be read is not a clear, and a step that never ran leaves no
@@ -167,7 +167,7 @@ if [ "$drill" = true ]; then
 else
     title=real
     cleanup=yes
-    printf "A drill's issue is closed by the next run that is not a drill: the main health audit on run %s judged the timer for real, and the drill that filed this staged a finding rather than reading one. No dispatch was read by that drill.\n" "$run_url" > "$cleanup_out"
+    printf "A drill's issue is closed by the next run that is not a drill: the main health audit on run %s judged the timer for real, and the drill that filed this staged a finding rather than reading one. No dispatch was read by that drill.\n\n<!-- resolution: %s -->\n" "$run_url" "$run_url" > "$cleanup_out"
 fi
 
 printf 'action: %s\n' "$action"

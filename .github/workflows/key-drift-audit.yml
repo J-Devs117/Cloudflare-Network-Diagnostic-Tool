@@ -225,10 +225,11 @@ jobs:
           # expression itself reads to shellcheck as an invalid number, and an unquoted
           # expansion there is the one place this step could compare the wrong thing.
           run_id=${{ github.run_id }}
+          run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           read_runs() {
             body=$(gh issue view "$1" --json body --jq '.body')
-            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[].body')
-            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o '<!-- failure-report: [^>]*-->' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
+            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body')
+            reported=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* (failed|was drilled) on run|The key audit (failed|was drilled) on run|The .* key audit (failed|was drilled) on run)/ { print }' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true); resolved=$(printf '%s\n%s\n' "$body" "$comments" | grep -o '^<!-- resolution: [^>]*-->$' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
           }
           # The lookup reads the same page: without a limit of its own, `gh` answers with
           # the 30 newest issues, the audit issue falls off that page, and this step closes
@@ -236,14 +237,15 @@ jobs:
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number" | head -1)
           if [ -n "$number" ]; then
             read_runs "$number"
-            if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+            if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ] && { [ -z "$resolved" ] || [ "$reported" -gt "$resolved" ]; }; then
               printf 'run %s reported on issue #%s after this pass started, so the issue stays open\n' "$reported" "$number"
             else
               # A report can land between the read above and this close, so read again after
               # it and reopen the issue when a newer id is there.
-              gh issue close "$number" --comment "The key audit passes again as of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, so the four sets agree with the schema at the pinned commit and with the record. The next failure opens this again."
+              close_comment=$(printf '%s\n\n<!-- resolution: %s -->' "The key audit passes again as of run $run_url, so the four sets agree with the schema at the pinned commit and with the record. The next failure opens this again." "$run_url")
+              gh issue close "$number" --comment "$close_comment"
               read_runs "$number"
-              if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+              if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ] && { [ -z "$resolved" ] || [ "$reported" -gt "$resolved" ]; }; then
                 gh issue reopen "$number"
                 gh issue comment "$number" --body "Run $reported reported on this issue while this pass was closing it, so it is open again."
               fi
@@ -257,12 +259,13 @@ jobs:
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number" | head -1)
           if [ -n "$number" ]; then
             read_runs "$number"
-            if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+            if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ] && { [ -z "$resolved" ] || [ "$reported" -gt "$resolved" ]; }; then
               printf 'run %s reported on the drill issue #%s after this pass started, so it stays open\n' "$reported" "$number"
             else
-              gh issue close "$number" --comment "A drill's issue is closed by a later passing run: the key audit passed on run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, and the drill that filed this asked for a failure rather than finding one."
+              close_comment=$(printf '%s\n\n<!-- resolution: %s -->' "A drill's issue is closed by a later passing run: the key audit passed on run $run_url, and the drill that filed this asked for a failure rather than finding one." "$run_url")
+              gh issue close "$number" --comment "$close_comment"
               read_runs "$number"
-              if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+              if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ] && { [ -z "$resolved" ] || [ "$reported" -gt "$resolved" ]; }; then
                 gh issue reopen "$number"
                 gh issue comment "$number" --body "Run $reported reported on this issue while this pass was closing it, so it is open again."
               fi

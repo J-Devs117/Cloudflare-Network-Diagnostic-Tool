@@ -85,7 +85,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   The reporter closes the other half: a pass can close the issue between the reporter's
   lookup and its comment, so the reporter reads the issue's state after the comment and
   reopens an issue it found closed.
-- The other audits' closers now do the same, because they have the same race:
+- The other audits' closers now do the same because they have the same race:
   `pin-audit.yml`, `ruleset-audit.yml`, `verify-release-audit.yml`, `key-drift-audit.yml`
   and the four closing steps of `main-health-audit.yml` read the issue again after every
   close and reopen it when a newer run id is there, with a comment saying why it came back.
@@ -95,13 +95,28 @@ entries have been removed. The first version in this repository is `1.0.0`.
   it, as one rule per step, and `Tools/test_check_workflows.py` drops each in turn and
   expects the rule to name it. The closer rule is one function, `close_reopen_problems`,
   and it judges every step of every scheduled audit that closes an issue.
-- Every failure report the audits and `verify-release.yml` file now ends with a
-  `<!-- failure-report: <run url> -->` marker, and each closer reads only the run URL
-  inside that marker. A passing run's close comment names its own run too, so the read
-  counted it as a newer report and reopened an issue a second passing run had just
-  closed. `ISSUE_REPORT_MARKER` pins the read, and `Tools/test_check_workflows.py` proves
-  a newer passing comment neither keeps an issue open nor reopens it while a newer failure
-  report still reopens it.
+- The audits and `verify-release.yml` now end every failure report with a
+  `<!-- failure-report: <run url> -->` line, and each closer reads only the run URL inside
+  that marker. A passing run's close comment names its own run too, so the read counted it
+  as a newer report and reopened an issue a second passing run had just closed. The read
+  also accepts unmarked reports from earlier revisions: an audit or `Verifying` first line,
+  or a key-drift or verify-release failure comment. It ignores indented diagnostics.
+  `ISSUE_REPORT_MARKER` and `ISSUE_LEGACY_*` pin these reads, and
+  `Tools/test_check_workflows.py` proves unmarked reports stay distinct from passing
+  comments.
+- Each closer now ends its close comment with a `<!-- resolution: <run url> -->` line and
+  reads the newest resolution separately from failure reports. It reopens only when the
+  newest failure is newer than its own run and newer than the newest resolution, so a
+  newer pass supersedes an older failure instead of being undone by a delayed pass. The
+  `verify-release.yml` reporter checks resolutions before it reopens a closed issue.
+- Every scheduled audit comment read now keeps only the three `github-actions` app logins,
+  so a participant comment cannot keep or reopen an issue. `ISSUE_APP_COMMENT_FILTER`
+  pins the filter and `Tools/test_check_workflows.py` drops it from each main-health step.
+- Pin, ruleset and verify-release audit reporters now rewrite the open body when its
+  failure marker is missing or old, so every failing run records its own run id and a
+  legacy unmarked body gains a marker. A newer body marker stops an older run from
+  replacing that body. `ISSUE_BODY_RUN` and `ISSUE_BODY_OLDER_GUARD` pin the read and
+  guard, and `Tools/test_check_workflows.py` covers each.
 - `VerifyReleaseIssueBehavior` now writes its script to a UTF-8 temporary file and runs
   Bash with the ASCII path, so the em dash in the release title does not fail under
   `LC_ALL=C`.
@@ -183,8 +198,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
   fixture the same three lines, and drops each of the four main-health steps' three lines
   in turn, which is 6 new cases beside the 4 that cover the rule itself.
 - `Tools/check-workflows.py` now holds a `body_compare` reporter's write inside the
-  comparison: `gh issue edit` has to sit in the branch `if [ "$open" != "$findings" ]`
-  opens, not only somewhere in the step, because a step can keep the comparison, leave its
+  comparison: `gh issue edit` has to sit in the branch the comparison opens. That branch
+  now also requires the new failure marker. It is not enough for the edit to sit somewhere
+  in the step, since a step can keep the comparison, leave its
   branch empty and write beside it, and a matching set would still rewrite the body it just
   read as current. `Tools/test_check_workflows.py` moves the edit out of that branch to
   prove the pin fires, and `CONTRIBUTING.md` now names only the pin, ruleset and

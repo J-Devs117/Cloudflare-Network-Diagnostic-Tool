@@ -335,16 +335,20 @@ an issue must carry it, not only the two steps of an audit's pair: main-health's
 pull-request and dispatcher steps get the same line with the title variable they search,
 and each is held to the line for the title it passes `--title`, so a step added later
 cannot file under a new title without one. `verify-release.yml`'s report step is held to
-it too, by `check_verify_report`. Every
-step that closes an issue also leaves it open when a newer run has written on it: it reads
-the newest run id the issue's body and comments name, since a run id only grows, and
-closes only when that run is not newer than itself, so a pass that finishes after a newer
-revision reported a failure cannot take that report away. Only a failure report counts: a
-passing run's close comment names its own run URL too, so every failure report ends with
-`<!-- failure-report: <run url> -->`, and the read keeps only the URL inside that marker,
-pinned as `ISSUE_REPORT_MARKER`. Without the distinction, a second passing run's close
-comment reads as a newer report and reopens the issue the first pass just closed.
-`ISSUE_LAST_RUN`,
+it too, by `check_verify_report`. Every step that closes an issue also leaves it open when
+a newer run has written on it: it reads the newest run id the issue's body and comments
+name, since a run id only grows, and closes only when that run is not newer than itself, so
+a pass that finishes after a newer revision reported a failure cannot take that report away.
+Every failure report ends with a line `<!-- failure-report: <run url> -->`, and every close
+comment ends with a line `<!-- resolution: <run url> -->`. The read keeps failure markers
+and resolution markers apart, and a closer reopens only when the newest failure is newer
+than its own run and newer than the newest resolution. A newer pass therefore supersedes an
+older failure, and an ordinary passing comment changes nothing. Reports from older workflow
+revisions carry no marker: the read also accepts a first line that starts an audit report or
+`Verifying`, and the opening lines of key-drift and verify-release failure comments. It
+ignores indented diagnostics. `ISSUE_REPORT_MARKER`, `ISSUE_RESOLUTION_MARKER` and
+`ISSUE_LEGACY_*` pin these reads. The `comments` lookup keeps only the three app logins,
+so a participant comment can neither keep nor reopen an issue. `ISSUE_LAST_RUN`,
 `ISSUE_RUN_ID`, `ISSUE_READ_RUNS` and `ISSUE_NEWER_REPORT` pin the read, the id it compares
 against, the call that runs the read and the guard, and each comparison needs the call
 after the lookup it reads: a closer that defines the reader and never calls it, or calls it
@@ -356,8 +360,9 @@ script can close an issue, `main-health-audit.yml`'s four included: its pass clo
 `$body` and `$comments`, and the three steps that compose a body of their own read it
 through `issue_body` and `issue_comments`, so the read never overwrites the body they file.
 Each close in the five audits named in `REOPENING_AUDITS` is followed by the same read again
-and a reopen when a newer id is there: the read and the close are two calls, and a report
-that lands between them would otherwise close with the issue and stay unread.
+and a reopen when a newer failure supersedes the resolution: the read and the close are two
+calls, and a report that lands between them would otherwise close with the issue and stay
+unread.
 The reporter also names `GH_REPO: ${{ github.repository }}` in
 its own env: a failed checkout leaves `gh` no `origin` to infer the repository from, and that
 reporter is the step such a run reaches, so without it the body is written and nothing is
@@ -992,12 +997,15 @@ names the same failing checks, so the body always reads as the current state, le
 a passing run's close as a comment. The three that run daily used to keep their comments as
 the record of how long a fault lasted, and that record is now the edit history of one body
 plus the drill issues, because a second finding filed as a comment sat below a body that
-named only the first. The pin, ruleset and verify-release reporters each read the lines
-their body quotes and the open body's own, and rewrite the body only when the two differ,
-so a set that did not change writes nothing at all; main-health edits on every failing run
-instead. `Tools/check-workflows.py` names the form in each audit's `SCHEDULED_AUDITS`
-entry, holds each reporter to it and fails the other one, and holds an audit whose entry
-sets `body_compare` to that comparison, with its write inside it rather than beside it, so
+named only the first. The pin, ruleset and verify-release reporters each read the quoted
+lines in the open body and that body's newest failure marker. They rewrite the body when
+the findings differ or the marker is missing or old, so an unchanged finding still records
+the failure run, and a legacy unmarked body gains a marker on its next failure. A newer
+marker in the open body stops an older run from replacing it. Main-health edits on every
+failing run. `Tools/check-workflows.py` names the form in each audit's `SCHEDULED_AUDITS`
+entry, holds each reporter to it and fails the other one. For an audit whose entry sets
+`body_compare`, it holds the reporter to reading the open body and its marker, to that
+freshness guard, and to the comparison with its write inside it rather than beside it, so
 none drifts into the other's way of writing without a test saying so.
 `Tools/test_check_main_health.py` pins the audit itself offline.
 
@@ -1246,17 +1254,20 @@ it read: GitHub has no close that is conditional on the state a read saw, so an 
 verification can read the issue, a newer failure can comment, and the older one then close
 over that report. The step therefore reads the newest run again after the close and reopens
 the issue when a newer id is there, with a comment saying why it came back, and the rule
-requires that second read and the reopen after it. The read counts only failure reports,
-marked `<!-- failure-report: <run url> -->`, so a newer passing comment cannot reopen the
-issue. The same rule holds every audit named in
+requires that second read and the reopen after it. The read counts failure reports marked
+`<!-- failure-report: <run url> -->` and resolutions marked `<!-- resolution: <run url> -->`
+separately, and reopens only when the newest failure is newer than the resolution, so a
+newer passing run supersedes an older failure. The comments lookup keeps only the app
+logins. The same rule holds every audit named in
 `REOPENING_AUDITS` — `pin-audit.yml`, `ruleset-audit.yml`, `main-health-audit.yml`,
 `verify-release-audit.yml` and `key-drift-audit.yml` — because the race is the same one:
 each close there is followed by the read again and the reopen. The reporter
 closes the other half of that race: a pass can close the issue between the reporter's
 lookup and its comment, so the
-reporter reads the issue's state after the comment and reopens an issue it found closed,
-and the rule requires that read after the comment and the reopen it guards. Either step
-alone leaves a window where a report lands on a closed issue.
+reporter reads the issue's state after the comment, then checks whether a newer resolution
+marker exists before it reopens a closed issue. The rule requires that read after the
+comment and the reopen it guards. Either step alone leaves a window where a report lands
+on a closed issue.
 `Tools/check-workflows.py` fails a `verify-release.yml` that drops the reporter, the
 `always()` job or its two guards, either verification from `needs`, `issues: write`, the
 title, the tag, a token or repository, pipefail, either asset, the digest comparison, the
