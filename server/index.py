@@ -83,6 +83,20 @@ BLOCKED_DOH_NETWORKS = tuple(
 )
 
 
+# Loopback addresses the fixture switch may excuse, mirrored in server/index.js. The
+# IPv4-mapped range is explicit because URL parsers write `::ffff:127.0.0.1` as
+# `::ffff:7f00:1`, and `is_loopback` does not treat that mapped form the same on every
+# Python version.
+LOOPBACK_DOH_NETWORKS = tuple(
+    ipaddress.ip_network(cidr)
+    for cidr in (
+        "127.0.0.0/8",
+        "::1/128",
+        "::ffff:127.0.0.0/104",
+    )
+)
+
+
 def doh_timeout_message():
     """One message, and the same string in server/index.js, for a request
     over its deadline."""
@@ -298,14 +312,15 @@ def fixture_allows(fixture, address):
 
     The switch names one origin, and every fixture in the tree listens on loopback, so a
     private peer is still refused and an environment that carries the variable cannot open
-    one.
+    one. IPv4-mapped loopback addresses are loopback too, as in server/index.js.
     """
     if not fixture:
         return False
     try:
-        return ipaddress.ip_address(address.split("%", 1)[0]).is_loopback
+        parsed = ipaddress.ip_address(address.split("%", 1)[0])
     except ValueError:
         return False
+    return any(parsed in network for network in LOOPBACK_DOH_NETWORKS if network.version == parsed.version)
 
 
 def numeric_doh_host(host):

@@ -20,8 +20,8 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `2002::/16`) and IPv6 multicast (`ff00::/8`), in both servers and in the
   `Tools/check-conformance.py` list that pins them.
 - `CNDT_DOH_TEST_ORIGIN` now excuses only a loopback peer, so the test switch cannot open
-  a private target when a deployment carries it. `Tools/check-conformance.py` has a case
-  for it.
+  a private target when a deployment carries it. Both servers treat IPv4-mapped loopback
+  addresses as loopback, and `Tools/check-conformance.py` has a case for both.
 
 ### Added
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when

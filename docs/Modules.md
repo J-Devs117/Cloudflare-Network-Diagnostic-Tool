@@ -131,10 +131,12 @@ Sends a GET request to a caller-supplied DNS-over-HTTPS endpoint.
 - A URL whose host is a loopback, private or link-local address is rejected with
   `url must not target a loopback, private or link-local address`. That covers
   `127.0.0.0/8`, `::1`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
-  `100.64.0.0/10`, `169.254.0.0/16`, `fc00::/7`, `fe80::/10`, `0.0.0.0/8`, `::`,
-  IPv4-mapped addresses and NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`). Addresses outside
-  those ranges, including documentation
-  addresses such as `192.0.2.9`, are eligible.
+  `100.64.0.0/10`, `169.254.0.0/16`, `192.0.0.0/24`, `198.18.0.0/15`, `0.0.0.0/8`,
+  `224.0.0.0/4`, `240.0.0.0/4`, `fc00::/7`, `fe80::/10`, `::`, IPv4-mapped addresses
+  (`::ffff:0:0/96`), NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`), IPv6 documentation
+  (`2001:db8::/32`), 6to4 (`2002::/16`) and IPv6 multicast (`ff00::/8`). Addresses
+  outside those ranges, including IPv4 documentation addresses such as `192.0.2.9`, are
+  eligible.
   An IP literal is judged before anything is dialed, and dialed as written rather than
   being sent to the resolver. A name is looked up before the request: one with no
   answer is a `domain does not resolve` tool result, and one whose every answer is blocked

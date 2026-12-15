@@ -103,14 +103,24 @@ const isBlockedDohAddress = (address) => {
   return family === 4 ? blockedDohV4.check(address, 'ipv4') : blockedDohV6.check(address, 'ipv6');
 };
 
-// Whether the fixture's own origin excuses this address: loopback only. The switch names
-// one origin, and every fixture in the tree listens on loopback, so a private peer is still
-// refused and an environment that carries the variable cannot open one. The address always
-// comes from the URL parser, the resolver or a connected socket, which print it canonically.
+// Whether the fixture's own origin excuses this address: loopback only, including
+// IPv4-mapped loopback (`::ffff:127.0.0.0/104`). The mapped form matters because the URL
+// parser writes `::ffff:127.0.0.1` as `::ffff:7f00:1`, which a plain `::1` check misses.
+// The switch names one origin, and every fixture in the tree listens on loopback, so a
+// private peer is still refused and an environment that carries the variable cannot open
+// one. The address always comes from the URL parser, the resolver or a connected socket,
+// which print it canonically.
+const loopbackDohV4 = new net.BlockList();
+const loopbackDohV6 = new net.BlockList();
+loopbackDohV4.addSubnet('127.0.0.0', 8, 'ipv4');
+loopbackDohV6.addSubnet('::1', 128, 'ipv6');
+loopbackDohV6.addSubnet('::ffff:127.0.0.0', 104, 'ipv6');
 const fixtureAllows = (fixture, address) => {
   if (!fixture) return false;
   const family = net.isIP(address);
-  return family === 4 ? address.startsWith('127.') : family === 6 && address === '::1';
+  if (family === 4) return loopbackDohV4.check(address, 'ipv4');
+  if (family === 6) return loopbackDohV6.check(address, 'ipv6');
+  return false;
 };
 
 // How deeply brackets nest in `text`, counting only outside string literals. A document

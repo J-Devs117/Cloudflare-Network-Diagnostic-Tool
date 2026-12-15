@@ -208,6 +208,12 @@ FALLBACK_PING_ID = 42
 FIXTURE_SCOPE_HOST = "198.18.0.1"
 FIXTURE_SCOPE_ID = 54
 FIXTURE_SCOPE_PING_ID = 55
+# The fixture switch also excuses IPv4-mapped loopback. The URL parser writes
+# `::ffff:127.0.0.1` as `::ffff:7f00:1`, so a loopback check that only names `::1` refuses
+# the fixture in Node while Python admits it.
+MAPPED_FIXTURE_HOST = "::ffff:127.0.0.1"
+MAPPED_FIXTURE_ID = 58
+MAPPED_FIXTURE_PING_ID = 59
 # TCP connects and the TLS handshake starts, but the peer dribbles handshake records and
 # never finishes one: the socket is up, the status line is never reached, and only a
 # deadline covering the handshake ends the request. The ping after it proves the session
@@ -1172,6 +1178,39 @@ def check_fixture_scope(label, command, workdir, doh_port):
         fail(f"{label}: the session did not answer ping after a refused fixture origin")
 
 
+def mapped_fixture_payload(doh_port):
+    """The stdin for the session that names an IPv4-mapped loopback fixture origin."""
+    requests = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        {"jsonrpc": "2.0", "id": MAPPED_FIXTURE_ID, "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": f"http://[{MAPPED_FIXTURE_HOST}]:{doh_port}/identity"}}},
+        {"jsonrpc": "2.0", "id": MAPPED_FIXTURE_PING_ID, "method": "ping", "params": {}},
+    ]
+    return "\n".join(json.dumps(request) for request in requests) + "\n"
+
+
+def check_mapped_fixture(label, command, workdir, doh_port):
+    """An IPv4-mapped loopback fixture origin must be accepted on both servers.
+
+    Both servers must not refuse the request as blocked. A platform that cannot connect
+    to the mapped address may return a tool failure instead, so the success body is
+    asserted when the fixture is reached and the ping proves the session survives either
+    way.
+    """
+    env = build_env(workdir, doh_port)
+    env["CNDT_DOH_TEST_ORIGIN"] = f"http://[{MAPPED_FIXTURE_HOST}]:{doh_port}"
+    answers = {response.get("id"): response for response in responses(run(command, env, mapped_fixture_payload(doh_port)))}
+    answer = answers.get(MAPPED_FIXTURE_ID) or {}
+    if doh_failure_message(answer) == DOH_BLOCKED_MESSAGE:
+        fail(f"{label}: an IPv4-mapped loopback fixture was refused as {DOH_BLOCKED_MESSAGE!r}: {json.dumps(answer)[:220]}")
+    if "result" not in answer:
+        fail(f"{label}: an IPv4-mapped loopback fixture returned {json.dumps(answer)[:220]}, expected a tool result")
+    structured = (answer.get("result") or {}).get("structuredContent") or {}
+    if structured.get("status") == "ok" and (structured.get("response") or {}).get("answer") is not True:
+        fail(f"{label}: an IPv4-mapped loopback fixture returned {json.dumps(structured)[:220]}, expected its identity body")
+    if "result" not in (answers.get(MAPPED_FIXTURE_PING_ID) or {}):
+        fail(f"{label}: the session did not answer ping after an IPv4-mapped loopback fixture")
+
+
 def hostile_doh_payload(doh_port):
     """The stdin for the session that runs the hostile-URL corpus."""
     requests = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}]
@@ -1715,6 +1754,7 @@ def main():
 
             check_doh_blocks("server/index.py", PYTHON_SERVER, workdir, doh_port)
             check_fixture_scope("server/index.py", PYTHON_SERVER, workdir, doh_port)
+            check_mapped_fixture("server/index.py", PYTHON_SERVER, workdir, doh_port)
             check_hostile_doh_urls(workdir, doh_port, doh_fixture)
             check_doh_stall("server/index.py", PYTHON_SERVER, workdir, doh_port)
             check_doh_peer_check("server/index.py", PYTHON_SERVER, workdir, doh_port, doh_fixture)
@@ -1725,6 +1765,7 @@ def main():
             if NODE_SERVER is not None:
                 check_doh_blocks("server/index.js", NODE_SERVER, workdir, doh_port)
                 check_fixture_scope("server/index.js", NODE_SERVER, workdir, doh_port)
+                check_mapped_fixture("server/index.js", NODE_SERVER, workdir, doh_port)
                 check_doh_stall("server/index.js", NODE_SERVER, workdir, doh_port)
                 check_doh_peer_check("server/index.js", NODE_SERVER, workdir, doh_port, doh_fixture)
                 check_doh_fallback("server/index.js", NODE_SERVER, workdir, doh_port)
