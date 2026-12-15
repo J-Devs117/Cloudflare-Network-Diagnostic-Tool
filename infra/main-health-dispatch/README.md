@@ -19,7 +19,7 @@ secret `GITHUB_DISPATCH_TOKEN`. Make a fine-grained personal access token:
 
 1. Open <https://github.com/settings/tokens?type=beta> and select **Generate new token**.
 2. Set **Repository access** to **Only select repositories** and choose
-   `hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0`.
+   `hyrated117/Cloudflare-Network-Diagnostic-Tool`.
 3. Set **Permissions** → **Actions** to **Read and write**. GitHub adds **Metadata: Read**.
 4. Copy the token and store it in the Worker:
 
@@ -87,6 +87,23 @@ settings hold it, and both must stay:
 Each run writes a `scheduled` row with the cron and its outcome. A good one follows it with
 the `dispatched main-health-audit.yml on main at …` line and writes no error row. A failed
 token check shows `outcome: exception` with `GITHUB_DISPATCH_TOKEN is not set`.
+
+## Watch
+
+Nothing in this repository sees a cron that stops: the Worker is outside GitHub, and the
+audit it starts keeps its own `schedule` as the fallback, so that audit's last success
+stays fresh whether the dispatch arrives or not. A token that is missing or refused shows
+only here, once per cron, in the log above.
+
+`.github/workflows/main-health-audit.yml` reads it from the other side. On every run a
+dispatch did not start — a push to `main`, or its own cron — one of its steps asks the
+Actions API for the newest `workflow_dispatch` runs of itself on `main` and files one
+issue when that run is older than three hours; two runs inside the bound close it.
+Three hours is twelve slots of the cron below. A hand dispatch of the audit creates the
+same event as the Worker's, and GitHub records no account on it, so one run inside the
+bound is a press of **Run workflow** or a drill rather than a timer: it clears nothing, and
+an issue already open stays open. A press on a broken timer still hides the stop until the
+bound passes.
 
 ## Check
 

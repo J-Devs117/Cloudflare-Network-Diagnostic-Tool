@@ -139,6 +139,27 @@ CAP = (
     "fi\n"
 )
 
+def body_refresh(path):
+    """The lines a reporter uses to replace an open body only when its findings differ.
+
+    The findings are the lines the body quotes, so the open issue's own quoted lines are
+    what they are compared against: the opening line names the run, which changes every
+    run, and a step that always edited would rewrite the same set every night.
+    """
+    return (
+        f"findings=$(sed -n 's/^    //p' {path})\n"
+        'if [ -z "$number" ]; then\n'
+        f'  gh issue create --title "$AUDIT_ISSUE" --body-file {path}\n'
+        "else\n"
+        "  open=$(gh issue view \"$number\" --json body --jq '.body' | "
+        "sed -n 's/^    //p')\n"
+        '  if [ "$open" != "$findings" ]; then\n'
+        f'    gh issue edit "$number" --body-file {path}\n'
+        "  fi\n"
+        "fi"
+    )
+
+
 SHA = "a" * 40
 DIGEST = "b" * 64
 
@@ -441,6 +462,9 @@ class SuiteRunnerRule(unittest.TestCase):
     RUNNER = 'NOT_HERE = {"check-net.py": "asks the network; the audit runs it"}\n'
     # The documents a reader follows: the runner, not a list of the suite.
     GUIDE = "Run `python3 Tools/run-tests.py` for the suite.\n"
+    # One entry the fixture workflow can carry, so a test states the exception it means
+    # rather than reading the shipped table against a tree with no release workflow.
+    RECHECKS = {"ci.yml": {"test_pre_push.py": "re-runs the read on Windows"}}
 
     def setUp(self):
         check_workflows.problems.clear()
@@ -467,12 +491,17 @@ class SuiteRunnerRule(unittest.TestCase):
             )
         return pathlib.Path(root.name)
 
-    def problems_for(self, root, run="python Tools/run-tests.py"):
-        quiet(
-            check_workflows.check_suite_runner,
-            {"ci.yml": document(run)},
-            root,
-        )
+    def problems_for(self, root, run="python Tools/run-tests.py", rechecks=None):
+        # No entry unless a test asks for one: the exception is what lets a hand-run file
+        # stay in a workflow, so it is stated per test rather than left in the fixture.
+        with mock.patch.dict(
+            check_workflows.RECHECKS, rechecks or {}, clear=True
+        ):
+            quiet(
+                check_workflows.check_suite_runner,
+                {"ci.yml": document(run)},
+                root,
+            )
         return check_workflows.problems
 
     def test_a_discovered_file_and_the_runner_step_pass(self):
@@ -540,7 +569,34 @@ class SuiteRunnerRule(unittest.TestCase):
         # file there. The reason is one line in RECHECKS rather than a second list of the
         # suite, and this pins the entry that makes the step legal.
         run = "python Tools/run-tests.py\npython Tools/test_pre_push.py"
-        self.assertEqual(self.problems_for(self.tree(), run), [])
+        self.assertEqual(
+            self.problems_for(self.tree(), run, rechecks=self.RECHECKS), []
+        )
+
+    def test_a_recheck_whose_workflow_dropped_the_step_fails(self):
+        # The entry is the reason the step is legal, so a step removed from the workflow
+        # leaves an entry that describes nothing and would let the file back in.
+        problems = self.problems_for(self.tree(), rechecks=self.RECHECKS)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("no step in it runs Tools/test_pre_push.py", problems[0])
+
+    def test_a_recheck_named_only_in_a_comment_fails(self):
+        run = "python Tools/run-tests.py\n# python Tools/test_pre_push.py"
+        problems = self.problems_for(self.tree(), run, rechecks=self.RECHECKS)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("no step in it runs Tools/test_pre_push.py", problems[0])
+
+    def test_a_recheck_for_a_workflow_that_is_not_there_fails(self):
+        entries = {"gone.yml": {"test_pre_push.py": "re-runs the read"}}
+        problems = self.problems_for(self.tree(), rechecks=entries)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("holds no gone.yml", problems[0])
+
+    def test_a_recheck_for_a_file_the_runner_does_not_have_fails(self):
+        entries = {"ci.yml": {"check-gone.py": "re-runs it"}}
+        problems = self.problems_for(self.tree(), rechecks=entries)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("which is not a file the runner has", problems[0])
 
     def test_a_comment_naming_a_file_is_not_a_step(self):
         run = "# python Tools/test_a.py\npython Tools/run-tests.py"
@@ -2520,14 +2576,26 @@ class ScheduledAuditRule:
         )
 
     def closer(self, run=None, token=None, pipefail=True):
+        # The default closer carries the newest-report read and its guard, because every
+        # entry in `SCHEDULED_AUDITS` declares `newest`: a fixture without them would be
+        # refused by the rule that holds the shipped workflows, not by the fault under test.
         step = {
             "name": "Close the audit issue",
             "if": "success()",
             "run": run
             or ("set -o pipefail\n" if pipefail else "")
-            + LOOKUP
+            + check_workflows.ISSUE_LAST_RUN
             + "\n"
-            'gh issue close 7 --comment "$AUDIT_ISSUE"',
+            + check_workflows.ISSUE_RUN_ID
+            + "\n"
+            + LOOKUP
+            + '\nif [ -n "$number" ]; then\n'
+            '  if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then\n'
+            '    printf \'a newer run reported, so the issue stays open\\n\'\n'
+            "  else\n"
+            '    gh issue close "$number" --comment "$AUDIT_ISSUE"\n'
+            "  fi\n"
+            "fi",
         }
         if token is not False:
             step["env"] = {"GH_TOKEN": token or "${{ secrets.GITHUB_TOKEN }}"}
@@ -2823,22 +2891,26 @@ class ScheduledAuditRule:
         )
 
     def test_a_report_that_cannot_open_the_issue_fails(self):
-        self.assert_fails(
-            self.workflow(
-                env=self.token(),
-                reporter=self.reporter(run=LOOKUP + "\n" + CAP + "gh issue comment 7 --body x"),
-            ),
+        # A reporter that reaches for a comment instead of opening the issue: the first
+        # failure of all is then written where no issue exists yet. The same edit is also
+        # the other form beside a replaced body, so two rules name it and neither hides
+        # the other.
+        run = self.reporter()["run"].replace("gh issue create", "gh issue comment")
+        self.assert_reports(
+            self.workflow(env=self.token(), reporter=self.reporter(run=run)),
             "cannot open an issue",
         )
 
     def test_a_report_that_cannot_refresh_the_issue_fails(self):
+        # The same step with its replacement taken out: a second failure is then reported
+        # nowhere once the first one's issue is open.
+        run = "\n".join(
+            line
+            for line in self.reporter()["run"].splitlines()
+            if "issue edit" not in line
+        )
         self.assert_fails(
-            self.workflow(
-                env=self.token(),
-                reporter=self.reporter(
-                    run=LOOKUP + "\n" + CAP + "gh issue create --title audit --body x"
-                ),
-            ),
+            self.workflow(env=self.token(), reporter=self.reporter(run=run)),
             "cannot refresh the issue",
         )
 
@@ -2856,19 +2928,63 @@ class ScheduledAuditRule:
 
     def test_a_report_that_refreshes_with_the_other_form_fails(self):
         # Each audit names how a later failure reaches the issue the first one filed: a
-        # comment for the two that run daily, a replaced body for the one every merge runs.
-        # The other form is a failure, so neither can drift into it.
-        run = self.reporter()["run"].replace("gh issue comment", "gh issue edit")
+        # replaced body, which always reads as what this run found. The other form is a
+        # failure, so no audit can drift back into a comment per run.
+        run = self.reporter()["run"].replace("gh issue edit", "gh issue comment")
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter_as(run)),
             "cannot refresh the issue",
         )
 
     def test_a_report_that_refreshes_both_ways_fails(self):
-        run = self.reporter()["run"] + "\ngh issue edit 7 --body x"
+        run = self.reporter()["run"] + "\ngh issue comment 7 --body x"
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter_as(run)),
-            "also runs `gh issue edit`",
+            "also runs `gh issue comment`",
+        )
+
+    def test_a_report_that_rewrites_without_reading_the_open_body_fails(self):
+        # The opening line names the run, so a step that always edits rewrites the same
+        # finding set every night. Reading what the open issue quotes is what lets a
+        # repeated set write nothing.
+        run = "\n".join(
+            line
+            for line in self.reporter()["run"].splitlines()
+            if "gh issue view" not in line
+        )
+        self.assert_fails(
+            self.workflow(env=self.token(), reporter=self.reporter(run=run)),
+            "never reads the open issue's own quoted lines",
+        )
+
+    def test_a_report_that_rewrites_every_run_fails(self):
+        run = "\n".join(
+            line
+            for line in self.reporter()["run"].splitlines()
+            if check_workflows.ISSUE_BODY_DIFFERS not in line
+        )
+        self.assert_fails(
+            self.workflow(env=self.token(), reporter=self.reporter(run=run)),
+            "never compares the two before it rewrites the body",
+        )
+
+    def test_a_report_that_edits_beside_the_comparison_fails(self):
+        # The comparison can be there and decide nothing: a step that leaves its branch
+        # empty and runs the edit on the next line keeps all three fragments and rewrites a
+        # body that already names these findings. The write has to sit inside the branch.
+        lines = self.reporter()["run"].splitlines()
+        at = next(
+            i for i, line in enumerate(lines) if check_workflows.ISSUE_BODY_DIFFERS in line
+        )
+        indent = lines[at][: len(lines[at]) - len(lines[at].lstrip())]
+        end = next(i for i in range(at + 1, len(lines)) if lines[i] == indent + "fi")
+        edit = next(i for i in range(at, end) if "gh issue edit" in lines[i])
+        moved = lines.pop(edit)
+        lines[at + 1 : end - 1] = [indent + "  :"]
+        lines.insert(end + 1, moved)
+        self.assert_fails(
+            self.workflow(env=self.token(), reporter=self.reporter(run="\n".join(lines))),
+            "outside the comparison",
         )
 
     def test_a_dropped_close_step_fails(self):
@@ -2907,9 +3023,9 @@ class ScheduledAuditRule:
                 env=self.token(),
                 reporter=self.reporter(
                     run="set -o pipefail\n"
-                    + self.body_call()
-                    + "\ngh issue create --title 'Audit: mine' --body x\n"
-                    "gh issue comment 7 --body x"
+                    + body_refresh("body.md").replace(
+                        '--title "$AUDIT_ISSUE"', "--title 'Audit: mine'"
+                    )
                 ),
             ),
             "the step that reports a failure never reads $AUDIT_ISSUE",
@@ -3046,8 +3162,29 @@ class ScheduledAuditRule:
             "has 2 line(s) naming it",
         )
 
+    def newest(self, close):
+        """`close` behind the newest-report read and guard every entry now declares.
+
+        The default closer carries them, so a test that writes a run of its own has to as
+        well: without it the rule reports the missing guard beside the fault under test,
+        and `assert_fails` holds each case to one problem.
+        """
+        return (
+            check_workflows.ISSUE_LAST_RUN
+            + "\n"
+            + check_workflows.ISSUE_RUN_ID
+            + "\n"
+            + 'if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then\n'
+            + '  printf \'a newer run reported, so the issue stays open\\n\'\n'
+            + "else\n"
+            + close
+            + "\nfi"
+        )
+
     def test_a_closer_with_no_lookup_at_all_fails(self):
-        run = "set -o pipefail\ngh issue close 7 --comment \"$AUDIT_ISSUE\""
+        run = "set -o pipefail\n" + self.newest(
+            'gh issue close 7 --comment "$AUDIT_ISSUE"'
+        )
         self.assert_fails(
             self.workflow(env=self.token(), closer=self.closer(run=run)),
             "the step that closes the issue on a pass must find the issue through",
@@ -3060,9 +3197,11 @@ class ScheduledAuditRule:
                     env=self.token(),
                     closer=self.closer(
                         run="set -euo pipefail\n"
-                        + LOOKUP
-                        + "\n"
-                        'gh issue close "$number" --comment "$AUDIT_ISSUE"'
+                        + self.newest(
+                            LOOKUP
+                            + "\n"
+                            'gh issue close "$number" --comment "$AUDIT_ISSUE"'
+                        )
                     ),
                 )
             ),
@@ -3075,9 +3214,9 @@ class ScheduledAuditRule:
                 env=self.token(),
                 closer=self.closer(
                     run="# set -o pipefail\n"
-                    + LOOKUP
-                    + "\n"
-                    'gh issue close 7 --comment "$AUDIT_ISSUE"'
+                    + self.newest(
+                        LOOKUP + "\n" 'gh issue close 7 --comment "$AUDIT_ISSUE"'
+                    )
                 ),
             ),
             "the step that closes the issue on a pass does not set `set -o pipefail`",
@@ -3263,8 +3402,7 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
                 + "\n"
                 + CAP
                 + "{ printf '%s\\n' \"$opening\"; } > body.md\n"
-                'gh issue create --title "$AUDIT_ISSUE" --body-file body.md\n'
-                "gh issue comment 7 --body-file body.md"
+                + body_refresh("body.md")
             )
         if self.AUDIT.get("drill") and drill is not False:
             run = (self.report_chain() if drill is None else drill) + "\n" + run
@@ -3303,8 +3441,7 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
             + "\n"
             + CAP
             + "{ printf '%s\\n' \"$opening\"; } > body.md\n"
-            'gh issue create --title "$AUDIT_ISSUE" --body-file body.md\n'
-            "gh issue comment 7 --body-file body.md"
+            + body_refresh("body.md")
         )
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run, drill=False)),
@@ -3328,17 +3465,7 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
     def test_a_reporter_that_posts_a_body_file_nothing_writes_fails(self):
         # The issue commands read the body from a file this step writes, so a name that no
         # redirection writes leaves the failure with no issue at all.
-        run = (
-            "set -o pipefail\n"
-            + self.report_chain()
-            + "\n"
-            + LOOKUP
-            + "\n"
-            + CAP
-            + 'printf "body" > elsewhere.md\n'
-            'gh issue create --title "$AUDIT_ISSUE" --body-file body.md\n'
-            "gh issue comment 7 --body-file body.md"
-        )
+        run = self.reporter()["run"].replace("> body.md", "> elsewhere.md")
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run, drill=False)),
             "posts body.md with --body-file but never writes it",
@@ -3349,15 +3476,10 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
         # it a name that is not there yet: the write is in the step and the issue is still
         # never filed, which is the same silence one line further down.
         run = (
-            "set -o pipefail\n"
-            + self.report_chain()
-            + "\n"
-            + LOOKUP
-            + "\n"
-            + CAP
-            + 'gh issue create --title "$AUDIT_ISSUE" --body-file body.md\n'
-            "gh issue comment 7 --body-file body.md\n"
-            "{ printf '%s\\n' \"$opening\"; } > body.md"
+            self.reporter()["run"].replace(
+                "{ printf '%s\\n' \"$opening\"; } > body.md", ""
+            )
+            + "\n{ printf '%s\\n' \"$opening\"; } > body.md"
         )
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run, drill=False)),
@@ -3389,6 +3511,308 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
             self.workflow(env=self.token(), reporter=self.reporter(run=run)),
             f"does not cap what it quotes through {check_workflows.ISSUE_CAP}",
         )
+
+    def test_a_lookup_that_trusts_the_title_alone_fails(self):
+        # The pinned lookup takes the author as well as the title, so an issue a participant
+        # filed under the audit's own title is neither commented on nor closed as the
+        # audit's. A step that reads the title alone does not carry the line the rule judged.
+        run = self.reporter()["run"].replace(
+            ' and .author.login == \\"github-actions[bot]\\"', "", 1
+        )
+        self.assert_fails(
+            self.workflow(env=self.token(), reporter=self.reporter(run=run)),
+            "must find the issue through exactly one `gh issue list` line",
+        )
+
+
+class KeyAuditNewestReportRule(unittest.TestCase):
+    """A passing run must not close an issue a newer run has written on.
+
+    An older run can finish after a newer one has reported a failure, and a close there
+    takes that report away. The key audit's closer reads the newest run the issue's body
+    and comments name, and closes only when that run is not newer than itself: the read and
+    the guard it feeds are pinned as `ISSUE_LAST_RUN` and `ISSUE_NEWER_REPORT`, and the
+    entry declares them with `newest`.
+    """
+
+    AUDIT = check_workflows.SCHEDULED_AUDITS[4]
+    ISSUE = "Workflow key audit: a key the schema reads is missing from the rule"
+    DRILL = "Audit drill: nothing was judged"
+
+    def setUp(self):
+        check_workflows.problems.clear()
+
+    def problems_for(self, closer):
+        """The rule's messages for a key audit whose closer holds `closer`.
+
+        Only the closer is under test here, so the rest of the workflow is the shape the
+        rule needs to reach it rather than a second copy of the shipped reporter.
+        """
+        reporter = {
+            "name": "Open or refresh the audit issue",
+            "if": "failure()",
+            "env": {
+                "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+                "GH_REPO": "${{ github.repository }}",
+            },
+            "run": "set -o pipefail\n"
+            'if [ "${{ inputs.simulate_failure }}" = \'true\' ]; then\n'
+            '  AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"\n'
+            "fi\n"
+            + LOOKUP
+            + '\nif [ -n "$number" ]; then\n'
+            '  gh issue comment "$number" --body-file key-audit-issue.md\n'
+            "else\n"
+            '  gh issue create --title "$AUDIT_ISSUE" --body-file key-audit-issue.md\n'
+            "fi",
+        }
+        audit = {
+            "name": "Audit the key sets against the schema",
+            "run": f"python {self.AUDIT['script']}",
+            "env": {"GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}"},
+        }
+        drill = {
+            "name": "Simulate a failed audit",
+            "if": "${{ inputs.simulate_failure }}",
+            "run": "printf 'FAIL: canned key-audit drill\\n' > key-audit.log\nexit 1",
+        }
+        data = {
+            "on": {
+                "schedule": [{"cron": "19 5 * * *"}],
+                "workflow_dispatch": {
+                    "inputs": {
+                        "simulate_failure": {"type": "boolean", "default": False}
+                    }
+                },
+                "push": {"branches": ["main"]},
+            },
+            "jobs": {
+                "audit": {
+                    "runs-on": "ubuntu-latest",
+                    "timeout-minutes": 15,
+                    "env": {"AUDIT_ISSUE": self.ISSUE, "AUDIT_DRILL_ISSUE": self.DRILL},
+                    "steps": [drill, audit, reporter, closer],
+                }
+            },
+        }
+        quiet(
+            check_workflows.check_scheduled_audit,
+            f".github/workflows/{self.AUDIT['workflow']}",
+            data,
+            self.AUDIT,
+        )
+        return check_workflows.problems
+
+    def closer(self, run):
+        return {
+            "name": "Close the audit issue when the audit passes",
+            "if": "success()",
+            "env": {"GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}"},
+            "run": "set -o pipefail\n" + run,
+        }
+
+    def close(self, read=True, guard=True):
+        """A closer that reads the newest run and compares it, as far as the flags say."""
+        run = ""
+        if read:
+            run += check_workflows.ISSUE_LAST_RUN + "\n"
+        run += LOOKUP + '\nif [ -n "$number" ]; then\n'
+        if guard:
+            run += (
+                check_workflows.ISSUE_RUN_ID
+                + "\n"
+                + check_workflows.ISSUE_NEWER_REPORT
+                + "\n    printf 'stays open\\n'\n  else\n"
+                '    gh issue close "$number" --comment "$AUDIT_ISSUE"\n  fi\nfi'
+            )
+        else:
+            run += '  gh issue close "$number" --comment "$AUDIT_ISSUE"\nfi'
+        return run
+
+    def test_a_closer_without_its_own_run_id_fails(self):
+        # The guard compares against a shell variable, so a closer that lost the assignment
+        # tests every report against an empty value and fails open.
+        run = self.close().replace(check_workflows.ISSUE_RUN_ID + "\n", "", 1)
+        problems = self.problems_for(self.closer(run))
+        self.assertTrue(any("no id of its own" in problem for problem in problems), problems)
+
+    def test_a_closer_without_the_newest_run_read_fails(self):
+        problems = self.problems_for(self.closer(self.close(read=False)))
+        self.assertTrue(
+            any("does not read the newest run" in problem for problem in problems), problems
+        )
+
+    def test_a_closer_that_reads_the_run_and_never_compares_it_fails(self):
+        problems = self.problems_for(self.closer(self.close(guard=False)))
+        self.assertTrue(
+            any(
+                "closes the issue without comparing that run with this one" in problem
+                for problem in problems
+            ),
+            problems,
+        )
+
+    def test_every_audit_declares_the_newest_report(self):
+        # The rule judges only an audit whose entry declares `newest`, so an audit added
+        # without it would close an issue a newer run had written on and nothing would say
+        # so. All five suites are held to the one dict.
+        audits = check_workflows.SCHEDULED_AUDITS
+        self.assertEqual(
+            [audit.get("newest") for audit in audits],
+            [check_workflows.NEWEST_RUN] * len(audits),
+        )
+
+    def test_a_closer_with_the_read_and_the_guard_is_not_refused(self):
+        problems = self.problems_for(self.closer(self.close()))
+        self.assertFalse(
+            [
+                problem
+                for problem in problems
+                if "newest run" in problem
+                or "comparing that run" in problem
+                or "no id of its own" in problem
+            ],
+            problems,
+        )
+
+
+class MainHealthNewestReportRule(unittest.TestCase):
+    """Every main-health step that closes an issue must read the newest report first.
+
+    main-health files and closes four issues, in four steps, and each can run while a newer
+    run has already written on its issue: a close in any of them takes that report away.
+    The rule held only the pass closer to the read and the guard, so the other three were
+    covered by nothing in this file even though the workflow carried them. Each step is now
+    dropped one of the three pinned lines in turn, and the rule must name that step.
+
+    The pass closer reads the issue under `body` and `comments`, the three other steps under
+    `issue_body` and `issue_comments`, because each composes a body of its own in `$body`.
+    The rule takes one of those two reads and never neither.
+    """
+
+    LABEL = ".github/workflows/main-health-audit.yml"
+    STEPS = (
+        "Close the audit issue when the audit passes",
+        "File one issue for a non-required check past its deadline",
+        "File one issue for a head with no Actions run",
+        "File or close the dispatcher issue",
+    )
+    PATTERN = "check-workflows.py imports PyYAML inside main()"
+
+    def setUp(self):
+        check_workflows.problems.clear()
+
+    def shipped(self):
+        """The audit as GitHub reads it, with the `on:` key spelled the way YAML 1.1
+        does."""
+        import yaml
+
+        path = pathlib.Path(__file__).resolve().parent.parent / self.LABEL
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if True in data:  # PyYAML resolves the bare key `on` as the boolean True.
+            data["on"] = data.pop(True)
+        return data
+
+    def failures(self, data):
+        quiet(
+            check_workflows.check_scheduled_audit,
+            self.LABEL,
+            data,
+            check_workflows.SCHEDULED_AUDITS[2],
+        )
+        return check_workflows.problems
+
+    def closing_steps(self, data):
+        """Every step whose script can close an issue, in the order the job runs them."""
+        return [
+            step
+            for job in data["jobs"].values()
+            for step in job.get("steps") or []
+            if "gh issue close" in str(step.get("run") or "")
+        ]
+
+    def step(self, data, name):
+        return next(
+            step for step in self.closing_steps(data) if step.get("name") == name
+        )
+
+    def without(self, step, forms):
+        """`step` with every line carrying one of `forms` removed."""
+        step["run"] = "\n".join(
+            line
+            for line in step["run"].splitlines()
+            if not any(form in line for form in forms)
+        )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_the_shipped_workflow_passes(self):
+        self.assertEqual(self.failures(self.shipped()), [])
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_the_workflow_has_four_steps_that_close_an_issue(self):
+        self.assertEqual(
+            [step.get("name") for step in self.closing_steps(self.shipped())],
+            list(self.STEPS),
+        )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_each_closing_step_carries_one_of_the_two_reads(self):
+        # The read is one of the two pinned lines: the closer's, or the one the three steps
+        # that compose a body of their own use. A step with neither is named below.
+        for name in self.STEPS:
+            with self.subTest(step=name):
+                run = self.step(self.shipped(), name)["run"]
+                self.assertEqual(
+                    len(
+                        [
+                            form
+                            for form in check_workflows.ISSUE_LAST_RUN_FORMS
+                            if form in run
+                        ]
+                    ),
+                    1,
+                )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_a_step_that_stops_reading_the_newest_report_fails(self):
+        for name in self.STEPS:
+            with self.subTest(step=name):
+                data = self.shipped()
+                step = self.step(data, name)
+                self.without(
+                    step,
+                    [
+                        form
+                        for form in check_workflows.ISSUE_LAST_RUN_FORMS
+                        if form in step["run"]
+                    ],
+                )
+                self.assertIn(
+                    f"the step {name!r} does not read the newest run",
+                    "\n".join(self.failures(data)),
+                )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_a_step_without_an_id_of_its_own_fails(self):
+        for name in self.STEPS:
+            with self.subTest(step=name):
+                data = self.shipped()
+                self.without(self.step(data, name), [check_workflows.ISSUE_RUN_ID])
+                self.assertIn(
+                    f"the step {name!r} compares the newest report with no id of its own",
+                    "\n".join(self.failures(data)),
+                )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_a_step_that_closes_without_comparing_fails(self):
+        for name in self.STEPS:
+            with self.subTest(step=name):
+                data = self.shipped()
+                self.without(self.step(data, name), [check_workflows.ISSUE_NEWER_REPORT])
+                self.assertIn(
+                    f"the step {name!r} closes the issue without comparing that run",
+                    "\n".join(self.failures(data)),
+                )
 
 
 class VerifyReleaseAuditRule(PinAuditRule):
@@ -3470,8 +3894,7 @@ class RulesetReporter(ScheduledAuditRule):
                 + "\n"
                 + LOOKUP
                 + "\n"
-                'gh issue create --title "$AUDIT_ISSUE" --body-file ruleset-audit-issue.md\n'
-                "gh issue comment 7 --body-file ruleset-audit-issue.md"
+                + body_refresh("ruleset-audit-issue.md")
             )
         run = self.drilled_run(run)
         step = {"name": "Open or refresh the audit issue", "run": run}
@@ -5447,10 +5870,9 @@ class DrillIssueRule(unittest.TestCase):
         # without the --limit 1000 falls off the 30-newest page and closes nothing.
         data = self.shipped()
         step = self.closer(data)
+        pinned = check_workflows.ISSUE_LOOKUP
         step["run"] = step["run"].replace(
-            '--limit 1000 --json number,title --jq ".[] | select(.title == \\"$AUDIT_ISSUE\\") | .number"',
-            '--limit 30 --json number,title --jq ".[] | select(.title == \\"$AUDIT_ISSUE\\") | .number"',
-            1,
+            pinned, pinned.replace("--limit 1000", "--limit 30"), 1
         )
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
@@ -7579,6 +8001,152 @@ class DuplicateKeyRule(unittest.TestCase):
         for path in check_workflows.workflow_paths():
             text = path.read_text(encoding="utf-8")
             self.assertEqual(self.failures(text), [], path.name)
+
+
+class DispatcherIssueRule(unittest.TestCase):
+    """The dispatcher issue step, held to the script it runs and the self-test beside it.
+
+    The timer is a Worker outside this repository, so a step that stopped calling the
+    script would file nothing and the only sign would be a timer that stayed stopped. Each
+    case here moves one piece out of the shipped step or the shipped test and asks for the
+    failure, so a rule that read something else would go red rather than pass by finding
+    nothing.
+    """
+
+    LABEL = ".github/workflows/main-health-audit.yml"
+    SCRIPT = check_workflows.DISPATCHER_ISSUE_SCRIPT
+    TEST = check_workflows.DISPATCHER_ISSUE_TEST
+
+    def setUp(self):
+        check_workflows.problems.clear()
+
+    def here(self, name):
+        return (pathlib.Path(__file__).resolve().parent / name).read_text(
+            encoding="utf-8"
+        )
+
+    def sources(self, script=None, test=None):
+        """The shipped script and self-test, or mutated text the rule reads instead."""
+        return {
+            self.SCRIPT: self.here("dispatcher-issue.sh") if script is None else script,
+            self.TEST: self.here("test_dispatcher_issue.py") if test is None else test,
+        }
+
+    def failures(self, data, **sources):
+        quiet(
+            check_workflows.check_dispatcher_issue,
+            self.LABEL,
+            data,
+            sources=self.sources(**sources),
+        )
+        return check_workflows.problems
+
+    def shipped(self):
+        import yaml
+
+        path = pathlib.Path(__file__).resolve().parent.parent / self.LABEL
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if True in data:  # PyYAML resolves the bare key `on` as the boolean True.
+            data["on"] = data.pop(True)
+        return data
+
+    def step(self, data):
+        return next(
+            step
+            for job in data["jobs"].values()
+            for step in job.get("steps") or []
+            if "dispatcher-issue.sh" in str(step.get("run") or "")
+        )
+
+    def without(self, data, fragment):
+        """The shipped workflow with the one line naming `fragment` taken out."""
+        step = self.step(data)
+        step["run"] = "\n".join(
+            line for line in step["run"].splitlines() if fragment not in line
+        )
+        return data
+
+    def test_the_shipped_step_passes(self):
+        self.assertEqual(self.failures(self.shipped()), [])
+
+    def test_a_step_that_does_not_run_the_script_fails(self):
+        data = self.shipped()
+        step = self.step(data)
+        step["run"] = step["run"].replace(
+            "plan=$(sh Tools/dispatcher-issue.sh", "plan=$(echo Tools/dispatcher-issue.sh"
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("no step runs Tools/dispatcher-issue.sh through sh", problems[0])
+
+    def test_a_step_that_drops_the_log_fails(self):
+        problems = self.failures(self.without(self.shipped(), "--log"))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("never passes --log", problems[0])
+
+    def test_a_step_that_drops_the_run_url_fails(self):
+        problems = self.failures(self.without(self.shipped(), "--run-url"))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("never passes --run-url", problems[0])
+
+    def test_a_drill_passed_as_a_literal_fails(self):
+        # The input is the only thing that makes a run a drill: a literal `false` would go
+        # out on the run that asked for one, and a literal `true` would drill every run.
+        data = self.shipped()
+        step = self.step(data)
+        step["run"] = step["run"].replace(
+            '--drill "${{ inputs.%s }}"' % check_workflows.DISPATCHER_ISSUE_INPUT,
+            '--drill "false"',
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not pass inputs.simulate_dispatcher", problems[0])
+
+    def test_a_drill_read_from_another_input_fails(self):
+        data = self.shipped()
+        step = self.step(data)
+        step["run"] = step["run"].replace(
+            "inputs.%s" % check_workflows.DISPATCHER_ISSUE_INPUT, "inputs.simulate_pr_stall"
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not pass inputs.simulate_dispatcher", problems[0])
+
+    def test_a_step_that_drops_an_output_file_fails(self):
+        # Each flag names a file the plan's action reads back, and a flag dropped here
+        # leaves the step reading a name no run wrote.
+        for argument in check_workflows.DISPATCHER_ISSUE_OUTPUTS:
+            with self.subTest(argument=argument):
+                check_workflows.problems.clear()
+                problems = self.failures(self.without(self.shipped(), argument))
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(f"never passes {argument} a path", problems[0])
+
+    def test_a_missing_script_fails(self):
+        problems = self.failures(self.shipped(), script="")
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("Tools/dispatcher-issue.sh is missing or empty", problems[0])
+
+    def test_a_missing_self_test_fails(self):
+        problems = self.failures(self.shipped(), test="")
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("Tools/test_dispatcher_issue.py is missing or empty", problems[0])
+
+    def test_a_self_test_that_never_names_the_script_fails(self):
+        test = self.here("test_dispatcher_issue.py").replace(
+            "dispatcher-issue.sh", "the issue script"
+        )
+        problems = self.failures(self.shipped(), test=test)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("never names dispatcher-issue.sh", problems[0])
+
+    def test_a_self_test_that_never_launches_the_script_fails(self):
+        # Naming the script is not running it: a test that stopped calling it would stay
+        # green while every branch of the script went unexercised.
+        test = self.here("test_dispatcher_issue.py").replace("subprocess", "launcher")
+        problems = self.failures(self.shipped(), test=test)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("never launches it with subprocess", problems[0])
 
 
 class Wiring(unittest.TestCase):

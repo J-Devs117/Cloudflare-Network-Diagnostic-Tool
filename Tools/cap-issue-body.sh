@@ -12,8 +12,9 @@
 #
 # It reads the detail on stdin and writes the capped detail to stdout. Every reporter that
 # quotes a log shares it — `.github/workflows/pin-audit.yml`,
-# `.github/workflows/verify-release.yml`, `.github/workflows/verify-release-audit.yml`,
-# `Tools/ruleset-audit-issue.sh` and `Tools/main-health-issue.sh` — so one audit's body
+# `.github/workflows/key-drift-audit.yml`, `.github/workflows/verify-release.yml`,
+# `.github/workflows/verify-release-audit.yml`, `Tools/ruleset-audit-issue.sh` and
+# `Tools/main-health-issue.sh` — so one audit's body
 # cannot keep a cap another one lost. It exits 0 even when it cuts nothing, because the reporters run under
 # `set -o errexit`: an exit status that said "nothing was cut" would kill the step and file
 # no issue at all.

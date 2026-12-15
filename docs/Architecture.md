@@ -180,7 +180,10 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   would leave a failure as one red row in a tab nobody opens, a dropped closer would leave
   that row's issue open over a fault already fixed, and both issue steps must read the
   job-level `AUDIT_ISSUE`, since the title is the only thing either uses to find the issue
-  and a copy in one step would be a second place to drift from, and both must set
+  and a copy in one step would be a second place to drift from, and the lookup also takes
+  the author `github-actions[bot]`, the account both steps write as, because an issue a
+  participant files under the audit's title is neither written to nor closed as the
+  audit's, and both must set
   `GH_TOKEN` to `${{ secrets.GITHUB_TOKEN }}` in their own env, since an unauthenticated
   `gh` refuses the write and the issue would be neither filed nor closed, and the reporter
   names `GH_REPO` from the context as well, since a failed checkout leaves `gh` no `origin`
@@ -190,13 +193,18 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   "no issue open" and leave the step green with the issue untouched, and both read it
   through the one lookup pinned whole in `Tools/check-workflows.py`, whose `--limit 1000`
   is past the 30 newest issues `gh` answers with and keeps the audit issue — open since the
-  first failure, and so the first off that page — on it, while a comment or a second lookup
-  beside the pinned line fails rather than standing in for it, and the reporter refreshes
-  it by commenting, since a daily failure's comment is the record it keeps, and a reporter
-  that replaced the body instead fails that rule; `main-health-audit.yml` is the one that
-  replaces the body, because a comment per run would bury the current state, and
-  `Tools/check-workflows.py` names each audit's form in its
-  `SCHEDULED_AUDITS` entry and fails the other one, and
+  first failure, and so the first off that page — on it, and whose author names the account
+  that filed it, while a comment or a second lookup beside the pinned line fails rather
+  than standing in for it, and every step that can close an issue reads the newest run id
+  the issue names and leaves it open when a newer run wrote there, so an older pass cannot
+  close a newer report, and the reporter refreshes
+  it by replacing the body, because a comment per run would bury the set a reader comes
+  for; `Tools/check-workflows.py` names each audit's form in its
+  `SCHEDULED_AUDITS` entry, fails the other one, and holds an entry that sets
+  `body_compare` to reading the lines its body quotes and the open body's own and writing
+  only when the two differ. That write has to sit inside the branch the comparison opens,
+  not beside it, since an edit made after the comparison runs on a run whose findings
+  already match the open body.
   `.github/workflows/ruleset-audit.yml` keeps the same steps for the same reason, since
   nothing gates on it either: a daily cron, `workflow_dispatch` and a timeout; a step that
   hands `Tools/check-ruleset.py` to an interpreter with
@@ -244,7 +252,7 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   capped at what GitHub accepts, since an issue past 65,536 characters is refused with a 422
   and nothing is filed: `Tools/cap-issue-body.sh` keeps at most twenty lines of at most 500
   characters and names what was cut, and the pin and main-health reporters run that same
-  script, so the four audits cut the same way; the rule holds each reporter that writes its
+  script, so the five audits cut the same way; the rule holds each reporter that writes its
   own body to the guarded call and the composer to the same script. Each claim also names
   the trigger the run had — `scheduled`, `push-triggered` or `dispatch-triggered`, derived
   once from `github.event_name` and handed to the body script as `--trigger` — rather than
@@ -351,6 +359,15 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   that goes red is easy to miss in the Actions tab. It is the only check that can see a
   release tag move under a commit that already passed: everything else reads the tree,
   which such a move does not change.
+- `.github/workflows/key-drift-audit.yml` — runs `Tools/check-workflow-keys.py` daily and
+  on demand with the job's own `GITHUB_TOKEN`, reading `actions/runner`'s
+  `workflow-v1.0.json` at a pinned commit and comparing its events, filters, entries and
+  strategy keys with the four sets `Tools/check-workflows.py` holds by hand. A key GitHub
+  adds later is a valid workflow the rule would fail, so the audit is the half the tree
+  cannot be: it fails when the schema reads a key the rule does not accept, and the
+  reading it keeps in `docs/Workflow-Keys.state` is what the offline self-test holds the
+  rule to. A schema that lacks a definition the audit reads is refused before it is
+  compared or recorded, so a partial reading cannot replace that file.
 - `.github/workflows/verify-release.yml` — applies the release contract to the bytes a
   release actually serves, on Linux and again on Windows. A verification that concludes
   red is filed as one issue from the `report` job, which waits on both with `if:

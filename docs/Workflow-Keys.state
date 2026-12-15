@@ -1,0 +1,62 @@
+schema 75697f7df6b1104a47f8109b276e38f700fd921f
+recorded 2026-12-12
+event branch_protection_rule
+event check_run
+event check_suite
+event create
+event delete
+event deployment
+event deployment_status
+event discussion
+event discussion_comment
+event fork
+event gollum
+event image_version
+event interactive_component
+event issue_comment
+event issues
+event label
+event member
+event merge_group
+event milestone
+event page_build
+event project
+event project_card
+event project_column
+event public
+event pull_request
+event pull_request_review
+event pull_request_review_comment
+event pull_request_target
+event push
+event registry_package
+event release
+event repository_dispatch
+event schedule
+event status
+event watch
+event workflow_call
+event workflow_dispatch
+event workflow_run
+filter branches
+filter branches-ignore
+filter names
+filter paths
+filter paths-ignore
+filter reuse-previous-outcome
+filter tags
+filter tags-ignore
+filter types
+filter versions
+filter workflows
+entry inputs default
+entry inputs description
+entry inputs required
+entry inputs type
+entry outputs description
+entry outputs value
+entry secrets description
+entry secrets required
+strategy fail-fast
+strategy matrix
+strategy max-parallel

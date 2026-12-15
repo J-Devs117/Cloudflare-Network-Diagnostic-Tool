@@ -181,7 +181,7 @@ jobs:
       # ran this morning. So each
       # audit's own last success is checked here, in a required check, and a run older than
       # a day and a half fails it. So is the run a merge creates: the same script reads the
-      # tip of `main` and fails when one of the four has no run there, which is what a
+      # tip of `main` and fails when one of the five has no run there, which is what a
       # merge whose message carries GitHub's skip token leaves behind — GitHub creates no
       # run at all for that commit, so nothing at that tip can report it. The push that
       # landed the tip is not judged, because it is still creating the runs the step looks
@@ -395,7 +395,7 @@ jobs:
       # The tarball carries no shellcheck, so it is installed separately and actionlint
       # picks it up from `PATH` to check the shell in every `run:` block. The runner
       # image's shellcheck moves with the image, so it is pinned here.
-      # The eight scripts are clean at the default severity, so a finding the pinned
+      # The nine scripts are clean at the default severity, so a finding the pinned
       # version reports is new.
       - name: Install shellcheck
         env:

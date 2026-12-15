@@ -63,7 +63,9 @@ Clients that need parallel diagnostics should start more than one server process
   Both keep only the first 4096 characters of a non-JSON body.
 - `export_results` has no output limit — the formatted string goes out in a single
   frame, so a large input produces a large frame on stdout.
-- No size cap is applied to incoming request lines in either server.
+- One request line is capped at 1 MiB of UTF-8 bytes in both servers. A longer line gets
+  one `-32600` error and is dropped up to its newline, so the next request is read from a
+  line boundary and neither process holds more than the cap plus one chunk.
 
 ---
 

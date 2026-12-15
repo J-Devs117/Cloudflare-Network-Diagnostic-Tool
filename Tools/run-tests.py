@@ -59,6 +59,11 @@ NOT_HERE = {
         "main; ci.yml's validate job asks on every pull request, and "
         "dispatch-stale-audits.yml dispatches what it finds stale"
     ),
+    "check-dispatcher.py": (
+        "asks the Actions API when the Cloudflare Worker last started the main health "
+        "audit; main-health-audit.yml asks it on every run a dispatch did not start and "
+        "files one issue when the timer has stopped"
+    ),
     "check-conformance.py": (
         "compares the two servers; core-checks.yml runs it on both runtimes and, called "
         "with a macOS runner, on macOS"
@@ -68,6 +73,10 @@ NOT_HERE = {
         "every push to main and on demand, and dates its cron in its header"
     ),
     "check-pins.py": "asks GitHub and Docker Hub; pin-audit.yml runs it daily",
+    "check-workflow-keys.py": (
+        "reads actions/runner's workflow schema over the network; key-drift-audit.yml "
+        "runs it daily and on demand"
+    ),
     "check-pr-runs.py": (
         "asks the GitHub API for each open pull request's head and the workflow runs "
         "on it; main-health-audit.yml asks on every run and files one issue for a head "

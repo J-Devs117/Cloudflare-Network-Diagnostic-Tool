@@ -9,6 +9,7 @@ SERVER_DIR="${INSTALL_DIR}/server"
 CONFIG_DIR="${INSTALL_DIR}/config"
 
 command -v python3 >/dev/null 2>&1 || { echo "Python 3 is required." >&2; exit 1; }
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' || { echo "Python 3.8 or newer is required." >&2; exit 1; }
 SOURCE="${REPO_ROOT}/server/index.py"
 [ -f "${SOURCE}" ] || { echo "Server source not found: ${SOURCE}" >&2; exit 1; }
 

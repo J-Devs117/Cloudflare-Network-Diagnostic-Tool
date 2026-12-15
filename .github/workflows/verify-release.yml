@@ -77,6 +77,14 @@ jobs:
       - name: Resolve the version
         shell: bash
         run: |
+          # A dispatch input is text a person can type, and `gh` reads a leading `-` as an
+          # option: `--repo=other/repo` would download and verify another repository's
+          # release. The same expression release.yml applies to a real tag, so only a
+          # vMAJOR.MINOR.PATCH name reaches `gh`.
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid release tag: ${RELEASE_TAG} (expected vMAJOR.MINOR.PATCH with no suffix)" >&2
+            exit 1
+          fi
           echo "VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
           echo "Verifying published release ${RELEASE_TAG}"
 
@@ -131,6 +139,14 @@ jobs:
       - name: Resolve the version
         shell: bash
         run: |
+          # A dispatch input is text a person can type, and `gh` reads a leading `-` as an
+          # option: `--repo=other/repo` would download and verify another repository's
+          # release. The same expression release.yml applies to a real tag, so only a
+          # vMAJOR.MINOR.PATCH name reaches `gh`.
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid release tag: ${RELEASE_TAG} (expected vMAJOR.MINOR.PATCH with no suffix)" >&2
+            exit 1
+          fi
           echo "VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
           echo "Verifying published release ${RELEASE_TAG}"
 
@@ -305,7 +321,7 @@ jobs:
               printf '\nReplace the assets on the release so the served archive matches its checksum — or delete the release and publish the tag again — then verify it with gh workflow run verify-release.yml -f tag=%s: the verifier is checked out from the default branch, so a fixed one applies to a release already published. The release is at %s and a verification that passes closes this issue.\n' "$RELEASE_TAG" "${{ github.server_url }}/${{ github.repository }}/releases/tag/$RELEASE_TAG"
             fi
           } > verify-report-issue.md
-          number=$(gh issue list --state open --limit 1000 --json number,title --jq ".[] | select(.title == \"$AUDIT_ISSUE\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
           if [ -n "$number" ]; then
             gh issue comment "$number" --body-file verify-report-issue.md
           else
@@ -326,7 +342,7 @@ jobs:
           # a refused lookup would look like "no issue open", and the issue would stay open
           # over a release that verifies again.
           set -o pipefail
-          number=$(gh issue list --state open --limit 1000 --json number,title --jq ".[] | select(.title == \"$AUDIT_ISSUE\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
           if [ -n "$number" ]; then
             gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again as of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, so both jobs applied the release contract to the bytes GitHub serves. The next failure opens this again."
           fi

@@ -242,6 +242,10 @@ on:
         description: 'Drill the pull-request closer: stage a clear so it closes the drill issue'
         type: boolean
         default: false
+      simulate_dispatcher:
+        description: 'Drill the dispatcher issue: stage a stopped timer instead of reading it'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -410,7 +414,7 @@ jobs:
           if [ "${{ inputs.simulate_failure }}" = 'true' ] || [ "${{ inputs.simulate_drift }}" = 'true' ]; then
             AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
           fi
-          number=$(gh issue list --state open --limit 1000 --json number,title --jq ".[] | select(.title == \"$AUDIT_ISSUE\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
           if [ -n "$number" ]; then
             # The body is the report, so it is replaced rather than appended to: every merge
             # runs this while `main` stays red, and a comment per run would bury the failing
@@ -434,6 +438,23 @@ jobs:
           # the step would exit 0, and the issue would stay open over a fault already
           # fixed. pipefail makes that failure the step's own.
           set -o pipefail
+          # A pass proves only its own checkout. An older run can finish after a newer one has
+          # reported a failure, and closing here would take that report away: every body and
+          # comment this workflow writes names the run that wrote it, and a run id only grows,
+          # so the newest id the issue names says whether anything was written since this run
+          # started. The comments are paged through rather than read from `gh issue view`,
+          # which answers with the first hundred: the newest report in a long thread is the
+          # last one. A read that fails stops the step, because an issue this step cannot read
+          # is not one it may close.
+          # This run's own id, kept in a shell variable: a comparison against the expression
+          # itself reads to shellcheck as an invalid number, and an unquoted expansion there
+          # is the one place this step could compare the wrong thing.
+          run_id=${{ github.run_id }}
+          read_runs() {
+            body=$(gh issue view "$1" --json body --jq '.body')
+            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[].body')
+            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+          }
           # A staged deadline log judged nothing either, so this step closes nothing at all:
           # the real audit issue and the deadline issue both stay as they are, and the next
           # run that judged the tip decides them. Only the two deadline drills reach here
@@ -455,7 +476,7 @@ jobs:
           # The lookup reads the same page: without a limit of its own, `gh` answers with
           # the 30 newest issues, the audit issue falls off that page, and this step closes
           # nothing while staying green.
-          number=$(gh issue list --state open --limit 1000 --json number,title --jq ".[] | select(.title == \"$AUDIT_ISSUE\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
           # A passing run is not necessarily a run that judged every check: the grace window
           # lets one exit 0 with a required context still queued or not reported at all, so
           # a comment claiming every required check passed would describe a judgment that
@@ -475,7 +496,12 @@ jobs:
                 comment=$(printf 'The main health audit was drilled with simulate_partial on run %s. No check was judged, so nothing is known to be green on main: the sentence below is the one a passing run prints when required checks were still pending or missing inside the thirty-minute grace window.\n\n%s' "$run_url" "$comment")
               fi
             fi
-            gh issue close "$number" --comment "$comment"
+            read_runs "$number"
+            if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+              printf 'run %s reported on issue #%s after this pass started, so the issue stays open\n' "$reported" "$number"
+            else
+              gh issue close "$number" --comment "$comment"
+            fi
           fi
           # A drill's issue is closed by the drill that follows it; a real pass closes one a
           # failure drill left behind, so a dispatch that asked for a failure and was never
@@ -483,9 +509,14 @@ jobs:
           # again. The same lookup by the drill title, which is this step's second.
           if [ -z "$drilled" ]; then
             AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
-            number=$(gh issue list --state open --limit 1000 --json number,title --jq ".[] | select(.title == \"$AUDIT_ISSUE\") | .number" | head -1)
+            number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
             if [ -n "$number" ]; then
-              gh issue close "$number" --comment "A drill's issue is closed by the next passing run: the main health audit passed on run $run_url, and the drill that filed this asked for a failure rather than finding one."
+              read_runs "$number"
+              if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+                printf 'run %s reported on the drill issue #%s after this pass started, so it stays open\n' "$reported" "$number"
+              else
+                gh issue close "$number" --comment "A drill's issue is closed by the next passing run: the main health audit passed on run $run_url, and the drill that filed this asked for a failure rather than finding one."
+              fi
             fi
           fi
 
@@ -520,6 +551,14 @@ jobs:
           # command: without pipefail a refused lookup reads as "no issue open" and the step
           # exits 0 with the escalation filed nowhere.
           set -o pipefail
+          # The same read the closer makes, and for the same reason: a pass that finds no
+          # escalation closes the issue only when no newer run has written on it.
+          run_id=${{ github.run_id }}
+          read_runs() {
+            issue_body=$(gh issue view "$1" --json body --jq '.body')
+            issue_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[].body')
+            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+          }
           escalated=$(grep '^escalate: ' main-health.log || true)
           # A walk that stopped short has not dated a streak past the deadline it stopped
           # short of, so its run printing no escalation is not a clear: the audit says so in
@@ -543,7 +582,7 @@ jobs:
             echo "::notice::the main health audit was drilled with simulate_partial: no escalation and no walk were read, so this step files and closes nothing"
             exit 0
           fi
-          number=$(gh issue list --state open --limit 1000 --json number,title --jq ".[] | select(.title == \"$DEADLINE_ISSUE\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DEADLINE_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           if [ -n "$escalated" ]; then
             # One issue, not one per run, and no comment on an open one: a comment per run
@@ -570,7 +609,12 @@ jobs:
             if [ "$walk" = 'incomplete' ]; then
               echo "::notice::the streak walk stopped short on this run, so no escalation line here is not a clear: the deadline issue stays open for a run that can date the streak"
             else
-              gh issue close "$number" --comment "The main health audit on run $run_url no longer finds a non-required check red past its deadline, so this issue closes. Another one that reaches the deadline files a new issue."
+              read_runs "$number"
+              if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+                printf 'run %s reported on issue #%s after this pass started, so the issue stays open\n' "$reported" "$number"
+              else
+                gh issue close "$number" --comment "The main health audit on run $run_url no longer finds a non-required check red past its deadline, so this issue closes. Another one that reaches the deadline files a new issue."
+              fi
             fi
           fi
           # A drill's issue is closed by the next successful run that is not a drill, so one
@@ -578,9 +622,14 @@ jobs:
           # by the drill title, and this is the step's second use of it.
           if [ -z "$drilled" ]; then
             DEADLINE_ISSUE="$DEADLINE_DRILL_ISSUE"
-            number=$(gh issue list --state open --limit 1000 --json number,title --jq ".[] | select(.title == \"$DEADLINE_ISSUE\") | .number" | head -1)
+            number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DEADLINE_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
             if [ -n "$number" ]; then
-              gh issue close "$number" --comment "A drill's issue is closed by the next successful run that is not a drill: the main health audit on run $run_url read the deadline step for real, and the drill that filed this asked for an escalation rather than finding one. No check was judged by that drill."
+              read_runs "$number"
+              if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+                printf 'run %s reported on the drill issue #%s after this pass started, so it stays open\n' "$reported" "$number"
+              else
+                gh issue close "$number" --comment "A drill's issue is closed by the next successful run that is not a drill: the main health audit on run $run_url read the deadline step for real, and the drill that filed this asked for an escalation rather than finding one. No check was judged by that drill."
+              fi
             fi
           fi
 
@@ -637,6 +686,15 @@ jobs:
           # last command: without pipefail a refused lookup reads as "no issue open",
           # the step exits 0, and the issue is filed again on the next run.
           set -o pipefail
+          # A pass proves only its own checkout, so a close here reads the newest run the
+          # issue names first and leaves it open when a newer one wrote there. `issue_body`
+          # rather than `body`: this step composes a body of its own further down.
+          run_id=${{ github.run_id }}
+          read_runs() {
+            issue_body=$(gh issue view "$1" --json body --jq '.body')
+            issue_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[].body')
+            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+          }
           stalled=$(grep '^stalled: ' pr-runs.log || true)
           state=$(sed -n 's/^state: \([a-z]*\).*/\1/p' pr-runs.log | head -1)
           # A drill stages the log this step reads, so it files and keeps an issue of its
@@ -649,7 +707,7 @@ jobs:
             PR_RUNS_ISSUE="$PR_RUNS_DRILL_ISSUE"
             drilled='true'
           fi
-          number=$(gh issue list --state open --limit 1000 --json number,title --jq ".[] | select(.title == \"$PR_RUNS_ISSUE\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$PR_RUNS_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           if [ -n "$stalled" ]; then
             # One issue, not one per run, and no comment on an open one: a comment per run
@@ -688,7 +746,12 @@ jobs:
             elif [ "$drilled" = 'true' ]; then
               gh issue close "$number" --comment "The main health audit was drilled with simulate_pr_clear on run $run_url: the stalled line it staged was cleared, so the drill's issue closes. No head of any pull request was read by that drill."
             else
-              gh issue close "$number" --comment "The main health audit on run $run_url found no open pull request that is missing a run of ci.yml or pin-review.yml or waiting on an approval, so this issue closes. Another one that appears files a new issue."
+              read_runs "$number"
+              if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+                printf 'run %s reported on issue #%s after this pass started, so the issue stays open\n' "$reported" "$number"
+              else
+                gh issue close "$number" --comment "The main health audit on run $run_url found no open pull request that is missing a run of ci.yml or pin-review.yml or waiting on an approval, so this issue closes. Another one that appears files a new issue."
+              fi
             fi
           fi
           # A drill's issue is closed by the next successful run that is not a drill, so one
@@ -696,8 +759,148 @@ jobs:
           # the drill title, and this is the step's second use of it.
           if [ -z "$drilled" ]; then
             PR_RUNS_ISSUE="$PR_RUNS_DRILL_ISSUE"
-            number=$(gh issue list --state open --limit 1000 --json number,title --jq ".[] | select(.title == \"$PR_RUNS_ISSUE\") | .number" | head -1)
+            number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$PR_RUNS_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
             if [ -n "$number" ]; then
-              gh issue close "$number" --comment "A drill's issue is closed by the next successful run that is not a drill: the main health audit on run $run_url read the pull requests for real, and the drill that filed this staged a finding rather than reading one. No head was read by that drill."
+              read_runs "$number"
+              if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+                printf 'run %s reported on the drill issue #%s after this pass started, so it stays open\n' "$reported" "$number"
+              else
+                gh issue close "$number" --comment "A drill's issue is closed by the next successful run that is not a drill: the main health audit on run $run_url read the pull requests for real, and the drill that filed this staged a finding rather than reading one. No head was read by that drill."
+              fi
+            fi
+          fi
+
+      # The timer that starts this workflow on time is `infra/main-health-dispatch/`, a
+      # Cloudflare Worker outside this repository, so a timer that stops leaves nothing in
+      # this tree to read: this workflow's own cron keeps judging the tip of `main`, and
+      # `Tools/check-audit-runs.py` keeps reading its last success, which that cron still
+      # refreshes. On 2026-12-12 the Worker's `GITHUB_DISPATCH_TOKEN` was never set, so
+      # every cron threw that error into Workers Logs and started no run, and nothing here
+      # said so. A run the dispatcher started is its own proof that the timer works, so
+      # this asks the API only on a run it did not start, and `Tools/check-dispatcher.py`
+      # prints `stalled: ` when the newest dispatch is older than three hours — twelve
+      # slots of its fifteen minutes — and `state: ` for whether this run could judge.
+      # A press of **Run workflow** and a drill create the same event as the Worker's
+      # dispatch, and GitHub records no account on it, so one run inside the bound clears
+      # nothing: a clear needs two, which is a clock asking every fifteen minutes and not
+      # one press. On 2026-12-12 a drill's two-minute-old press closed a 44.6h finding.
+      - name: Judge whether the dispatcher is still starting this workflow
+        if: ${{ github.event_name != 'workflow_dispatch' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -o pipefail
+          python3 Tools/check-dispatcher.py 2>&1 | tee dispatcher-watch.log
+
+      # The finding step's filing branch is the one a settled `main` never reaches, so it
+      # carries a drill of its own: this stages the log that step reads, after the read and
+      # with no failure. A dispatch-only input, and the read above is skipped on it, since
+      # a dispatch could not judge the timer that a dispatch created.
+      - name: Stage a stopped dispatcher for the issue step
+        if: ${{ inputs.simulate_dispatcher }}
+        run: |
+          # canned dispatcher stall: this line is staged, not read from the Actions API
+          printf 'stalled: canned dispatcher stall: this line was asked for with workflow_dispatch, no dispatch was read, and no timer was judged\nstate: complete\n' > dispatcher-watch.log
+
+      # One issue, found by its title, and the body replaced rather than commented on: the
+      # finding is the age of a dispatch, so an issue open for hours would otherwise name a
+      # dispatch that has long been superseded. A run that finds the timer on time closes
+      # it, and an answer that could not be read leaves it open, because that is not a
+      # clear. A drill files under a title of its own, chosen before the lookup, so canned
+      # output never replaces the body of a real finding.
+      #
+      # Which of the three happens, and every sentence each one files, is decided in
+      # `Tools/dispatcher-issue.sh`, so `Tools/test_dispatcher_issue.py` runs all three
+      # branches on every `Tools/run-tests.py` run: a stop cannot be staged on a settled
+      # repository, so the filing branch used to run only when a real stop happened. The
+      # script writes the body and the two comments to files and prints that plan, and this
+      # step is left with the `gh` calls it cannot make.
+      - name: File or close the dispatcher issue
+        if: ${{ success() && (github.event_name != 'workflow_dispatch' || inputs.simulate_dispatcher) }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          DISPATCH_ISSUE: 'Main health: the dispatcher has stopped starting the audit'
+          DISPATCH_DRILL_ISSUE: 'Main health: a drill of the dispatcher issue step (nothing was read)'
+        run: |
+          set -o errexit
+          # The lookups below pipe `gh` into `head`, and a pipeline reports the status of
+          # its last command: without pipefail a failed lookup reads as "no issue", so this
+          # step would file a second one instead of replacing the first.
+          set -o pipefail
+          run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          # The same read the closer makes, and for the same reason: the close the plan asks
+          # for happens only when no newer run has written on the issue.
+          run_id=${{ github.run_id }}
+          read_runs() {
+            issue_body=$(gh issue view "$1" --json body --jq '.body')
+            issue_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[].body')
+            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+          }
+          plan=$(sh Tools/dispatcher-issue.sh \
+            --log dispatcher-watch.log \
+            --run-url "$run_url" \
+            --drill "${{ inputs.simulate_dispatcher }}" \
+            --body dispatcher-issue.md \
+            --comment dispatcher-issue-comment.md \
+            --cleanup dispatcher-issue-cleanup.md)
+          action=$(printf '%s\n' "$plan" | sed -n 's/^action: //p')
+          title=$(printf '%s\n' "$plan" | sed -n 's/^title: //p')
+          cleanup=$(printf '%s\n' "$plan" | sed -n 's/^cleanup: //p')
+          notice=$(printf '%s\n' "$plan" | sed -n 's/^notice: //p')
+          # The title is chosen before the lookup, which is what names the issue: a drill
+          # files under its own, so canned text never replaces a real finding's body. A
+          # scheduled or pushed run carries no inputs, so it can only choose the real one.
+          if [ "$title" = 'drill' ]; then
+            DISPATCH_ISSUE="$DISPATCH_DRILL_ISSUE"
+          fi
+          # The listing answers with the 30 newest issues unless it is told otherwise, so
+          # an issue open since the first failure would fall off that page and read as
+          # missing: the limit is far past any list this repository is likely to hold.
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DISPATCH_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
+          case $action in
+            file)
+              if [ -n "$number" ]; then
+                gh issue edit "$number" --body-file dispatcher-issue.md
+              else
+                gh issue create --title "$DISPATCH_ISSUE" --body-file dispatcher-issue.md
+              fi
+              ;;
+            close)
+              if [ -n "$number" ]; then
+                read_runs "$number"
+                if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+                  printf 'run %s reported on issue #%s after this pass started, so it stays open\n' "$reported" "$number"
+                else
+                  gh issue close "$number" --comment "$(cat dispatcher-issue-comment.md)"
+                fi
+              fi
+              ;;
+            keep)
+              if [ -n "$number" ]; then
+                echo "::notice::$notice"
+              fi
+              ;;
+            *)
+              # The script prints one of the three on every run, so anything else is a
+              # workflow bug rather than a state to report: name it and fail, rather than
+              # leave a stopped timer filed by nothing.
+              echo "::error::Tools/dispatcher-issue.sh printed no action"
+              exit 1
+              ;;
+          esac
+          # A drill's issue is closed by the next run that is not a drill, so one left
+          # behind does not read as a timer nobody repaired. The lookup is the same one, by
+          # the drill title, and this is the step's second use of it.
+          if [ "$cleanup" = 'yes' ]; then
+            DISPATCH_ISSUE="$DISPATCH_DRILL_ISSUE"
+            number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DISPATCH_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
+            if [ -n "$number" ]; then
+              read_runs "$number"
+              if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+                printf 'run %s reported on the drill issue #%s after this pass started, so it stays open\n' "$reported" "$number"
+              else
+                gh issue close "$number" --comment "$(cat dispatcher-issue-cleanup.md)"
+              fi
             fi
           fi

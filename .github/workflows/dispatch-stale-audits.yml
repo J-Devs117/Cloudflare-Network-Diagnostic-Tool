@@ -19,7 +19,7 @@ on:
     # stale line asked for. Lowering it is how a hand dispatch can reach the rest of the
     # repair while every audit is fresh — at `0` each one is stale, so the dedupe lookup
     # and the dispatch POST run instead of the fresh line they never reach otherwise.
-    # What it spends is the freshness it proves: at `0` all four are started, and each
+    # What it spends is the freshness it proves: at `0` all five are started, and each
     # success starts its 36 hours again, so a fault appearing in that window is not
     # reported until the drill's own successes pass the bound a default press and
     # `Validate` use. The script refuses a bound below its own while an audit is already
@@ -33,14 +33,14 @@ on:
         default: '36'
 
 # Two presses at once would each read the dedupe lookup before either had dispatched, so
-# both would start the same four runs and the one issue would get a second comment for a
+# both would start the same five runs and the one issue would get a second comment for a
 # fault already reported. Every press shares this group instead of keying on
 # `github.run_id`: the second waits for the first, and its lookup then skips each run the
 # first started that is still queued or working. An audit whose run concluded while the
 # second waited is not skipped — main-health finished in nine seconds during the drill,
 # and the press behind it started it again — so the group narrows the overlap to the runs
 # still held, not to none. `cancel-in-progress` stays false — a
-# press stopped midway would leave some of the four started and the rest stale — and a
+# press stopped midway would leave some of the five started and the rest stale — and a
 # press that arrives while another waits replaces it, which costs only the click that
 # would have dispatched nothing the running press is not already dispatching. This is the
 # one group in the repository not keyed on `github.run_id`, and the rule says so.

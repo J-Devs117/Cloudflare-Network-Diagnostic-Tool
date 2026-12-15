@@ -16,13 +16,15 @@ the block outline it serves beside that text, and the revision it shows — and 
 artifact, the revision, the record's own sha256, the day of the read and the outline's own
 sha256. The outline is written with its digest for the same reason the record is: the guard
 reads it on every run, and a file nobody pinned is a block list that can be edited alone. The
-record is written byte for byte, so its character count is the app's
-`totalChars`; the copy is the body with the trailing blank lines dropped and one final
-newline, which is the shape the runbook has. The guard is then run on what was written — the
-copies, the pin and the committed outline, with the live read and its revision — so the run
-`ci.yml` makes on every commit is the one this command just passed; a pin the guard refuses
-is put back, and the tree is read before anything is written and restored on a failure, so
-a refused command leaves what was there.
+record is written byte for byte, so it holds the app's own characters; the app's `totalChars`
+is not their count, since it counts UTF-16 code units and a character past `U+FFFF` takes two
+of them — the `🪵` marker in the 2026-12-10 build log is one, so the app's number there is
+one more than the record's characters. The copy is the body with the trailing blank lines
+dropped and one final newline, which is the shape the runbook has. The guard is then run on
+what was written — the copies, the pin and the committed outline, with the live read and its
+revision — so the run `ci.yml` makes on every commit is the one this command just passed; a
+pin the guard refuses is put back, and the tree is read before anything is written and
+restored on a failure, so a refused command leaves what was there.
 
 The seal and state rules are the guard's own, loaded from it rather than written again: this
 tool writes the files that guard judges, and a second reader of a seal line or of the
@@ -262,8 +264,9 @@ def pin(root=ROOT, served=None, outline=None, revision=None, artifact=None, reco
     print(
         f"ok pinned revision {revision}, artifact {chosen}: {DOC} is "
         f"{len(writes[DOC].decode('utf-8').splitlines())} lines, {RECORD} is "
-        f"{len(text)} chars with {len(sealed)} seal(s), sha256 {digest[:12]}, "
-        f"recorded {day}"
+        f"{len(text):,} chars (the app's totalChars "
+        f"{len(text.encode('utf-16-le')) // 2:,}), {len(sealed)} seal(s), "
+        f"sha256 {digest[:12]}, recorded {day}"
     )
     return 0
 

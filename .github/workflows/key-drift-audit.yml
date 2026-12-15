@@ -1,0 +1,255 @@
+name: Workflow key audit
+
+# `Tools/check-workflows.py` hard-codes the events `on:` may name, the filter each event
+# reads, the entries a dispatch or a called workflow declares, and the keys a job's
+# `strategy` reads. Those four sets are a copy of GitHub's own lists, and a copy goes stale
+# in the one direction nothing here tests: GitHub adds a key, the rule does not know it, and
+# a valid workflow stops at a required check with nothing in the tree to say why. So this
+# reads the runner's own schema, `actions/runner`'s `workflow-v1.0.json`, at a pinned
+# commit, takes the four sets from that file, and compares them with the rule's and with
+# the reading recorded in `docs/Workflow-Keys.state`. A set that grew is the failure this
+# audit exists for. A key the rule accepts and the schema does not list is printed and does
+# not fail the run, since a wider set never fails a key GitHub reads.
+#
+# Scheduled rather than a job in ci.yml for the network: the schema is fetched, so the
+# check cannot run in `Validate`, which reads nothing outside the repository. The token is
+# passed for the same reason pin-audit.yml's is: a fetch refused under the unauthenticated
+# quota reads like a schema that could not be compared, and the audit's own issue is filed
+# with the same token.
+#
+# A scheduled run that fails is a red row in a list nobody is watching, so a failure is
+# also written where it will be seen: one issue, kept open and refreshed with each new
+# failure rather than a fresh issue per run, carrying the `FAIL` lines the audit printed.
+# That is why this workflow asks for `issues: write` alongside a read-only checkout.
+#
+# The issue names how the run that filed it was started — a merge, the schedule, or a
+# hand dispatch — rather than calling all three scheduled: a push to `main` and a dispatch
+# file the same issue the cron does, and a reader told "scheduled" acts on a run whose slot
+# may never have fired. The sentence takes its word from `github.event_name` through one
+# `trigger` value, and `Tools/check-workflows.py` holds both the mapping and the claim to it.
+#
+# The issue steps are the half of this workflow a passing run never reaches, and a real
+# fault is the wrong way to try them: a difference is only reported when GitHub's schema
+# moved under the rule, which is not something to stage on purpose. A dispatch can
+# therefore ask for a canned failure instead — `simulate_failure`, a boolean that defaults
+# to false and that nothing but a dispatch can set — which writes one `FAIL` line to the
+# log the reporter reads and fails the job. The reporter asks that input before it claims
+# anything, so a drilled issue says on its first line that no schema was read, and the next
+# clean run closes it.
+on:
+  # A merge to `main` refreshes the audit as well as the daily cron does. A scheduled run
+  # is dropped whenever the dispatcher skips its slot, most of them here, and the run that
+  # reads this audit's last success (`Tools/check-audit-runs.py`, in the required `Validate`
+  # job) goes red when that success is more than a day and a half old, so a skipped slot
+  # must not be the only thing that keeps it fresh. The same trigger is on
+  # `main-health-audit.yml`.
+  push:
+    branches: [ main ]
+  # 05:19 UTC daily, off the hour: GitHub starts scheduled runs late under load, and this
+  # minute is clear of the daily crons the other files already hold — 05:13, 05:17 and
+  # 05:23 at this hour, 06:27 and 06:43 in the next one, 07:26 after them. The two that
+  # run weekly hold 21:37 on a Friday and 02:00 on a Sunday.
+  schedule:
+    - cron: '19 5 * * *'
+  workflow_dispatch:
+    inputs:
+      simulate_failure:
+        description: 'Drill the issue steps: fail with canned output, skip the schema'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  audit:
+    name: Audit the key sets against the schema
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # One title for both issue steps. Each finds the issue by it, and by the account that
+      # filed it, so a second copy in a step could drift by a character and leave the closer
+      # with nothing to find. The author is `github-actions[bot]`, which is who both steps
+      # write as: a participant can file an issue with this title, and neither step may
+      # comment on it or close it as if the audit had filed it.
+      AUDIT_ISSUE: 'Workflow key audit: a key the schema reads is missing from the rule'
+      # A drill exercises the issue steps, not the fault they report: with one title, a
+      # `simulate_failure` dispatch while a set really had grown commented its canned body
+      # onto the issue that finding is reported in. So a drill files under a title of its
+      # own, chosen in the step below before it looks the issue up.
+      AUDIT_DRILL_ISSUE: 'Workflow key audit: a drill of the audit issue steps (nothing was judged)'
+    # No concurrency group: a dispatch and a scheduled run are not two attempts at one
+    # commit, and neither cancels the other.
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      # The drill goes first so that it fails the job on its own terms: the audit step
+      # below is skipped on that run, no schema is fetched, and the reporter runs because
+      # this step failed. It writes the same file the audit step writes, with the one line
+      # the reporter counts, and says in that line that the failure was asked for.
+      - name: Simulate a failed audit
+        if: ${{ inputs.simulate_failure }}
+        run: |
+          printf 'FAIL: canned key-audit drill: this failure was asked for with workflow_dispatch (simulate_failure), not found by the audit; no schema was read and no key was compared\n' > key-audit.log
+          exit 1
+
+      # Tools/check-workflow-keys.py needs nothing installed, so there is nothing to
+      # install first. The output is kept for the next step, which only runs when this one
+      # fails.
+      - name: Audit the four key sets against the schema
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -o pipefail
+          python Tools/check-workflow-keys.py 2>&1 | tee key-audit.log
+
+      - name: Open or refresh the audit issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # A failed checkout leaves no `origin`, so `gh` has no repository to infer: name it
+          # from the context, which resolves whether or not the checkout step ever ran, or a
+          # failure ahead of the audit would write a body and file nothing.
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -o errexit
+          # The issue lookup below pipes `gh` into `head`, and a pipeline reports the status
+          # of its last command: without pipefail a failed lookup reads as "no issue", so
+          # this step would file a second issue instead of commenting on one.
+          set -o pipefail
+          # The listing answers with the 30 newest issues unless it is told otherwise, so
+          # the audit issue — open since the first failure — is the first to fall off that
+          # page as the list fills: the lookup would read it as missing and file a second
+          # one. The limit is far past any list this repository is likely to hold.
+          run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          # The audit may never have run: a failed checkout or setup-python fails this job
+          # with no log at all, and reading a missing file would kill this step under
+          # errexit, filing nothing for the failure that most needs reporting.
+          output=$(cat key-audit.log 2>/dev/null || true)
+          failures=$(printf '%s\n' "$output" | grep '^FAIL' || true)
+          count=$(printf '%s\n' "$failures" | grep -c '^FAIL' || true)
+          # The issue names the trigger this run actually had, so a merge and a hand dispatch
+          # are not reported as a scheduled failure: the three triggers are read from
+          # `github.event_name`, and any other event says its own name rather than borrowing
+          # one of theirs.
+          trigger=$(case "${{ github.event_name }}" in
+            schedule) printf 'scheduled' ;;
+            push) printf 'push-triggered' ;;
+            workflow_dispatch) printf 'dispatch-triggered' ;;
+            *) printf '%s-triggered' "${{ github.event_name }}" ;;
+          esac)
+          # A drilled run is not a fault, so it must not read like one: this branch comes
+          # first, before any branch that claims the audit found something, and says that
+          # nothing was checked. The input is empty on a scheduled run, so neither claim
+          # below is ever reached by one.
+          if [ "${{ inputs.simulate_failure }}" = 'true' ]; then
+            opening=$(printf 'The key audit was drilled on run %s by workflow_dispatch (simulate_failure). No schema was read, so no key was compared and nothing is wrong with the rule: this issue exists to exercise these steps, and the next run without the input closes it.' "$run_url")
+            detail=$failures
+            closing='This run asked for the drill by setting simulate_failure, so there is nothing to fix. The next run without it closes this issue.'
+          elif [ -z "$output" ]; then
+            opening=$(printf 'The %s key audit failed on run %s before it printed anything, so it stopped in a step ahead of the audit and no key was compared.' "$trigger" "$run_url")
+            detail='no audit output: the job failed before the audit step ran'
+            closing='The failure is in a step ahead of the audit, so the run log names it: checkout, setup-python or the workflow itself.'
+          elif [ "$count" = '0' ]; then
+            opening=$(printf 'The %s key audit failed on run %s before it could compare every set; the tail of its output is below.' "$trigger" "$run_url")
+            detail=$(printf '%s\n' "$output" | tail -20)
+            closing='The audit stopped without naming a difference, so the run log and the output above are where the cause is.'
+          else
+            opening=$(printf 'The %s key audit failed on run %s: %s difference(s) between the schema and the rule.' "$trigger" "$run_url" "$count")
+            detail=$failures
+            closing='Each line names a set and the keys that disagree. A key the schema reads and the rule does not accept is the one that fails a valid workflow: add it to the tuple in Tools/check-workflows.py, pin it in Tools/test_check_workflows.py, record the new reading in docs/Workflow-Keys.state, then re-run the audit with workflow_dispatch. A key the rule accepts and the schema does not list is printed as a note and is not counted here.'
+          fi
+          # GitHub refuses a body past 65,536 characters with a 422 and files nothing, and
+          # the log quoted above is the one input whose size nobody controls: a single line
+          # can hold a whole HTTP response. The cap keeps the first lines, each cut to a
+          # width, and says what it left out. It is read from the tree, which a failed
+          # checkout may not have — and with no checkout there is no log either, so the body
+          # is already fixed wording and needs no cap.
+          if [ -f Tools/cap-issue-body.sh ]; then
+            detail=$(printf '%s\n' "$detail" | sh Tools/cap-issue-body.sh)
+          fi
+          {
+            printf '%s\n\n' "$opening"
+            printf '%s\n' "$detail" | sed 's/^/    /'
+            printf '\n%s\n' "$closing"
+          } > key-audit-issue.md
+          # A drill is not a fault, and this step is the one a fault reaches: a drilled run
+          # looks the drill's issue up instead, so it never adds its canned body to the
+          # issue a real finding is reported in. The input is empty on a scheduled or
+          # pushed run, so the real title is the only one those can choose.
+          if [ "${{ inputs.simulate_failure }}" = 'true' ]; then
+            AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
+          fi
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body-file key-audit-issue.md
+          else
+            gh issue create --title "$AUDIT_ISSUE" --body-file key-audit-issue.md
+          fi
+
+      # An issue that outlives its fault is noise nobody re-reads, so a passing run closes
+      # it. The title is the one the failure step searches for, so the next failure opens
+      # the issue again instead of commenting on a closed one.
+      - name: Close the audit issue when the audit passes
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -o errexit
+          # `head` is the last command of the pipeline, so on its own it decides the
+          # pipeline's status: a refused or failed lookup would look like "no issue open",
+          # the step would exit 0, and the issue would stay open over a fault already
+          # fixed. pipefail makes that failure the step's own.
+          set -o pipefail
+          # A pass proves only its own checkout. An older run on `main` can finish after a
+          # newer one has reported a failure, and closing here would take that report away:
+          # every body and comment this workflow writes names the run that wrote it, and a
+          # run id only grows, so the newest id the issue names says whether anything was
+          # written since this run started. The comments are paged through rather than read
+          # from `gh issue view`, which answers with the first hundred: the newest report in
+          # a long thread is the last one. A read that fails stops the step, because an issue
+          # this step cannot read is not one it may close.
+          # This run's own id, kept in a shell variable: a comparison against the
+          # expression itself reads to shellcheck as an invalid number, and an unquoted
+          # expansion there is the one place this step could compare the wrong thing.
+          run_id=${{ github.run_id }}
+          read_runs() {
+            body=$(gh issue view "$1" --json body --jq '.body')
+            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[].body')
+            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+          }
+          # The lookup reads the same page: without a limit of its own, `gh` answers with
+          # the 30 newest issues, the audit issue falls off that page, and this step closes
+          # nothing while staying green.
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
+          if [ -n "$number" ]; then
+            read_runs "$number"
+            if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+              printf 'run %s reported on issue #%s after this pass started, so the issue stays open\n' "$reported" "$number"
+            else
+              gh issue close "$number" --comment "The key audit passes again as of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, so the four sets agree with the schema at the pinned commit and with the record. The next failure opens this again."
+            fi
+          fi
+          # A drill's issue is closed by a later passing run: a failure drill that nothing
+          # followed would otherwise leave it open, and nothing would read it again. The
+          # same lookup by the drill title, which is this step's second, and the same read of
+          # the newest report: an issue a newer run has written on stays open here too.
+          AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
+          if [ -n "$number" ]; then
+            read_runs "$number"
+            if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+              printf 'run %s reported on the drill issue #%s after this pass started, so it stays open\n' "$reported" "$number"
+            else
+              gh issue close "$number" --comment "A drill's issue is closed by a later passing run: the key audit passed on run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, and the drill that filed this asked for a failure rather than finding one."
+            fi
+          fi
