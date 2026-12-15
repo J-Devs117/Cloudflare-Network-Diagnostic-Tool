@@ -71,8 +71,16 @@ jobs:
       # the issue that finding is reported in. So a drill files under a title of its
       # own, chosen in the step below before it looks the issue up.
       AUDIT_DRILL_ISSUE: 'Pin audit: a drill of the audit issue steps (nothing was judged)'
-    # No concurrency group: a dispatch and a scheduled run are not two attempts at one
-    # commit, and neither cancels the other.
+    # The issue steps read the open body, compare its failure marker, and replace it in
+    # place; GitHub has no conditional edit. Serializing the job keeps two overlapping runs
+    # from reading the same older body and letting the older edit replace a newer finding's
+    # marker, and `queue: max` retains pending runs instead of letting a later dispatch,
+    # push or cron replace them. The job writes both the real and the drill title, so one
+    # group covers both and the pending queue keeps both kinds of report.
+    concurrency:
+      group: pin-audit-issue
+      cancel-in-progress: false
+      queue: max
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

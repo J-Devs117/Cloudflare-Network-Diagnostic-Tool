@@ -1,10 +1,12 @@
 name: Verify release audit
 
-# Tools/check-verify-release.py asks GitHub for every published release and for the
-# `verify-release.yml` runs created after each one was published, so it needs the API and a
+# Tools/check-verify-release.py asks GitHub for every published release, for the
+# `verify-release.yml` runs created after each one was published, and for a non-success
+# run's jobs when both verification jobs may still have passed, so it needs the API and a
 # token and cannot run in `Validate`: the workflow shapes are checked offline there, and the
 # question this asks — whether the bytes a release serves were ever verified — is answered
-# here.
+# here. A run whose workflow failed or was cancelled after both verification jobs passed
+# still counts as verified; a failed jobs read fails the audit closed.
 #
 # Scheduled rather than a job in ci.yml for the same two reasons the pin audit gives. The
 # token: `Validate` runs with the workflow's `GITHUB_TOKEN`, whose unauthenticated quota is
@@ -68,9 +70,10 @@ on:
 permissions:
   contents: read
   issues: write
-  # Listing a workflow's runs is a read of the Actions API, refused without this scope: the
-  # audit would fail every run with `HTTP 403` and file an issue saying no release could be
-  # read, which is the one failure that hides the releases it exists to judge.
+  # Listing a workflow's runs and their jobs is a read of the Actions API, refused without
+  # this scope: the audit would fail every run with `HTTP 403` and file an issue saying no
+  # release could be read, which is the one failure that hides the releases it exists to
+  # judge.
   actions: read
 
 jobs:

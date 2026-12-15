@@ -582,6 +582,9 @@ ENTRY_KEYS = {
 # A `strategy` mapping reads these three. A `matrix` axis is the caller's own name, so the
 # matrix is not walked; a misspelled `matrix` gives a run with no axis at all.
 STRATEGY_KEYS = ("fail-fast", "matrix", "max-parallel")
+# A `concurrency` mapping reads `group`, `cancel-in-progress` and GitHub's optional
+# `queue` pending-slot mode. A key outside these is dropped, as at every other level.
+CONCURRENCY_KEYS = ("cancel-in-progress", "group", "queue")
 
 RELEASE_WORKFLOW = "release.yml"
 VERIFY_WORKFLOW = "verify-release.yml"
@@ -619,6 +622,13 @@ REPORT_CLAIM = "failed on run"
 # again.
 VERIFY_AUDIT_WORKFLOW = "verify-release-audit.yml"
 VERIFY_AUDIT_SCRIPT = "Tools/check-verify-release.py"
+# The verification jobs' names as the jobs API reports them. The release audit reads these
+# two jobs' conclusions instead of the workflow's conclusion, so a renamed job would make
+# verified bytes look unverified. The workflow rule and the audit's self-test pin both.
+VERIFY_RELEASE_JOBS = {
+    "verify": "Verify published assets",
+    "verify-windows": "Verify published assets (Windows)",
+}
 # The workflow whose jobs report the checks `main` requires besides the pin review, and
 # those checks: a matrix job's `name:` with the leg filled in, and — for the job that calls
 # the shared workflow — the called job's name in front. A leg renamed or dropped, or a job
@@ -660,17 +670,25 @@ RULESET_AUDIT_SCRIPT = "Tools/check-ruleset.py"
 # copies need one check that asks the schema rather than the tree.
 KEY_AUDIT_WORKFLOW = "key-drift-audit.yml"
 KEY_AUDIT_SCRIPT = "Tools/check-workflow-keys.py"
+# The third scheduled audit: the checks required on `main`, judged against its tip, which
+# no other run watches once a pull request has merged.
+MAIN_HEALTH_WORKFLOW = "main-health-audit.yml"
+MAIN_HEALTH_SCRIPT = "Tools/check-main-health.py"
 # The scheduled audits whose failure reporter replaces the issue body in place. Their
-# audit job serializes per effective issue title with cancel-in-progress: false, so two
-# runs cannot both read the same body and let the older edit replace newer findings, and
-# a drill waits in its own group instead of replacing a pending real audit; GitHub has no
-# conditional issue edit and keeps only one pending job per group. The group name is the
-# audit's base name followed by `-drill` or `-real`, selected by whether any drill input
-# is true.
+# audit job serializes with cancel-in-progress: false, so two runs cannot both read the
+# same body and let the older edit replace newer findings. GitHub has no conditional issue
+# edit and keeps only one pending job per group unless `queue: max` is set. The ruleset and
+# verify-release audits split real and drill runs by effective issue title, using every
+# drill input; pin and main-health keep one group for the whole job, because pin writes a
+# real and a drill title and main-health writes several titles in one job, and retain
+# pending runs with `queue: max` instead of letting a newer run replace them.
 ISSUE_BODY_JOB_GROUPS = {
+    AUDIT_WORKFLOW: "pin-audit-issue",
     RULESET_AUDIT_WORKFLOW: "ruleset-audit-issue",
+    MAIN_HEALTH_WORKFLOW: "main-health-audit-issue",
     VERIFY_AUDIT_WORKFLOW: "verify-release-audit-issue",
 }
+ISSUE_BODY_QUEUE_AUDITS = (AUDIT_WORKFLOW, MAIN_HEALTH_WORKFLOW)
 
 
 def audit_drill_inputs(audit):
@@ -696,16 +714,14 @@ def issue_body_group(audit):
     base = ISSUE_BODY_JOB_GROUPS.get(audit["workflow"])
     if base is None:
         return None
+    if audit["workflow"] in ISSUE_BODY_QUEUE_AUDITS:
+        return base
     names = audit_drill_inputs(audit)
     if not names:
         return base
     tests = [f"inputs.{name}" for name in names]
     condition = tests[0] if len(tests) == 1 else "(" + " || ".join(tests) + ")"
     return base + "-${{ " + condition + " && 'drill' || 'real' }}"
-# The third scheduled audit: the checks required on `main`, judged against its tip, which
-# no other run watches once a pull request has merged.
-MAIN_HEALTH_WORKFLOW = "main-health-audit.yml"
-MAIN_HEALTH_SCRIPT = "Tools/check-main-health.py"
 # The dispatcher watch's issue step, held through the Tools script that composes it. The
 # timer is a Cloudflare Worker outside this repository, so a timer that stopped leaves
 # nothing in the tree to read: this step is the only thing that says so, and its body is
@@ -1650,17 +1666,45 @@ def issue_miss_logins(title, *, json_title=None):
 ISSUE_MISS_LOGINS = issue_miss_logins(AUDIT_TITLE)
 # The release verifier's title includes input from the dispatch or release event.
 RELEASE_TITLE_JSON = """title_json=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')"""
-RELEASE_ISSUE_LOOKUP = issue_lookup(AUDIT_TITLE, json_title="title_json")
-RELEASE_CLOSED_ISSUE_LOOKUP = RELEASE_ISSUE_LOOKUP.replace(
-    "--state open", "--state closed", 1
+# The release issue steps enumerate every issue in each state through the REST API with
+# `gh api --paginate`, not `gh issue list --limit 1000`: a repository with more than 1,000
+# open or closed issues can push a matching tag issue outside that window, and the
+# reconciliation then misses a newer failure on a closed predecessor and closes its open
+# successor. The REST endpoint returns pull requests too, so the jq filter drops them; the
+# author filter names the same three app logins as the other audits.
+ISSUE_API_AUTHOR = (
+    '(.user.login == \\"github-actions[bot]\\" '
+    'or .user.login == \\"app/github-actions\\" '
+    'or .user.login == \\"github-actions\\")'
 )
-RELEASE_OPEN_NUMBERS = RELEASE_ISSUE_LOOKUP.replace(
-    "number=$(gh issue list", "open_numbers=$(gh issue list", 1
-).replace(" | head -1)", ")", 1)
-RELEASE_CLOSED_NUMBERS = RELEASE_CLOSED_ISSUE_LOOKUP.replace(
-    "number=$(gh issue list", "closed_numbers=$(gh issue list", 1
-).replace(" | head -1)", ")", 1)
-RELEASE_ISSUE_MISS_LOGINS = issue_miss_logins(AUDIT_TITLE, json_title="title_json")
+
+
+def release_issue_command(state, variable):
+    """One paginated REST read of every app-authored issue in `state`."""
+    return (
+        f'{variable}=$(gh api --paginate '
+        f'"repos/$GH_REPO/issues?state={state}&per_page=100" '
+        '--jq ".[] | select(.title == $title_json and .pull_request == null and '
+        + ISSUE_API_AUTHOR + ') | .number"'
+    )
+
+
+RELEASE_ISSUE_LOOKUP = release_issue_command("open", "number") + " | sed -n '1p')"
+RELEASE_CLOSED_ISSUE_LOOKUP = release_issue_command("closed", "number") + " | sed -n '1p')"
+RELEASE_OPEN_NUMBERS = release_issue_command("open", "open_numbers") + ")"
+RELEASE_CLOSED_NUMBERS = release_issue_command("closed", "closed_numbers") + ")"
+RELEASE_ISSUE_MISS_LOGINS = (
+    'if [ -z "$number" ]; then '
+    'if titled=$(gh api --paginate "repos/$GH_REPO/issues?state=open&per_page=100" '
+    '--jq ".[] | select(.title == $title_json) '
+    '| \\"#\\(.number) by \\(.user.login // \\"no author\\")\\"" | sed -n \'1p\'); then '
+    "if [ -n \"$titled\" ]; then printf 'an open issue has the title the lookup "
+    "searched for: %s, and the author test dropped it\\n' \"$titled\"; "
+    "else printf 'no open issue has the title the lookup searched for: %s\\n' "
+    '"${' + AUDIT_TITLE + '//##\\[/##%5B}"; fi; '
+    "else printf 'the issue listing failed, so this step cannot explain the miss\\n'; "
+    "fi; fi"
+)
 RELEASE_RUN_ATTEMPT = "${{ github.run_attempt }}"
 RELEASE_REPORT_MARKER_FORMAT = "<!-- failure-report: %s attempt=%s -->"
 RELEASE_RESOLUTION_MARKER_FORMAT = "<!-- resolution: %s attempt=%s -->"
@@ -2584,6 +2628,32 @@ def check_keys(label, data):
     """
     before = len(problems)
     checked = 0
+
+    def concurrency_keys(where, block):
+        nonlocal checked
+        if not isinstance(block, dict):
+            return
+        for key in block:
+            checked += 1
+            if key_name(key) not in CONCURRENCY_KEYS:
+                fail(
+                    f"{label}: {where} writes the concurrency key {key_name(key)!r}, "
+                    f"which GitHub does not read ({', '.join(CONCURRENCY_KEYS)}); the "
+                    "setting is dropped and the concurrency block reaches GitHub without it"
+                )
+        queue = block.get("queue")
+        if queue is not None and queue not in ("single", "max"):
+            fail(
+                f"{label}: {where} sets concurrency.queue to {queue!r}; GitHub accepts "
+                "only `single` (one pending job) or `max` (up to 100 pending jobs)"
+            )
+        if queue == "max" and block.get("cancel-in-progress") is True:
+            fail(
+                f"{label}: {where} combines concurrency `queue: max` with "
+                "`cancel-in-progress: true`; GitHub refuses the workflow because the two "
+                "settings describe conflicting behavior"
+            )
+
     for key in data:
         checked += 1
         if key_name(key) not in WORKFLOW_KEYS:
@@ -2592,6 +2662,7 @@ def check_keys(label, data):
                 "in a workflow; the file parses and the run starts without it, so a step "
                 "written there never runs — move it under jobs.<id>.steps"
             )
+    concurrency_keys("the top-level concurrency mapping", data.get("concurrency"))
     jobs = data.get("jobs")
     entries = (jobs or {}).items() if isinstance(jobs, dict) else ()
     for job_id, job in entries:
@@ -2605,6 +2676,7 @@ def check_keys(label, data):
                     "GitHub does not read in a job; the file parses and the setting "
                     "under it never applies"
                 )
+        concurrency_keys(f"job {job_id!r} concurrency", job.get("concurrency"))
         strategy = job.get("strategy")
         for key in strategy if isinstance(strategy, dict) else ():
             checked += 1
@@ -3279,9 +3351,13 @@ def check_verify_report(label, data):
     a log nobody reads; a step without `GH_TOKEN` or `GH_REPO`, the second being
     what files the failure of a checkout, the very case that has no `origin`; a body
     naming the tag but neither asset; one that hashes nothing, so it cannot say where the
-    digest diverged;     a lookup through `gh issue list | head -1` without pipefail, which
+    digest diverged;     a paginated lookup piped through `sed` without pipefail, which
     files a second issue; an uncapped body GitHub refuses with a 422; and no closer, which
     leaves the issue open over a release that verifies again.
+
+    The two verification jobs must keep the names `VERIFY_RELEASE_JOBS` pins: the release
+    audit reads those names from the jobs API when a workflow run did not conclude
+    `success`, and a rename would make verified bytes read as unchecked.
 
     The title carries the tag, so one release's failure files a report of its own and a
     pass on another release cannot close it. The reconcile job runs only after the report
@@ -3319,6 +3395,19 @@ def check_verify_report(label, data):
     jobs = data.get("jobs")
     if not isinstance(jobs, dict) or not jobs:
         return fail(f"{label} has no jobs mapping")
+    for job_id, expected_name in VERIFY_RELEASE_JOBS.items():
+        entry = jobs.get(job_id)
+        if not isinstance(entry, dict):
+            return fail(
+                f"{label}: has no {job_id!r} job; the release audit reads both "
+                "verification job names from the jobs API to confirm the bytes were checked"
+            )
+        if entry.get("name") != expected_name:
+            return fail(
+                f"{label}: job {job_id!r} is named {entry.get('name')!r}; the release "
+                f"audit reads {expected_name!r} from the jobs API, so a rename makes both "
+                "verification jobs look unrun and reports verified bytes as unchecked"
+            )
 
     filers, state_steps, record_steps = [], [], []
     for name, job in jobs.items():
@@ -3515,8 +3604,9 @@ def check_verify_report(label, data):
     if RELEASE_TITLE_JSON + "\n" + RELEASE_ISSUE_LOOKUP not in script:
         return fail(
             f"{label}: the step that files the issue does not read the issue through the "
-            f"one lookup pinned as `RELEASE_ISSUE_LOOKUP` (--limit 1000), so a full issue list "
-            "hides the report and a second issue is filed"
+            f"one paginated REST lookup pinned as `RELEASE_ISSUE_LOOKUP`, so an issue past "
+            "the first 1,000 issues or outside the newest page hides the report and a second "
+            "issue is filed"
         )
     # The lookup keeps only the logins the `github-actions` app renders as, because a
     # participant can file an issue under this title. A report filed as any other login
@@ -3601,8 +3691,9 @@ def check_verify_report(label, data):
     if RELEASE_TITLE_JSON + "\n" + RELEASE_ISSUE_LOOKUP not in recorded:
         return fail(
             f"{label}: the step that records the passing verification does not read the "
-            "open issue through the one lookup pinned as `RELEASE_ISSUE_LOOKUP` (--limit "
-            "1000), so a full issue list leaves the report unresolved"
+            "open issue through the one paginated REST lookup pinned as "
+            "`RELEASE_ISSUE_LOOKUP`, so an issue outside the first page or 1,000-issue "
+            "window leaves the report unresolved"
         )
     if (
         RELEASE_CLOSED_ISSUE_LOOKUP not in recorded
@@ -3682,6 +3773,13 @@ def check_verify_report(label, data):
             "`cancel-in-progress: false`, so a new reconciliation cancels one already "
             "changing the issue"
         )
+    if concurrency.get("queue") != "max":
+        return fail(
+            f"{label}: reconcile job '{reconcile_name}' does not set `queue: max`, so "
+            "GitHub keeps only one pending reconcile for a tag and a later same-tag run "
+            "replaces it, cancelling that workflow's verification conclusion; the job "
+            "must retain pending reconciles"
+        )
     reconcile_permissions = reconcile_job.get("permissions")
     if not isinstance(reconcile_permissions, dict) or reconcile_permissions.get("issues") != "write":
         return fail(
@@ -3732,8 +3830,9 @@ def check_verify_report(label, data):
     ):
         return fail(
             f"{label}: the reconcile step does not read every open and closed tag issue "
-            "through the author-filtered lookups with --limit 1000, so a same-title issue "
-            "from another author can be changed or a second tag issue is missed"
+            "through the paginated author-filtered REST lookups, so a matching issue "
+            "outside a bounded list can be missed or a same-title issue from another "
+            "author can be changed"
         )
     if (
         'body=$(gh issue view "$number" --json body --jq \'.body\') || exit 1'
@@ -4873,10 +4972,13 @@ past 65,536 characters is refused with a 422 that files nothing.
     leave its branch empty and write beside it.
 
     An audit whose failure reporter replaces the issue body in place must also set a
-    job-level concurrency group named by `ISSUE_BODY_JOB_GROUPS`, keyed on every drill
-    input so a drill waits in its own group instead of replacing a pending real audit,
-    with `cancel-in-progress: false`, so two overlapping runs cannot both read the same
-    body and let the older edit replace the newer findings.
+    job-level concurrency group named by `ISSUE_BODY_JOB_GROUPS`, with
+    `cancel-in-progress: false`, so two overlapping runs cannot both read the same body
+    and let the older edit replace the newer findings. Ruleset and verify-release split
+    their group by real and drill title using every drill input, so a drill cannot replace
+    a pending real audit. Pin and main-health keep one group for the whole job and set
+    `queue: max`, so GitHub retains pending runs instead of replacing the single pending
+    slot.
 
     Either way the body has to be written before it is posted, and the rule holds that
     on its own: every `--body-file` the reporter hands `gh` must name a file the same
@@ -4967,6 +5069,15 @@ past 65,536 characters is refused with a 422 that files nothing.
                     f"{label}: job {name!r} does not set `cancel-in-progress: false`, "
                     "so a newer run cancels an edit already in progress and can lose "
                     "the report it was writing"
+                )
+            elif (
+                audit["workflow"] in ISSUE_BODY_QUEUE_AUDITS
+                and concurrency.get("queue") != "max"
+            ):
+                fail(
+                    f"{label}: job {name!r} does not set `queue: max`, so GitHub keeps "
+                    "only one pending run and cancels it when a newer run queues; the "
+                    "replaced run never writes its report and its body marker is lost"
                 )
 
     invocation = audit_invocation(audit["script"])

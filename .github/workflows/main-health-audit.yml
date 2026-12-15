@@ -277,8 +277,16 @@ jobs:
       # issue of its own: under the real title a canned finding would read as a head nobody
       # fixed, and the staged clear beside it would close that false finding.
       PR_RUNS_DRILL_ISSUE: 'Main health: a drill of the pull-request issue step (nothing was read)'
-    # No concurrency group: a dispatch, a scheduled run and a push are not three attempts
-    # at one commit, and none of them should replace another while it waits.
+    # The issue steps read the open body, compare its failure marker, and replace it in
+    # place; GitHub has no conditional edit. One job writes the audit, deadline,
+    # pull-request and dispatcher titles, real and drill alike, so one group serializes
+    # every run and `queue: max` retains pending runs instead of letting a later push,
+    # schedule or dispatch replace them. `cancel-in-progress: false` keeps a running edit
+    # from being stopped after it read the body and before it wrote it.
+    concurrency:
+      group: main-health-audit-issue
+      cancel-in-progress: false
+      queue: max
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

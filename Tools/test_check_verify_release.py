@@ -80,11 +80,26 @@ def release(
 def run(created=LATER, conclusion="success", status="completed", number=9):
     """One verifier run as the API lists it."""
     return {
+        "id": number,
         "created_at": created,
         "conclusion": conclusion if status == "completed" else None,
         "status": status,
         "html_url": f"https://github.com/o/r/actions/runs/{number}",
     }
+
+
+def job(name, conclusion="success", status="completed"):
+    """One verifier job as the jobs API lists it."""
+    return {
+        "name": name,
+        "conclusion": conclusion if status == "completed" else None,
+        "status": status,
+    }
+
+
+def jobs(*entries):
+    """A `jobs` answer holding `entries`."""
+    return {"jobs": list(entries)}
 
 
 class Server:
@@ -155,7 +170,7 @@ class Accepted(Audit, unittest.TestCase):
             out,
         )
         self.assertIn(
-            "ok 1 published release(s) in o/r: each has a green verify-release.yml run "
+            "ok 1 published release(s) in o/r: each has a green verification run "
             "created after its publish",
             out,
         )
@@ -220,6 +235,78 @@ class Accepted(Audit, unittest.TestCase):
         self.assertEqual(0, status, err)
         self.assertIn("ok release v2.0.0-rc.1", out)
 
+    def test_both_verification_jobs_success_verify_a_failed_workflow_run(self):
+        status, out, err, _server = self.report(
+            [
+                ("/releases", releases(release())),
+                (
+                    "/actions/runs/12/jobs",
+                    jobs(
+                        job("Verify published assets"),
+                        job("Verify published assets (Windows)"),
+                    ),
+                ),
+                ("/runs", runs(run(LATER, "failure", number=12))),
+            ]
+        )
+
+        self.assertEqual(0, status, err)
+        self.assertEqual("", err)
+        self.assertIn(
+            "ok release v1.0.1: both verify-release.yml verification jobs concluded "
+            "success on https://github.com/o/r/actions/runs/12 (workflow concluded "
+            "failure; 2026-12-01T10:00:41Z, after the publish at 2026-12-01T10:00:00Z)",
+            out,
+        )
+
+    def test_both_verification_jobs_success_verify_a_cancelled_workflow_run(self):
+        status, out, err, _server = self.report(
+            [
+                ("/releases", releases(release())),
+                (
+                    "/actions/runs/13/jobs",
+                    jobs(
+                        job("Verify published assets (Windows)"),
+                        job("Verify published assets"),
+                    ),
+                ),
+                ("/runs", runs(run(LATER, "cancelled", number=13))),
+            ]
+        )
+
+        self.assertEqual(0, status, err)
+        self.assertIn("workflow concluded cancelled", out)
+
+    def test_a_successful_workflow_run_costs_no_jobs_read(self):
+        status, out, err, server = self.report(
+            [
+                ("/releases", releases(release())),
+                ("/runs", runs(run())),
+            ]
+        )
+
+        self.assertEqual(0, status, err)
+        self.assertIn("ok release v1.0.1", out)
+        self.assertFalse([path for path in server.asked if "/jobs" in path], server.asked)
+
+    def test_an_older_failed_run_costs_no_jobs_read_after_a_newer_success(self):
+        status, out, err, server = self.report(
+            [
+                ("/releases", releases(release())),
+                (
+                    "/runs",
+                    runs(
+                        run(LATER, "failure", number=9),
+                        run(RED_THEN_GREEN, "success", number=10),
+                    ),
+                ),
+            ]
+        )
+
+        self.assertEqual(0, status, err)
+        self.assertIn("actions/runs/10", out)
+        self.assertFalse([path for path in server.asked if "/jobs" in path], server.asked)
+
 
 class Refused(Audit, unittest.TestCase):
     """The releases that are not verified, and why the line says so."""
@@ -232,13 +319,13 @@ class Refused(Audit, unittest.TestCase):
         self.assertEqual(1, status)
         self.assertIn(
             "FAIL: release v1.0.1 (published 2026-12-01T10:00:00Z) has no green "
-            "verify-release.yml run created after it: no run of the verifier was created "
+            "verification run created after it: no run of the verifier was created "
             "after the publish",
             err,
         )
         self.assertIn("gh workflow run verify-release.yml -f tag=v1.0.1", err)
         self.assertIn(
-            "1 of 1 published release(s) in o/r have no green verify-release.yml run "
+            "1 of 1 published release(s) in o/r have no green verification run "
             "created after their publish: v1.0.1",
             err,
         )
@@ -248,6 +335,13 @@ class Refused(Audit, unittest.TestCase):
         status, _out, err, _server = self.report(
             [
                 ("/releases", releases(release())),
+                (
+                    "/actions/runs/12/jobs",
+                    jobs(
+                        job("Verify published assets", "failure"),
+                        job("Verify published assets (Windows)"),
+                    ),
+                ),
                 ("/runs", runs(run(LATER, "failure", number=12))),
             ]
         )
@@ -258,6 +352,40 @@ class Refused(Audit, unittest.TestCase):
         )
         # A red run is not the same finding as no run, and the line says which it is.
         self.assertNotIn("no run of the verifier", err)
+
+    def test_a_workflow_failure_with_a_failed_verification_job_stays_unverified(self):
+        status, _out, err, _server = self.report(
+            [
+                ("/releases", releases(release())),
+                (
+                    "/actions/runs/12/jobs",
+                    jobs(
+                        job("Verify published assets", "failure"),
+                        job("Verify published assets (Windows)"),
+                    ),
+                ),
+                ("/runs", runs(run(LATER, "failure", number=12))),
+            ]
+        )
+
+        self.assertEqual(1, status)
+        self.assertIn("1 run(s) after the publish concluded: failure", err)
+        self.assertIn("the bytes GitHub serves for this tag were never checked", err)
+
+    def test_a_run_missing_a_verification_job_stays_unverified(self):
+        status, _out, err, _server = self.report(
+            [
+                ("/releases", releases(release())),
+                (
+                    "/actions/runs/12/jobs",
+                    jobs(job("Verify published assets")),
+                ),
+                ("/runs", runs(run(LATER, "failure", number=12))),
+            ]
+        )
+
+        self.assertEqual(1, status)
+        self.assertIn("were never checked", err)
 
     def test_a_run_created_before_the_publish_is_not_counted(self):
         status, _out, err, _server = self.report(
@@ -318,7 +446,7 @@ class Refused(Audit, unittest.TestCase):
 
         self.assertEqual(0, status, err)
         self.assertIn(
-            "ok 0 published release(s) in o/r: each has a green verify-release.yml run "
+            "ok 0 published release(s) in o/r: each has a green verification run "
             "created after its publish",
             out,
         )
@@ -416,6 +544,19 @@ class Unreadable(Audit, unittest.TestCase):
 
         self.assertEqual(1, status)
         self.assertIn("no workflow_runs list", err)
+
+    def test_an_answer_with_no_jobs_list_is_not_judged(self):
+        status, out, err, _server = self.report(
+            [
+                ("/releases", releases(release())),
+                ("/actions/runs/12/jobs", {"message": "nope"}),
+                ("/runs", runs(run(LATER, "failure", number=12))),
+            ]
+        )
+
+        self.assertEqual(1, status)
+        self.assertIn("no jobs list", err)
+        self.assertEqual("", out)
 
     def test_a_refusal_names_the_permissions_the_read_needs(self):
         refused = urllib.error.HTTPError(

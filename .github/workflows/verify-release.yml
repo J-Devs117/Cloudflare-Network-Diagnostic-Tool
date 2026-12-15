@@ -329,8 +329,8 @@ jobs:
             printf '<!-- failure-report: %s attempt=%s -->\n' "$run_url" "${{ github.run_attempt }}"
           } > verify-report-issue.md
           title_json=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == $title_json and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number" | head -1)
-          if [ -z "$number" ]; then if titled=$(gh issue list --state open --limit 1000 --json number,title,author --jq "first(.[] | select(.title == $title_json) | \"#\(.number) by \(.author.login // \"no author\")\")"); then if [ -n "$titled" ]; then printf 'an open issue has the title the lookup searched for: %s, and the author test dropped it\n' "$titled"; else printf 'no open issue has the title the lookup searched for: %s\n' "${AUDIT_ISSUE//##\[/##%5B}"; fi; else printf 'the issue listing failed, so this step cannot explain the miss\n'; fi; fi
+          number=$(gh api --paginate "repos/$GH_REPO/issues?state=open&per_page=100" --jq ".[] | select(.title == $title_json and .pull_request == null and (.user.login == \"github-actions[bot]\" or .user.login == \"app/github-actions\" or .user.login == \"github-actions\")) | .number" | sed -n '1p')
+          if [ -z "$number" ]; then if titled=$(gh api --paginate "repos/$GH_REPO/issues?state=open&per_page=100" --jq ".[] | select(.title == $title_json) | \"#\(.number) by \(.user.login // \"no author\")\"" | sed -n '1p'); then if [ -n "$titled" ]; then printf 'an open issue has the title the lookup searched for: %s, and the author test dropped it\n' "$titled"; else printf 'no open issue has the title the lookup searched for: %s\n' "${AUDIT_ISSUE//##\[/##%5B}"; fi; else printf 'the issue listing failed, so this step cannot explain the miss\n'; fi; fi
           # Reports are recorded as comments or a new issue and never change issue state:
           # the reconcile job below is the only writer of open and closed, serialized per
           # tag, and reads every recorded report and resolution before it acts.
@@ -350,15 +350,14 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -o errexit
-          # `head` is the last command of the pipeline, so on its own it decides its status:
-          # a refused lookup would look like "no issue open", and the pass would be recorded
-          # nowhere.
+          # A refused lookup must stop the step or the pass records nowhere; pipefail
+          # makes the pipeline keep the status of `gh` rather than `sed`.
           set -o pipefail
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           title_json=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == $title_json and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number" | head -1)
+          number=$(gh api --paginate "repos/$GH_REPO/issues?state=open&per_page=100" --jq ".[] | select(.title == $title_json and .pull_request == null and (.user.login == \"github-actions[bot]\" or .user.login == \"app/github-actions\" or .user.login == \"github-actions\")) | .number" | sed -n '1p')
           if [ -z "$number" ]; then
-            number=$(gh issue list --state closed --limit 1000 --json number,title,author --jq ".[] | select(.title == $title_json and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number" | head -1)
+            number=$(gh api --paginate "repos/$GH_REPO/issues?state=closed&per_page=100" --jq ".[] | select(.title == $title_json and .pull_request == null and (.user.login == \"github-actions[bot]\" or .user.login == \"app/github-actions\" or .user.login == \"github-actions\")) | .number" | sed -n '1p')
           fi
           if [ -n "$number" ]; then
             gh issue comment "$number" --body "$(printf 'Verifying %s passed again as of run %s, so both jobs applied the release contract to the bytes GitHub serves.\n\n<!-- resolution: %s attempt=%s -->' "$RELEASE_TAG" "$run_url" "$run_url" "${{ github.run_attempt }}")"
@@ -375,14 +374,14 @@ jobs:
           echo "tag_key=$tag_key" >> "$GITHUB_OUTPUT"
 
   # Reports and resolutions are recorded by the report job before this job queues. This
-  # job is the only writer of issue state, serialized per tag: GitHub keeps one running
-  # and one pending job per group, and replacing a pending reconcile job loses no report
-  # because every report and resolution is already recorded on the issue and the newest
-  # reconcile reads the whole history. It runs only when the report job succeeds: if a
-  # failure report could not be saved, the recorded history lacks the current finding, and
-  # reconciling from it could apply an older resolution and close the open issue. The
-  # top-level group stays per run so verification and report runs are never replaced while
-  # they wait.
+  # job is the only writer of issue state, serialized per tag: `queue: max` retains up to
+  # 100 pending reconcile jobs in the tag's group instead of replacing the single pending
+  # slot, so a later same-tag run cannot cancel a pending reconcile and hide the earlier
+  # workflow run's green conclusion from the scheduled audit. It runs only when the report
+  # job succeeds: if a failure report could not be saved, the recorded history lacks the
+  # current findings, and reconciling from it could apply an older resolution and close the
+  # open issue. The top-level group stays per run so verification and report runs are never
+  # replaced while they wait.
   reconcile:
     name: Reconcile the tag issue state
     needs: report
@@ -392,6 +391,7 @@ jobs:
     concurrency:
       group: verify-release-reconcile-${{ needs.report.outputs.tag_key }}
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       issues: write
@@ -408,8 +408,8 @@ jobs:
           set -o pipefail
           run_id=${{ github.run_id }}
           title_json=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')
-          open_numbers=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == $title_json and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number")
-          closed_numbers=$(gh issue list --state closed --limit 1000 --json number,title,author --jq ".[] | select(.title == $title_json and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number")
+          open_numbers=$(gh api --paginate "repos/$GH_REPO/issues?state=open&per_page=100" --jq ".[] | select(.title == $title_json and .pull_request == null and (.user.login == \"github-actions[bot]\" or .user.login == \"app/github-actions\" or .user.login == \"github-actions\")) | .number")
+          closed_numbers=$(gh api --paginate "repos/$GH_REPO/issues?state=closed&per_page=100" --jq ".[] | select(.title == $title_json and .pull_request == null and (.user.login == \"github-actions[bot]\" or .user.login == \"app/github-actions\" or .user.login == \"github-actions\")) | .number")
           numbers=$(printf '%s\n%s\n' "$open_numbers" "$closed_numbers" | grep -E '^[0-9]+$' | sort -n | uniq || true)
           if [ -z "$numbers" ]; then
             printf 'no issue holds the report title for %s\n' "$RELEASE_TAG"

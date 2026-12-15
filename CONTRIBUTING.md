@@ -311,8 +311,9 @@ title alone would comment the report on that issue, or close it as if the audit 
 it. Each of
 those two steps must also set `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}` itself — `gh` with no
 token refuses the write, so an issue step without it reports nothing at all — which is why
-the rule checks the token in both rather than only in the audit step. Both steps also read
-the issue number through `gh issue list | head -1`, and a pipeline reports the status of its
+the rule checks the token in both rather than only in the audit step. The scheduled
+audits' two steps also read the issue number through `gh issue list | head -1`, and a
+pipeline reports the status of its
 last command, so both must run under `set -o pipefail`: without it a refused or failed
 `gh issue list` looks like "no issue open" and the step exits 0 with the issue untouched,
 leaving the closer green over an issue it never closed. Both also pass `gh issue list` a
@@ -322,7 +323,13 @@ way — a second issue filed, or nothing closed. The rule pins that lookup whole
 `ISSUE_LOOKUP` in `Tools/check-workflows.py`: every line of either step that names
 `gh issue list` must be that exact `--limit 1000` command, so a comment cannot stand in for
 it, a command wrapped over two lines is not it, and a second lookup beside it fails rather
-than borrowing its arguments, and a line that drops the author is not it either. A step that
+than borrowing its arguments, and a line that drops the author is not it either.
+`verify-release.yml`'s issue steps instead enumerate every issue in each state through
+paginated REST API reads pinned as `RELEASE_ISSUE_LOOKUP`, `RELEASE_CLOSED_ISSUE_LOOKUP`,
+`RELEASE_OPEN_NUMBERS` and `RELEASE_CLOSED_NUMBERS`; the jq filter drops pull requests,
+keeps only the exact tag title and three app logins, and the paginated read has no
+1,000-issue window. Its miss line is pinned as `RELEASE_ISSUE_MISS_LOGINS` and uses the
+same paginated open-issue read. A step that
 files also prints, when its lookup keeps none, the login of the one open issue holding the
 title it searched for, and says that the author test dropped it: that test is a guess about
 how one login renders, and on 2026-12-14 the log named no form at all, so the next miss
@@ -647,10 +654,16 @@ red, or a release published by hand leaves a live release whose bytes nobody che
 nothing else here reads a tag's runs, so the trace was a red row in the Actions tab on a
 tag nobody opens again. `Tools/check-verify-release.py` lists the newest published
 releases, skips drafts and judges prereleases — their assets are served to users too — and
-fails a release with no `verify-release.yml` run created at or after its publish that
-concluded `success`, naming for each how many runs came after the publish and what they
-concluded, so a red verifier reads differently from a missing one. It never compares the
-run's ref with the tag: the verifier is dispatched on the default branch so a fixed one
+fails a release with no `verify-release.yml` run created at or after its publish whose two
+verification jobs both concluded `success`, naming for each how many runs came after the
+publish and what they concluded, so a red verifier reads differently from a missing one.
+For a run whose workflow did not conclude `success`, it reads the run's jobs through the
+Actions API and accepts it only when both `verify` and `verify-windows` jobs concluded
+`success`, because a later report or reconcile failure — such as a failed issue-history
+read — can make the workflow unsuccessful after the bytes were checked. A jobs read that
+fails fails the audit closed, and `Tools/check-workflows.py` pins the two job names. It
+never compares the run's ref with the tag: the verifier is dispatched on the default
+branch so a fixed one
 applies to a release already published. A release published before this audit existed is
 named as a failure too, because an exemption list is a hole nobody re-reads, and
 `--max-releases` bounds the read to the ten newest, so a repository with a long tail does
@@ -1272,12 +1285,14 @@ newest closed issue with the same title when none is open. A separate `reconcile
 the only writer of open and closed. It needs the report job, uses `if: success()` so a
 rejected failure write stops reconciliation before an older resolution can close the
 issue, and has a concurrency group keyed on a SHA-256 hash of the exact tag published by
-the report job with `cancel-in-progress: false`, so tags that differ only in case do not
-share a reconciliation queue and one reconciliation per tag changes state at a time. For
-a tag that has an issue, every report and resolution is recorded before the reconcile job
-queues. A pending reconcile job that GitHub replaces therefore loses no recorded report:
-the newest reconcile reads every open and closed app-authored issue with the tag title
-and compares the combined history by run id and then run attempt, closing every open
+the report job with `cancel-in-progress: false` and `queue: max`, so tags that differ only
+in case do not share a reconciliation queue and one reconciliation per tag changes state
+at a time. `queue: max` retains up to 100 pending reconciles in that group instead of
+replacing the single pending slot, so a later same-tag verification cannot cancel a
+pending reconcile and hide its green workflow conclusion from the release audit. For a
+tag that has an issue, every report and resolution is recorded before the reconcile job
+queues. The newest reconcile reads every open and closed app-authored issue with the tag
+title and compares the combined history by run id and then run attempt, closing every open
 issue when the newest resolution is newer than every failure, or reopening the closed
 issue holding the newest failure when it is newer than every resolution. A pass that
 finds no issue records no resolution, so a delayed older failure can create an issue that
@@ -1285,27 +1300,33 @@ stays open until a newer pass records one. The read counts failure reports marke
 `<!-- failure-report: <run url> attempt=<n> -->` and resolutions marked
 `<!-- resolution: <run url> attempt=<n> -->` separately, keeps only the exact app logins
 on the lookups and the comment read, and fails closed when any body, state or comments
-request fails. The top-level concurrency group stays per run so verification and report
-runs are never replaced while they wait. The same read-and-reopen rule holds every audit
-named in `REOPENING_AUDITS` — `pin-audit.yml`, `ruleset-audit.yml`,
-`main-health-audit.yml`, `verify-release-audit.yml` and `key-drift-audit.yml` — because
-the race is the same one: each close there is followed by the read again and the reopen.
-The ruleset and verify-release audits serialize their audit job per effective issue title
-with `cancel-in-progress: false`, because their body guard reads the issue body before it
+request fails. The open and closed issue lookups enumerate every issue in each state
+through `gh api --paginate`, drop pull requests, and keep only the exact title and app
+logins, so the read is not bounded by `gh issue list --limit 1000`. The top-level
+concurrency group stays per run so verification and report runs are never replaced while
+they wait. The same read-and-reopen rule holds every audit named in `REOPENING_AUDITS` —
+`pin-audit.yml`, `ruleset-audit.yml`, `main-health-audit.yml`,
+`verify-release-audit.yml` and `key-drift-audit.yml` — because the race is the same one:
+each close there is followed by the read again and the reopen. The ruleset and
+verify-release audits serialize their audit job per effective issue title with
+`cancel-in-progress: false`, because their body guard reads the issue body before it
 edits it and GitHub has no conditional edit. Their concurrency groups also separate real
 audits from drills using the drill inputs, so a drill cannot replace a pending real audit.
-`verify-release.yml` uses the per-tag serialized `reconcile` job described above
+Pin and main-health serialize their audit job with `cancel-in-progress: false` and
+`queue: max`: one job writes several real and drill titles, so one group covers the job
+and `queue: max` retains up to 100 pending runs instead of letting a later run replace
+one. `verify-release.yml` uses the per-tag serialized `reconcile` job described above
 instead, so a stale read cannot outlive a completed resolution. When a passing
 verification finds no open issue, its record step writes the resolution comment on the
 newest closed issue with the same title, so a delayed failure sees that pass and stays
 closed.
 `Tools/check-workflows.py` fails a `verify-release.yml` that drops the reporter, the
-`always()` job or its two guards, either verification from `needs`, `issues: write`, the
-title, the tag, a token or repository, pipefail, either asset, the digest comparison, the
-pinned lookup, the cap, the pass recorder, the closed-issue resolution, the per-tag
-reconcile job, its success-only guard, its concurrency group or `cancel-in-progress: false`,
-or its fail-closed history reads and conditional close and reopen branches, and
-`Tools/test_check_workflows.py` pins each part.
+`always()` job or its two guards, either verification job name from `needs`,
+`issues: write`, the title, the tag, a token or repository, pipefail, either asset, the
+digest comparison, the paginated lookup, the cap, the pass recorder, the closed-issue
+resolution, the per-tag reconcile job, its success-only guard, its concurrency group,
+`cancel-in-progress: false` or `queue: max`, or its fail-closed history reads and
+conditional close and reopen branches, and `Tools/test_check_workflows.py` pins each part.
 
 That reading is held generally, not only in this reporter: any step in a job with `needs`
 and an `if:` holding `always()` must read `needs.<job>.result`, because `failure()` and

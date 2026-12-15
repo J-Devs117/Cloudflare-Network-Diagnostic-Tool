@@ -1949,6 +1949,7 @@ class VerifyReportRule(unittest.TestCase):
             "concurrency": {
                 "group": check_workflows.RECONCILE_GROUP,
                 "cancel-in-progress": False,
+                "queue": "max",
             },
             "permissions": {"contents": "read", "issues": "write"},
             "env": {
@@ -1986,8 +1987,14 @@ class VerifyReportRule(unittest.TestCase):
         return {
             "on": {"workflow_dispatch": {"inputs": inputs}},
             "jobs": {
-                "verify": {"steps": [drill_step]},
-                "verify-windows": {"steps": []},
+                "verify": {
+                    "name": check_workflows.VERIFY_RELEASE_JOBS["verify"],
+                    "steps": [drill_step],
+                },
+                "verify-windows": {
+                    "name": check_workflows.VERIFY_RELEASE_JOBS["verify-windows"],
+                    "steps": [],
+                },
                 "report": report,
                 "reconcile": reconcile_job,
             },
@@ -2119,7 +2126,7 @@ class VerifyReportRule(unittest.TestCase):
         )
         self.assert_fails(
             self.workflow(filing=script),
-            "does not read the issue through the one lookup",
+            "does not read the issue through the one paginated REST lookup",
         )
 
     def test_both_release_steps_must_encode_the_title_before_the_lookup(self):
@@ -2203,7 +2210,7 @@ class VerifyReportRule(unittest.TestCase):
         )
 
     def test_a_record_step_without_the_closed_issue_resolution_fails(self):
-        closing = self.closing().replace("--state closed", "--state open", 1)
+        closing = self.closing().replace("state=closed", "state=open", 1)
         self.assert_fails(
             self.workflow(closing=closing),
             "does not also record the resolution on a closed tag issue",
@@ -2287,9 +2294,10 @@ class VerifyReportRule(unittest.TestCase):
     def test_a_record_step_without_the_author_on_the_closed_lookup_fails(self):
         closing = self.closing().replace(
             check_workflows.RELEASE_CLOSED_ISSUE_LOOKUP,
-            '  number=$(gh issue list --state closed --limit 1000 '
-            '--json number,title,author --jq ".[] | select(.title == $title_json) '
-            '| .number" | head -1)',
+            check_workflows.RELEASE_CLOSED_ISSUE_LOOKUP.replace(
+                check_workflows.ISSUE_API_AUTHOR,
+                '(.user.login == "github-actions[bot]")',
+            ),
         )
         self.assert_fails(
             self.workflow(closing=closing),
@@ -2304,13 +2312,13 @@ class VerifyReportRule(unittest.TestCase):
             with self.subTest(constant=constant):
                 check_workflows.problems.clear()
                 bare = constant.replace(
-                    " and " + check_workflows.ISSUE_AUTHOR, ""
+                    " and " + check_workflows.ISSUE_API_AUTHOR, ""
                 )
                 self.assertNotEqual(bare, constant)
                 reconcile = self.reconcile().replace(constant, bare)
                 self.assert_fails(
                     self.workflow(reconcile=reconcile),
-                    "author-filtered lookups",
+                    "author-filtered REST lookups",
                 )
 
     def test_a_reconcile_step_with_the_wrong_comment_author_filter_fails(self):
@@ -2327,6 +2335,25 @@ class VerifyReportRule(unittest.TestCase):
         data = self.workflow()
         data["jobs"]["reconcile"]["concurrency"]["cancel-in-progress"] = True
         self.assert_fails(data, "does not set `cancel-in-progress: false`")
+
+    def test_a_reconcile_job_without_queue_max_fails(self):
+        data = self.workflow()
+        del data["jobs"]["reconcile"]["concurrency"]["queue"]
+        self.assert_fails(data, "does not set `queue: max`")
+
+    def test_a_reconcile_job_with_a_single_pending_slot_fails(self):
+        data = self.workflow()
+        data["jobs"]["reconcile"]["concurrency"]["queue"] = "single"
+        self.assert_fails(data, "does not set `queue: max`")
+
+    def test_a_reconcile_job_with_queue_max_passes(self):
+        self.assertEqual(self.failures(self.workflow()), [])
+
+    def test_a_renamed_verification_job_fails(self):
+        data = self.workflow()
+        data["jobs"]["verify"]["name"] = "Verify assets"
+        self.assert_fails(data, "release audit reads ")
+
 
     def test_a_reconcile_job_without_issues_write_fails(self):
         data = self.workflow()
@@ -3088,6 +3115,8 @@ class ScheduledAuditRule:
                 "group": serial_group,
                 "cancel-in-progress": False,
             }
+            if self.AUDIT["workflow"] in check_workflows.ISSUE_BODY_QUEUE_AUDITS:
+                job["concurrency"]["queue"] = "max"
         if timeout is not None:
             job["timeout-minutes"] = timeout
         if title is None:
@@ -3170,7 +3199,15 @@ class ScheduledAuditRule:
         del data["jobs"]["audit"]["concurrency"]["cancel-in-progress"]
         self.assert_fails(data, "does not set `cancel-in-progress: false`")
 
+    def queued_group(self):
+        """The group of an audit that retains pending runs with queue: max."""
+        if self.AUDIT["workflow"] not in check_workflows.ISSUE_BODY_QUEUE_AUDITS:
+            self.skipTest("this audit separates drills into another group")
+        return self.serial_group()
+
     def test_an_issue_body_audit_keeps_drills_out_of_the_real_group(self):
+        if self.AUDIT["workflow"] in check_workflows.ISSUE_BODY_QUEUE_AUDITS:
+            self.skipTest("this audit retains pending runs with queue: max")
         self.serial_group()
         base = check_workflows.ISSUE_BODY_JOB_GROUPS[self.AUDIT["workflow"]]
         data = self.workflow(env=self.token())
@@ -3178,6 +3215,8 @@ class ScheduledAuditRule:
         self.assert_fails(data, "a drill can replace a waiting real audit")
 
     def test_an_issue_body_audit_group_names_every_drill_input(self):
+        if self.AUDIT["workflow"] in check_workflows.ISSUE_BODY_QUEUE_AUDITS:
+            self.skipTest("this audit retains pending runs with queue: max")
         group = self.serial_group()
         for name in self.drill_inputs():
             with self.subTest(drill=name):
@@ -3187,6 +3226,22 @@ class ScheduledAuditRule:
                     f"inputs.{name}", "inputs.another_drill"
                 )
                 self.assert_fails(data, "a drill can replace a waiting real audit")
+
+    def test_a_queued_issue_body_audit_requires_queue_max(self):
+        self.queued_group()
+        data = self.workflow(env=self.token())
+        del data["jobs"]["audit"]["concurrency"]["queue"]
+        self.assert_fails(data, "does not set `queue: max`")
+
+    def test_a_queued_issue_body_audit_rejects_a_single_pending_slot(self):
+        self.queued_group()
+        data = self.workflow(env=self.token())
+        data["jobs"]["audit"]["concurrency"]["queue"] = "single"
+        self.assert_fails(data, "does not set `queue: max`")
+
+    def test_a_queued_issue_body_audit_accepts_queue_max(self):
+        self.queued_group()
+        self.assertEqual(self.failures(self.workflow(env=self.token())), [])
 
     def test_missing_file_fails(self):
         problems = self.failures(None)
@@ -4694,16 +4749,47 @@ class VerifyReleaseIssueBehavior(unittest.TestCase):
 gh() {
     case "$1 $2" in
         'release download') return 0 ;;
-        'issue list')
-            issues=${ISSUES}
-            if [ "$4" = closed ]; then issues=${CLOSED_ISSUES:-$ISSUES}; fi
-            if [ -f listed ]; then
-                [ "$FAIL_READ" != diagnostic ] || return 9
-            else
-                touch listed
-                [ "$FAIL_READ" != lookup ] || return 9
-            fi
-            jq -cr "${@: -1}" <<< "$issues"
+        'api --paginate')
+            case "$3" in
+                repos/*/issues\?state=*)
+                    state=${3#*state=}
+                    state=${state%%&*}
+                    if [ -f listed ]; then
+                        [ "$FAIL_READ" != diagnostic ] || return 9
+                    else
+                        touch listed
+                        [ "$FAIL_READ" != lookup ] || return 9
+                    fi
+                    pages=${ISSUE_PAGES:-}
+                    issues=${ISSUES}
+                    if [ "$state" = closed ]; then
+                        pages=${CLOSED_ISSUE_PAGES:-}
+                        issues=${CLOSED_ISSUES:-$ISSUES}
+                    fi
+                    if [ -n "$pages" ]; then
+                        while IFS= read -r page; do
+                            [ -n "$page" ] || continue
+                            jq -cr "${@: -1}" <<< "$page" || return $?
+                        done <<< "$pages"
+                    else
+                        jq -cr "${@: -1}" <<< "$issues" || return $?
+                    fi
+                    ;;
+                repos/example/repo/issues/*/comments)
+                    if [ -n "${COMMENT_MAP:-}" ]; then
+                        issue_number=${3#repos/example/repo/issues/}
+                        issue_number=${issue_number%/comments}
+                        comments=$(jq -r --arg n "$issue_number" '.[$n] // empty' <<< "$COMMENT_MAP")
+                        [ -n "$comments" ] || comments='[]'
+                    else
+                        [ "$3" = repos/example/repo/issues/42/comments ] || return 8
+                        comments=$COMMENT_PAGES
+                    fi
+                    [ "$FAIL_READ" != comments ] || return 9
+                    jq -cr "${@: -1}" <<< "$comments"
+                    ;;
+                *) printf 'unexpected gh api path: %s\n' "$3" >&2; return 8 ;;
+            esac
             ;;
         'issue view')
             if [ -n "${ISSUE_MAP:-}" ]; then
@@ -4719,19 +4805,6 @@ gh() {
             fi
             [ "$FAIL_READ" != body ] || return 9
             jq -cr "${@: -1}" <<< "$issue"
-            ;;
-        'api --paginate')
-            if [ -n "${COMMENT_MAP:-}" ]; then
-                issue_number=${3#repos/example/repo/issues/}
-                issue_number=${issue_number%/comments}
-                comments=$(jq -r --arg n "$issue_number" '.[$n] // empty' <<< "$COMMENT_MAP")
-                [ -n "$comments" ] || comments='[]'
-            else
-                [ "$3" = repos/example/repo/issues/42/comments ] || return 8
-                comments=$COMMENT_PAGES
-            fi
-            [ "$FAIL_READ" != comments ] || return 9
-            jq -cr "${@: -1}" <<< "$comments"
             ;;
         'issue close')
             printf '%s: %s\n' "$2" "$3"
@@ -4781,12 +4854,15 @@ gh() {
             if "run" in step
         }
 
-    def issue(self, number=42, login="app/github-actions", title=None):
-        return {
+    def issue(self, number=42, login="app/github-actions", title=None, pull_request=False):
+        item = {
             "number": number,
             "title": self.title if title is None else title,
-            "author": {"login": login} if login is not None else None,
+            "user": {"login": login} if login is not None else None,
         }
+        if pull_request:
+            item["pull_request"] = {"url": f"https://api.github.com/repos/example/repo/pulls/{number}"}
+        return item
 
     def execute(
         self,
@@ -4799,6 +4875,8 @@ gh() {
         fail_read="",
         fail_after_close="",
         closed_issues=None,
+        issue_pages=None,
+        closed_issue_pages=None,
         state=None,
         run_id=None,
         attempt=None,
@@ -4829,9 +4907,11 @@ gh() {
         env = {
             "PATH": os.environ.get("PATH", os.defpath),
             "LC_ALL": "C",
+            "GH_REPO": "example/repo",
             "RELEASE_TAG": self.TAG,
             "AUDIT_ISSUE": self.title,
             "ISSUES": json.dumps([self.issue()] if issues is None else issues),
+            "ISSUE_PAGES": self.issue_pages(issue_pages),
             "ISSUE": json.dumps({"body": body, "state": state}),
             "COMMENT_PAGES": self.comment_pages(pages),
             "LATE_COMMENT_PAGES": self.comment_pages(late_pages),
@@ -4840,6 +4920,7 @@ gh() {
             "CLOSED_ISSUES": (
                 "" if closed_issues is None else json.dumps(closed_issues)
             ),
+            "CLOSED_ISSUE_PAGES": self.issue_pages(closed_issue_pages),
             "ISSUE_MAP": "" if issue_map is None else json.dumps(issue_map),
             "COMMENT_MAP": "" if comment_map is None else json.dumps(comment_map),
         }
@@ -4883,6 +4964,12 @@ gh() {
                 for login, body in page
             ])
             for page in pages
+        )
+
+    @staticmethod
+    def issue_pages(pages):
+        return "" if pages is None else "\n".join(
+            json.dumps(page) for page in pages
         )
 
     def report(self, run_id, attempt=1):
@@ -5078,6 +5165,65 @@ gh() {
             "issue #42 stays closed: resolution 102 is newer than failure 101\n",
         )
         self.assertNotIn("reopen:", queued_older)
+
+    def test_report_ignores_pull_requests_in_the_issue_listing(self):
+        pull = self.issue(7, pull_request=True)
+        self.assertEqual(
+            self.output("report", issues=[pull, self.issue(42)]), "comment: 42\n"
+        )
+
+    def test_report_finds_an_issue_on_a_later_page(self):
+        unrelated = [
+            self.issue(1000 + index, title="unrelated issue")
+            for index in range(5)
+        ]
+        result = self.output(
+            "report", issue_pages=[unrelated, [self.issue(42)]]
+        )
+        self.assertEqual(result, "comment: 42\n")
+
+    def test_record_finds_a_closed_issue_on_a_later_page(self):
+        unrelated = [
+            self.issue(1000 + index, title="unrelated issue")
+            for index in range(5)
+        ]
+        result = self.output(
+            "record",
+            issues=[],
+            closed_issue_pages=[unrelated, [self.issue(42)]],
+        )
+        self.assertEqual(result, "comment: 42\n")
+
+    def test_a_closed_predecessor_on_a_later_page_still_keeps_the_open_successor_open(self):
+        issue_map = {
+            "41": {"body": self.report("101"), "state": "CLOSED"},
+            "42": {"body": self.report("99"), "state": "OPEN"},
+        }
+        comment_map = {
+            "41": self.comment_pages([]),
+            "42": self.comment_pages(
+                [[("app/github-actions", self.resolution("100"))]]
+            ),
+        }
+        unrelated = [
+            self.issue(1000 + index, title="unrelated issue")
+            for index in range(5)
+        ]
+        result = self.output(
+            "reconcile",
+            issues=[self.issue(42)],
+            issue_pages=[[self.issue(42)]],
+            closed_issue_pages=[unrelated, [self.issue(41)]],
+            issue_map=issue_map,
+            comment_map=comment_map,
+            run_id="102",
+        )
+        self.assertNotIn("close:", result)
+        self.assertEqual(
+            result,
+            "run 102 reopens issue #41: failure 101 is newer than resolution 100\n"
+            "reopen: 41\n",
+        )
 
     def test_record_writes_resolution_on_an_open_issue(self):
         result = self.execute("record")
@@ -6334,6 +6480,42 @@ class MainHealthAuditRule(unittest.TestCase):
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("push trigger filters by paths-ignore", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_the_shipped_job_retains_pending_runs_with_queue_max(self):
+        job = self.shipped()["jobs"]["main-health"]
+        self.assertEqual(
+            job["concurrency"],
+            {
+                "group": "main-health-audit-issue",
+                "cancel-in-progress": False,
+                "queue": "max",
+            },
+        )
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_missing_main_health_concurrency_group_fails(self):
+        data = self.shipped()
+        del data["jobs"]["main-health"]["concurrency"]
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not set job-level concurrency.group", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_main_health_group_without_queue_max_fails(self):
+        data = self.shipped()
+        del data["jobs"]["main-health"]["concurrency"]["queue"]
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not set `queue: max`", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_main_health_group_with_single_pending_slot_fails(self):
+        data = self.shipped()
+        data["jobs"]["main-health"]["concurrency"]["queue"] = "single"
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not set `queue: max`", problems[0])
 
 
 class AuditTriggerRule(unittest.TestCase):
@@ -9575,6 +9757,48 @@ class KeyRule(unittest.TestCase):
         for path in check_workflows.workflow_paths():
             text = path.read_text(encoding="utf-8")
             self.assertEqual(self.failures(yaml.safe_load(text)), [], path.name)
+
+    def test_concurrency_queue_max_passes(self):
+        job = self.job(
+            concurrency={
+                "group": "probe-group",
+                "cancel-in-progress": False,
+                "queue": "max",
+            }
+        )
+        data = self.workflow(jobs={"probe": job})
+        self.assertEqual(self.failures(data), [])
+
+    def test_a_concurrency_key_github_does_not_read_fails(self):
+        job = self.job(
+            concurrency={"group": "probe-group", "pending": "max"}
+        )
+        self.assert_fails(
+            self.workflow(jobs={"probe": job}),
+            "writes the concurrency key 'pending'",
+        )
+
+    def test_a_concurrency_queue_value_other_than_single_or_max_fails(self):
+        job = self.job(
+            concurrency={"group": "probe-group", "queue": "all"}
+        )
+        self.assert_fails(
+            self.workflow(jobs={"probe": job}),
+            "sets concurrency.queue to 'all'",
+        )
+
+    def test_queue_max_with_cancel_in_progress_true_fails(self):
+        job = self.job(
+            concurrency={
+                "group": "probe-group",
+                "cancel-in-progress": True,
+                "queue": "max",
+            }
+        )
+        self.assert_fails(
+            self.workflow(jobs={"probe": job}),
+            "combines concurrency `queue: max` with `cancel-in-progress: true`",
+        )
 
 
 @unittest.skipUnless(HAVE_YAML, "a repeated key is read from PyYAML's node tree")
