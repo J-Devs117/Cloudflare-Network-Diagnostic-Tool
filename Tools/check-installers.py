@@ -17,6 +17,10 @@ install the Node server instead, because either runtime runs the server. A pass 
 a fake 3.7 first on `PATH` holds that, so an old interpreter cannot block a working
 Node install or leave a config for a server that will not start.
 
+`installers/install-mcp-server.py` runs on Python alone, so it has no other runtime to
+fall back to: its own source must test the 3.8 floor before it does any work, and this
+check reads that source to hold the comparison and the message in place.
+
 The two unified installers must also give the same error when neither runtime is
 found, and that text must name both floors. The shell one named the 3.8 floor while the
 Windows one still said "Python 3", so the two texts are compared here instead of being
@@ -258,6 +262,26 @@ def check_node_floor_is_probed(name):
     return fail(f"{name}: it uses Node.js without testing the {NODE_FLOOR} floor")
 
 
+def check_python_floor_is_probed(name):
+    """The Python-only installer must test the 3.8 floor before it does any work.
+
+    It runs on Python alone, so an old interpreter has nothing to fall back to. The
+    floor is one constant and one comparison, and the message must name the floor, so a
+    removed or reworded check fails here instead of reaching a user.
+    """
+    path = tree_root / "installers" / name
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        return fail(f"{name}: cannot read the installer: {error}")
+    if not any("sys.version_info" in line and "PYTHON_FLOOR" in line for line in lines):
+        return fail(f"{name}: it runs without testing the Python {PYTHON_FLOOR} floor")
+    message = next((line for line in lines if line.startswith("FLOOR_MESSAGE")), "")
+    if f"Python {PYTHON_FLOOR}" not in message:
+        return fail(f"{name}: its floor message does not name Python {PYTHON_FLOOR}")
+    print(f"ok {name}: it tests the Python {PYTHON_FLOOR} floor before it runs")
+
+
 def check_no_runtime_message_agrees():
     """Both unified installers must give one no-runtime error, and name both floors."""
     for name, _ in NO_RUNTIME_BRANCHES:
@@ -396,6 +420,7 @@ def main():
         return 1
     print(f"checking installers in {tree_root}")
     check_no_runtime_message_agrees()
+    check_python_floor_is_probed("install-mcp-server.py")
 
     installers = [
         ("install-mcp-server.sh", ["bash", "installers/install-mcp-server.sh"]),

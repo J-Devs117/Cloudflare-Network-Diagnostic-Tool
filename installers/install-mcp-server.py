@@ -11,6 +11,9 @@ from pathlib import Path
 VERSION = "1.0.2"
 PROJECT_NAME = "Cloudflare Network Diagnostic Tool"
 WINDOWS = sys.platform == "win32"
+# The server runs on Python 3.8 or newer, so every command checks this floor first.
+PYTHON_FLOOR = (3, 8)
+FLOOR_MESSAGE = "Python 3.8 or newer is required."
 USAGE = f"""{PROJECT_NAME} - Python installer
 
 Usage: install-mcp-server.py [command]
@@ -53,10 +56,6 @@ class MCPInstaller:
             log_file.write(msg + "\n")
 
     def install(self):
-        if sys.version_info < (3, 8):
-            self.log("Python 3.8+ is required", "ERROR")
-            return 1
-
         source = self.repo_root / "server" / "index.py"
         if not source.is_file():
             self.log(f"Server file not found: {source}", "ERROR")
@@ -159,6 +158,10 @@ class MCPInstaller:
 
 
 def main(argv):
+    if sys.version_info < PYTHON_FLOOR:
+        print(FLOOR_MESSAGE, file=sys.stderr)
+        return 1
+
     args = argv[1:]
     if any(arg in ("--help", "-h") for arg in args):
         print(USAGE)
