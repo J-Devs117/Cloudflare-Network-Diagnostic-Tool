@@ -4035,6 +4035,21 @@ class MainHealthNewestReportRule(unittest.TestCase):
         self.assertEqual(self.failures(self.shipped()), [])
 
     @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_a_step_that_stops_reopening_the_issue_fails(self):
+        # The read and the close are two calls, and a report can land between them: every
+        # close is followed by the read again and the reopen when a newer id is there.
+        for name in self.STEPS:
+            with self.subTest(step=name):
+                data = self.shipped()
+                step = self.step(data, name)
+                self.without(step, [check_workflows.ISSUE_REOPEN])
+                self.assertIn(
+                    f"the step {name!r} closes an issue without reading the newest run "
+                    "again after the close",
+                    "\n".join(self.failures(data)),
+                )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
     def test_the_workflow_has_four_steps_that_close_an_issue(self):
         self.assertEqual(
             [step.get("name") for step in self.closing_steps(self.shipped())],
@@ -4088,13 +4103,17 @@ class MainHealthNewestReportRule(unittest.TestCase):
         data = self.shipped()
         step = self.step(data, name)
         lines = step["run"].splitlines()
-        calls = [
+        drill = next(
             index
             for index, line in enumerate(lines)
-            if check_workflows.ISSUE_READ_RUNS in line
-        ]
-        self.assertEqual(len(calls), 2)
-        del lines[calls[1]]
+            if line.strip() == 'PR_RUNS_ISSUE="$PR_RUNS_DRILL_ISSUE"'
+        )
+        victim = next(
+            index
+            for index, line in enumerate(lines)
+            if index > drill and check_workflows.ISSUE_READ_RUNS in line
+        )
+        del lines[victim]
         step["run"] = "\n".join(lines)
         self.assertIn(
             f"the step {name!r} closes the issue without calling the read of the newest "

@@ -85,11 +85,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
   The reporter closes the other half: a pass can close the issue between the reporter's
   lookup and its comment, so the reporter reads the issue's state after the comment and
   reopens an issue it found closed.
-- The other four audits' closers now do the same, because they have the same race:
-  `pin-audit.yml`, `ruleset-audit.yml`, `verify-release-audit.yml` and
-  `key-drift-audit.yml` read the issue again after every close and reopen it when a newer
-  run id is there, with a comment saying why it came back. A report that lands between the
-  read and the close was closed with the issue before, and nothing put it back.
+- The other audits' closers now do the same, because they have the same race:
+  `pin-audit.yml`, `ruleset-audit.yml`, `verify-release-audit.yml`, `key-drift-audit.yml`
+  and the four closing steps of `main-health-audit.yml` read the issue again after every
+  close and reopen it when a newer run id is there, with a comment saying why it came back.
+  A report that lands between the read and the close was closed with the issue before, and
+  nothing put it back.
   `Tools/check-workflows.py` requires each read in the place it runs and the reopen after
   it, as one rule per step, and `Tools/test_check_workflows.py` drops each in turn and
   expects the rule to name it. The closer rule is one function, `close_reopen_problems`,

@@ -350,7 +350,7 @@ the guard would close on it. All five `SCHEDULED_AUDITS` entries declare them wi
 script can close an issue, `main-health-audit.yml`'s four included: its pass closer reads
 `$body` and `$comments`, and the three steps that compose a body of their own read it
 through `issue_body` and `issue_comments`, so the read never overwrites the body they file.
-Each close in the four audits named in `REOPENING_AUDITS` is followed by the same read again
+Each close in the five audits named in `REOPENING_AUDITS` is followed by the same read again
 and a reopen when a newer id is there: the read and the close are two calls, and a report
 that lands between them would otherwise close with the issue and stay unread.
 The reporter also names `GH_REPO: ${{ github.repository }}` in
@@ -1242,10 +1242,9 @@ verification can read the issue, a newer failure can comment, and the older one 
 over that report. The step therefore reads the newest run again after the close and reopens
 the issue when a newer id is there, with a comment saying why it came back, and the rule
 requires that second read and the reopen after it. The same rule holds every audit named in
-`REOPENING_AUDITS` — `pin-audit.yml`, `ruleset-audit.yml`, `verify-release-audit.yml` and
-`key-drift-audit.yml` — because the race is the same one: each close there is followed by
-the read again and the reopen. `main-health-audit.yml`'s four closing steps read the newest
-run and compare it, but they do not reopen yet, so they are not named there. The reporter
+`REOPENING_AUDITS` — `pin-audit.yml`, `ruleset-audit.yml`, `main-health-audit.yml`,
+`verify-release-audit.yml` and `key-drift-audit.yml` — because the race is the same one:
+each close there is followed by the read again and the reopen. The reporter
 closes the other half of that race: a pass can close the issue between the reporter's
 lookup and its comment, so the
 reporter reads the issue's state after the comment and reopens an issue it found closed,

@@ -1643,13 +1643,13 @@ ISSUE_REPORTED_STATE = (
     "if [ \"$(gh issue view \"$number\" --json state --jq '.state')\" = \"CLOSED\" ]; then"
 )
 
-# The audits whose closer reads the issue again after a close and reopens it on a newer
-# run id. A read and a close are two calls, and a report can land between them: the close
-# then closes over that report and nothing puts it back. main-health's four closing steps
-# carry the read and the guard, but not this block, so they are not named here.
+# Every audit whose steps close an issue reads the issue again after a close and reopens it
+# on a newer run id. A read and a close are two calls, and a report can land between them:
+# the close then closes over that report and nothing puts it back.
 REOPENING_AUDITS = (
     AUDIT_WORKFLOW,
     RULESET_AUDIT_WORKFLOW,
+    MAIN_HEALTH_WORKFLOW,
     VERIFY_AUDIT_WORKFLOW,
     KEY_AUDIT_WORKFLOW,
 )
