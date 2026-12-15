@@ -14,15 +14,15 @@ Cloudflare account. The stalled line names that secret by reading
 the Worker no longer reads.
 
 So this asks the Actions API the one question that fault changes: when did a
-`workflow_dispatch` run of `main-health-audit.yml` on `main` last begin? The Worker's
-dispatch and a maintainer's press of **Run workflow** create the same event, and GitHub
-records no account on it, so the runs alone cannot say who asked. One dispatch is
-therefore not a clear: a timer asking every fifteen minutes leaves a run every fifteen
-minutes, and a press leaves exactly one. A clear needs two dispatches inside the bound.
-One dispatch inside it is reported as `unknown`, which files nothing and keeps an issue
-already open — on 2026-12-12 a drill's hand dispatch, two minutes old, closed a finding
-that was 44.6h old, and one run could not have done that here. Two presses inside three
-hours still read as a timer, which is the limit of what the runs say. The bound is
+`workflow_dispatch` run of `main-health-audit.yml` on `main` started by the Worker last
+begin? The Worker and a maintainer's press of **Run workflow** create the same event, and
+GitHub records no account on it, so the runs alone cannot say who asked. The workflow's
+`run-name` marks a dispatch whose `dispatched_by` input is `main-health-dispatch`, which
+is the value the Worker sends; the Worker's runs carry the title
+`Main health [main-health-dispatch]`, and every other dispatch carries a title without
+it. Only runs with that title count here, so a maintainer press, a drill, or any number of
+presses cannot clear a finding. One marked dispatch inside the bound is a clear: the
+marker says the Worker started it, so the timer is asking for runs again. The bound is
 `--max-age-hours` (3 by default): the timer asks for a run every fifteen minutes, so
 twelve slots in a row with none is a fault, and three hours is far longer than the write a
 healthy dispatch takes — the audit finished in nine seconds on 2026-12-12.
@@ -67,13 +67,14 @@ EVENT = "workflow_dispatch"
 # How old the newest dispatch may be before it is a fault: twelve slots of the timer's
 # fifteen minutes. A healthy one is seconds old.
 MAX_AGE_HOURS = 3.0
-# How many dispatches inside the bound are a timer rather than one press. The timer leaves
-# twelve in three hours and a press leaves one, so two is the smallest number that says a
-# repeat happened.
-MIN_DISPATCHES = 2
 # How many runs the listing asks for. A bound of three hours holds twelve dispatches, so
-# this leaves room for a shorter cron without asking for more than one page.
-PAGE = 20
+# this leaves room for a shorter cron and for hand dispatches without asking for more than
+# one page. Hand dispatches do not count, but they still sit in the listing.
+PAGE = 100
+# The run-name the workflow gives a dispatch whose `dispatched_by` input is the Worker's
+# value. It is the only attribution GitHub exposes: the run's `display_title` carries the
+# evaluated run-name, and dispatch inputs themselves are not in the run's API object.
+WORKER_TITLE = "Main health [main-health-dispatch]"
 # The shape GitHub writes both timestamps in.
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
 # The Worker's own code, which is where the secret's name is read: the stalled line tells a
@@ -131,11 +132,20 @@ def started_of(run):
     return None
 
 
+def from_worker(run):
+    """Whether a run carries the run-name the Worker's dispatch input gives it.
+
+    A hand dispatch leaves the input empty and gets the plain title, so it never counts as
+    a Worker run however recently it started.
+    """
+    return run.get("display_title") == WORKER_TITLE
+
+
 def address(repo):
     """The listing this asks: the newest runs the dispatch event created on the branch.
 
-    Newest first, which is the order GitHub answers in, so the first entry is the dispatch
-    whose age is judged and the rest are what tells a timer from a press.
+    Newest first, which is the order GitHub answers in; the Worker's runs are picked out
+    of it by `display_title`, since the API cannot filter on run-name.
     """
     return (
         f"https://api.github.com/repos/{repo}/actions/workflows/{WORKFLOW}/runs"
@@ -191,23 +201,23 @@ def verdict(runs, now, bound_hours, binding=FROM_CODE):
     """(state, line) for the dispatches read: True clears, False files, None judges nothing.
 
     The bound is exclusive — a dispatch exactly `bound_hours` old still counts — so the
-    first age that fails is the one a test can pin from both sides. A clear also needs
-    two dispatches inside the bound, because one is what a press or a drill leaves and the
-    runs carry no account to tell that press from the timer. `None` is a run that judged
-    neither way: it files nothing and closes nothing. `binding` is the name the stalled line
-    gives: the default reads it from the Worker's code, and None is a code that names none.
+    first age that fails is the one a test can pin from both sides. Only marked Worker
+    runs are judged, because a press or a drill leaves no marker and cannot clear a stop.
+    `None` is a run that judged neither way: it files nothing and closes nothing.
     """
+    runs = [run for run in runs if from_worker(run)]
     if not runs:
         return False, (
-            f"the Actions API lists no {EVENT} run of {WORKFLOW} on {BRANCH} at all, so "
-            "main-health-dispatch has never started the audit, or that history is gone. "
-            "The audit's own cron is the only thing judging main"
+            f"the Actions API lists no {EVENT} run of {WORKFLOW} on {BRANCH} started by "
+            f"main-health-dispatch (run-name `{WORKER_TITLE}`) at all, so the Worker has "
+            "never started the audit, or that history is gone. A hand dispatch leaves no "
+            "marker and never counts. The audit's own cron is the only thing judging main"
         )
     moment = started_of(runs[0])
     if moment is None:
         return None, (
-            f"the newest {EVENT} run of {WORKFLOW} on {BRANCH} carries no readable date, "
-            "so its age is unknown"
+            f"the newest {EVENT} run of {WORKFLOW} on {BRANCH} started by the Worker "
+            "carries no readable date, so its age is unknown"
         )
     age = (now - moment).total_seconds() / 3600.0
     at = moment.strftime(STAMP)
@@ -228,36 +238,18 @@ def verdict(runs, now, bound_hours, binding=FROM_CODE):
             f"main-health-dispatch has not started {WORKFLOW} on {BRANCH} for {age:.1f}h: "
             f"the newest {EVENT} run of it there began at {at}, more than the "
             f"{bound_hours:g}h bound. A Worker whose secret is missing throws once per "
-            "cron and answers nothing, and the binding the live Worker reads is in its "
-            "Workers Logs: run `npx wrangler tail main-health-dispatch`, or read "
-            "Workers & Pages, that Worker, then Logs. Read the failing error line and "
-            "confirm the binding the live Worker reads before you write a secret, "
-            "especially after a rename or rollback; "
-            f"{setting}. The audit's own cron still judges main, so "
-            "nothing here is unjudged; the quarter-hour timer is what stopped. One press "
-            "of **Run workflow** also leaves a dispatch here, so this line can be a press "
-            "that arrived long before the timer did, and that press hides the stop until "
-            "it is older than the bound"
-        )
-    inside = 0
-    for run in runs:
-        other = started_of(run)
-        if other is not None and (now - other).total_seconds() / 3600.0 <= bound_hours:
-            inside += 1
-    if inside < MIN_DISPATCHES:
-        return None, (
-            f"the newest {EVENT} run of {WORKFLOW} on {BRANCH} began {age * 60.0:.0f}m "
-            f"ago ({at}), inside the {bound_hours:g}h bound, but it is the only one there: "
-            "the timer asks for a run every fifteen minutes, and one press of **Run "
-            "workflow** or one drill leaves exactly one run. GitHub records no account on "
-            "a dispatch, so one run cannot tell a press from the timer: this run judges "
-            "nothing, files nothing, and an issue already open stays open for a run that "
-            f"reads {MIN_DISPATCHES} dispatches inside the bound"
+            "cron and answers nothing, and that line is only in its Workers Logs: run "
+            "`npx wrangler tail main-health-dispatch`, or read Workers & Pages, that "
+            "Worker, then Logs, and set the secret with `npx wrangler secret put "
+            "GITHUB_DISPATCH_TOKEN` (infra/main-health-dispatch/README.md names both "
+            "ways). The audit's own cron still judges main, so nothing here is unjudged; "
+            "the quarter-hour timer is what stopped. Hand dispatches leave no marker and "
+            "are ignored here, so they cannot hide or clear this stop"
         )
     return True, (
         f"main-health-dispatch started {WORKFLOW} on {BRANCH} {age * 60.0:.0f}m ago "
-        f"({at}), inside the {bound_hours:g}h bound, and {inside} dispatches are inside "
-        "it: a timer asking every fifteen minutes, not one press"
+        f"({at}), inside the {bound_hours:g}h bound and marked as a Worker dispatch: the "
+        "timer is asking for runs again"
     )
 
 

@@ -1,4 +1,5 @@
 name: Main health
+run-name: "Main health${{ inputs.dispatched_by == 'main-health-dispatch' && ' [main-health-dispatch]' || '' }}"
 
 # `main` is where every merge lands, and its required checks are the gate that lets them.
 # A pull request with a red required check cannot merge, but nothing watched the branch
@@ -214,6 +215,10 @@ on:
     - cron: '13 5 * * *'
   workflow_dispatch:
     inputs:
+      dispatched_by:
+        description: 'Set by infra/main-health-dispatch; leave empty on a hand dispatch'
+        type: string
+        default: ''
       simulate_failure:
         description: 'Drill the issue steps: fail with canned output instead of reading main'
         type: boolean
@@ -812,13 +817,19 @@ jobs:
       # this asks the API only on a run it did not start, and `Tools/check-dispatcher.py`
       # prints `stalled: ` when the newest dispatch is older than three hours — twelve
       # slots of its fifteen minutes — and `state: ` for whether this run could judge.
-      # A press of **Run workflow** and a drill create the same event as the Worker's
-      # dispatch, and GitHub records no account on it, so one run inside the bound clears
-      # nothing: a clear needs two, which is a clock asking every fifteen minutes and not
-      # one press. On 2026-12-12 a drill's two-minute-old press closed a 44.6h finding.
+      # A hand press of **Run workflow** and a drill create the same event as the Worker's
+      # dispatch, and GitHub records no account on it. The Worker therefore sends the input
+      # `dispatched_by: main-health-dispatch`, the top-level `run-name` appends
+      # `[main-health-dispatch]` only for that value, and `Tools/check-dispatcher.py` counts
+      # only runs whose `display_title` carries the marker. A hand press leaves the input
+      # empty and never counts, however many times it is pressed; one marked dispatch inside
+      # the bound is a clear, because it says the Worker is asking for runs again.
       # This read and the issue step below run after a failed audit too, and neither is
       # gated on `success()`: a red tip and a stopped timer are two faults, and the audit's
-      # own issue names only the first. A run that finds both files both issues.
+      # own issue names only the first. A run that finds both files both issues. A failed
+      # audit never closes the dispatcher issue, so a late failing run cannot end a newer
+      # stall finding; the close also reads the issue body and keeps it when a newer run
+      # id is named there.
       - name: Judge whether the dispatcher is still starting this workflow
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         env:
@@ -843,9 +854,12 @@ jobs:
       # dispatch that has long been superseded. A run that finds the timer on time closes
       # it, and an answer that could not be read leaves it open, because that is not a
       # clear. It runs after a failed audit too, so a red tip cannot keep a stopped timer
-      # out of the issue list: one run can then file this issue and the audit's. A drill
-      # files under a title of its own, chosen before the lookup, so canned output never
-      # replaces the body of a real finding.
+      # out of the issue list: one run can then file this issue and the audit's. A failed
+      # audit still cannot close the issue: `Tools/dispatcher-issue.sh` is handed
+      # `job.status` and turns a clear into `keep` unless the audit passed. Every close
+      # reads the issue body first and stays shut when it names a newer run id, so an older
+      # audit cannot close a newer stall finding. A drill files under a title of its own,
+      # chosen before the lookup, so canned output never replaces the body of a real finding.
       #
       # Which of the three happens, and every sentence each one files, is decided in
       # `Tools/dispatcher-issue.sh`, so `Tools/test_dispatcher_issue.py` runs all three
@@ -888,6 +902,7 @@ jobs:
             --log dispatcher-watch.log \
             --run-url "$run_url" \
             --drill "${{ inputs.simulate_dispatcher }}" \
+            --job-status "${{ job.status }}" \
             --body dispatcher-issue.md \
             --comment dispatcher-issue-comment.md \
             --cleanup dispatcher-issue-cleanup.md)

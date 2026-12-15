@@ -52,7 +52,7 @@ async function dispatch(env, at) {
       "user-agent": "main-health-dispatch",
       "x-github-api-version": "2022-11-28",
     },
-    body: JSON.stringify({ ref: REF }),
+    body: JSON.stringify({ ref: REF, inputs: { dispatched_by: "main-health-dispatch" } }),
   });
   if (response.status === 204) {
     console.log(

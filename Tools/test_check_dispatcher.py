@@ -3,16 +3,18 @@
 
 The live read is exercised by `.github/workflows/main-health-audit.yml`; this file pins what
 each answer means for the timer, with no network. The cases are the ones the watch exists
-to tell apart: two dispatches inside the bound, one inside it on its own, one past it, a run
-list with nothing in it, an answer carrying no readable date, and a read that could not
-answer at all. Each is held to the line it prints, because the workflow's issue step greps
-`stalled: ` and reads `state: ` to decide whether silence on a run is a clear.
+to tell apart: a marked Worker dispatch inside the bound, hand dispatches with no marker,
+one past the bound, a run list with nothing marked by the Worker, an answer carrying no
+readable date, and a read that could not answer at all. Each is held to the line it prints,
+because the workflow's issue step greps `stalled: ` and reads `state: ` to decide whether
+silence on a run is a clear.
 
 The one-dispatch case is the fault this file was extended for: a drill on 2026-12-12
 pressed **Run workflow**, which creates the same event the Cloudflare Worker creates, and
 the next push run read that single two-minute-old run as a timer starting the workflow
 again. It closed a finding that was 44.6h old, with the comment "the timer is starting this
-workflow again". One run is a press, so it clears nothing here.
+workflow again". One run is a press, so it clears nothing here. Runs without the Worker's
+run-name marker are ignored too, so even two fresh presses cannot clear a stop.
 """
 
 import contextlib
@@ -41,13 +43,14 @@ def load(name, filename):
 dispatcher = load("check_dispatcher", "check-dispatcher.py")
 
 
-def run(hours=0.25, **fields):
+def run(hours=0.25, worker=True, **fields):
     """One entry from the runs listing, started `hours` before the held clock."""
     body = {
         "created_at": (AT - timedelta(hours=hours)).strftime(dispatcher.STAMP),
         "run_started_at": (AT - timedelta(hours=hours)).strftime(dispatcher.STAMP),
         "event": dispatcher.EVENT,
         "head_branch": dispatcher.BRANCH,
+        "display_title": dispatcher.WORKER_TITLE if worker else "Main health",
     }
     body.update(fields)
     return body
@@ -66,26 +69,62 @@ class VerdictTest(unittest.TestCase):
             body = {"workflow_runs": [answer]}
         return dispatcher.verdict(dispatcher.runs_of(body), AT, bound)
 
-    def test_two_dispatches_inside_the_bound_are_on_time(self):
-        # The timer leaves one run every fifteen minutes, so two inside the bound is the
-        # smallest thing that says the quarter-hour clock is running.
+    def test_marked_dispatches_inside_the_bound_are_on_time(self):
         fresh, line = self.judge([run(hours=0.1), run(hours=0.35)])
         self.assertIs(fresh, True)
         self.assertIn("6m ago", line)
         self.assertIn("inside the 3h bound", line)
-        self.assertIn("and 2 dispatches are inside it", line)
-        self.assertIn("not one press", line)
+        self.assertIn("marked as a Worker dispatch", line)
+        self.assertIn("timer is asking for runs again", line)
 
-    def test_one_dispatch_inside_the_bound_is_not_a_clear(self):
-        # A drill or a press of **Run workflow** leaves exactly one run, and GitHub records
-        # no account on it: reading it as the timer is closed a real finding on
-        # 2026-12-12.
+    def test_one_marked_worker_dispatch_inside_the_bound_is_a_clear(self):
+        # The run-name says the Worker started this run, so one dispatch inside the bound
+        # already shows that the timer is asking for runs again.
         fresh, line = self.judge(run(hours=0.03))
-        self.assertIsNone(fresh)
-        self.assertIn("only one there", line)
-        self.assertIn("one press of **Run workflow**", line)
-        self.assertIn("judges nothing", line)
-        self.assertIn("file", line)
+        self.assertIs(fresh, True)
+        self.assertIn("2m ago", line)
+        self.assertIn("marked as a Worker dispatch", line)
+
+    def test_two_hand_dispatches_cannot_clear_a_stopped_worker(self):
+        # The event carries no account, but the run-name does: two fresh presses with the
+        # plain title are not the timer and cannot clear a Worker that stopped four hours ago.
+        fresh, line = self.judge(
+            [run(hours=0.1, worker=False), run(hours=0.2, worker=False), run(hours=4.0)]
+        )
+        self.assertIs(fresh, False)
+        self.assertIn("for 4.0h", line)
+        self.assertIn("more than the 3h bound", line)
+
+    def test_hand_dispatches_alone_never_count_as_a_timer(self):
+        fresh, line = self.judge(
+            [run(hours=0.05, worker=False), run(hours=0.2, worker=False)]
+        )
+        self.assertIs(fresh, False)
+        self.assertIn("started by main-health-dispatch", line)
+        self.assertIn("hand dispatch leaves no marker", line)
+
+    def test_a_newer_hand_dispatch_does_not_hide_an_older_worker_run(self):
+        fresh, line = self.judge([run(hours=0.05, worker=False), run(hours=4.0)])
+        self.assertIs(fresh, False)
+        self.assertIn("for 4.0h", line)
+
+    def test_one_worker_run_plus_hand_dispatches_is_a_clear(self):
+        fresh, line = self.judge(
+            [
+                run(hours=0.05, worker=False),
+                run(hours=0.1, worker=False),
+                run(hours=0.2),
+            ]
+        )
+        self.assertIs(fresh, True)
+        self.assertIn("marked as a Worker dispatch", line)
+
+    def test_a_run_without_a_display_title_is_not_the_worker(self):
+        fresh, line = self.judge(
+            [run(hours=0.1, display_title=None), run(hours=0.2, display_title="Main health")]
+        )
+        self.assertIs(fresh, False)
+        self.assertIn("no workflow_dispatch run", line)
 
     def test_a_dispatch_past_the_bound_is_stalled(self):
         fresh, line = self.judge(run(hours=4.0))
@@ -170,10 +209,23 @@ class ReportTest(unittest.TestCase):
         self.assertNotIn("stalled: ", text)
         self.assertTrue(text.rstrip().endswith("state: complete"))
 
-    def test_one_dispatch_ends_incomplete_and_files_nothing(self):
+    def test_one_marked_dispatch_is_a_clear(self):
+        code, text = self.report(body={"workflow_runs": [run(hours=0.03)]})
+        self.assertEqual(code, 0)
+        self.assertIn("ok: ", text)
+        self.assertNotIn("stalled: ", text)
+        self.assertTrue(text.rstrip().endswith("state: complete"))
+
+    def test_a_run_with_no_date_ends_incomplete_and_files_nothing(self):
         # The issue step reads `state: ` to decide whether silence is a clear, and a run
         # that judged nothing must not read as one.
-        code, text = self.report(body={"workflow_runs": [run(hours=0.03)]})
+        code, text = self.report(
+            body={
+                "workflow_runs": [
+                    run(hours=0.5, created_at=None, run_started_at=None)
+                ]
+            }
+        )
         self.assertEqual(code, 0)
         self.assertIn("unknown: ", text)
         self.assertNotIn("stalled: ", text)

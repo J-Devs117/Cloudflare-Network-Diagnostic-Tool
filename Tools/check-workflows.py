@@ -727,6 +727,27 @@ DISPATCHER_ISSUE_INPUT = "simulate_dispatcher"
 # `gh issue close` takes no body file, so the step reads them back with `cat`, and a flag
 # dropped here names a file nothing wrote.
 DISPATCHER_ISSUE_OUTPUTS = ("--body", "--comment", "--cleanup")
+# The Cloudflare Worker that holds the timer, and the marker that attributes its dispatch
+# runs. GitHub records no account on a workflow_dispatch run, so a maintainer press and the
+# Worker's dispatch look alike in the event; the Worker sends an input, the workflow's
+# run-name puts it in `display_title`, and the checker counts only runs whose title carries
+# it. Every piece is pinned so a hand dispatch cannot count as the timer again.
+DISPATCHER_WORKER = "infra/main-health-dispatch/src/index.js"
+DISPATCHER_WORKER_BODY = (
+    'body: JSON.stringify({ ref: REF, inputs: { dispatched_by: "main-health-dispatch" } }),'
+)
+DISPATCHER_CHECKER = "Tools/check-dispatcher.py"
+DISPATCHER_CHECKER_TEST = "Tools/test_check_dispatcher.py"
+DISPATCHER_ATTRIBUTION_INPUT = "dispatched_by"
+DISPATCHER_ATTRIBUTION_VALUE = "main-health-dispatch"
+DISPATCHER_RUN_TITLE = "Main health [main-health-dispatch]"
+DISPATCHER_RUN_NAME = (
+    "Main health${{ inputs.dispatched_by == 'main-health-dispatch' && "
+    "' [main-health-dispatch]' || '' }}"
+)
+DISPATCHER_CHECKER_TITLE = f'WORKER_TITLE = "{DISPATCHER_RUN_TITLE}"'
+DISPATCHER_CHECKER_FILTER = 'run.get("display_title") == WORKER_TITLE'
+DISPATCHER_JOB_STATUS = r'--job-status\s+"?\$\{\{\s*job\.status\s*\}\}"?'
 # The pull-request review of a changed pin, and the only directory one can change in.
 REVIEW_WORKFLOW = "pin-review.yml"
 REVIEW_PATHS = ".github/workflows/**"
@@ -4483,6 +4504,18 @@ def check_dispatcher_issue(label, data, sources=None):
     issue step — must also survive a failed audit, since a red tip is where a stopped
     timer is found: a guard on `success()` skips the read, leaves the drill with no log to
     stage, and files nothing.
+
+    A hand dispatch creates the same `workflow_dispatch` event as the Worker's cron, and
+    GitHub records no account on it, so attribution is pinned on all three sides: the
+    Worker sends `inputs.dispatched_by = main-health-dispatch`, the workflow declares that
+    input and puts the marker in its `run-name`, and `Tools/check-dispatcher.py` counts
+    only runs whose `display_title` carries the marker. A maintainer press leaves the
+    marker empty, so no number of presses can clear a stop.
+
+    A failed audit may file the stopped timer, but it may not close the issue: the script
+    is handed `job.status` and turns a clear into `keep` unless the audit passed. The close
+    itself is held behind a fresh read of the issue body's newest run id, so an older audit
+    that finishes late cannot close a newer stall finding.
     """
     if data is None:
         return
@@ -4612,6 +4645,107 @@ def check_dispatcher_issue(label, data, sources=None):
             f"{label}: {DISPATCHER_ISSUE_TEST} names {DISPATCHER_ISSUE_SCRIPT} but never "
             "launches it with subprocess, so a script that stopped composing a branch "
             "would leave those branches green"
+        )
+
+    # The Worker, the workflow's dispatch input and run-name, and the checker's title
+    # filter all have to agree, or a maintainer-triggered run can close a real stop again.
+    run_name = str(data.get("run-name") or "").strip()
+    if run_name != DISPATCHER_RUN_NAME:
+        fail(
+            f"{label}: the top-level run-name is {run_name!r} instead of "
+            f"{DISPATCHER_RUN_NAME!r}, so a run cannot say whether the Worker or a hand "
+            "press started it and the checker cannot attribute its dispatches"
+        )
+    spec_now = data.get("on", data.get(True, MISSING))
+    events = spec_now if isinstance(spec_now, dict) else None
+    dispatch = events.get("workflow_dispatch") if isinstance(events, dict) else None
+    declared_inputs = dispatch.get("inputs") if isinstance(dispatch, dict) else None
+    declared = (
+        declared_inputs.get(DISPATCHER_ATTRIBUTION_INPUT)
+        if isinstance(declared_inputs, dict)
+        else None
+    )
+    if not isinstance(declared, dict):
+        fail(
+            f"{label}: workflow_dispatch declares no {DISPATCHER_ATTRIBUTION_INPUT!r} "
+            "input, so the Worker cannot mark its dispatch runs and a hand press cannot "
+            "be told apart from the timer"
+        )
+    else:
+        if str(declared.get("type") or "") != "string":
+            fail(
+                f"{label}: the {DISPATCHER_ATTRIBUTION_INPUT!r} input is "
+                f"{declared.get('type')!r}, not 'string', so the Worker's marker cannot be "
+                "sent through the dispatch input"
+            )
+        if declared.get("default") != "":
+            fail(
+                f"{label}: the {DISPATCHER_ATTRIBUTION_INPUT!r} input defaults to "
+                f"{declared.get('default')!r} instead of an empty string, so a hand "
+                "dispatch could carry the Worker's marker without the Worker sending it"
+            )
+    worker = body_source(DISPATCHER_WORKER, sources)
+    if not worker:
+        fail(
+            f"{label}: {DISPATCHER_WORKER} is missing or empty, so nothing marks the "
+            "runs the Worker starts and the checker cannot tell them from a press"
+        )
+    elif DISPATCHER_WORKER_BODY not in worker:
+        fail(
+            f"{label}: {DISPATCHER_WORKER} does not send "
+            f"inputs.{DISPATCHER_ATTRIBUTION_INPUT} = "
+            f"{DISPATCHER_ATTRIBUTION_VALUE!r} with its dispatch, so the workflow's "
+            "run-name never carries the Worker's marker and the timer can never clear a stop"
+        )
+    checker_source = body_source(DISPATCHER_CHECKER, sources)
+    if not checker_source:
+        fail(
+            f"{label}: {DISPATCHER_CHECKER} is missing or empty, so nothing reads the "
+            "dispatcher's last run and no stop is reported"
+        )
+    elif DISPATCHER_CHECKER_TITLE not in checker_source:
+        fail(
+            f"{label}: {DISPATCHER_CHECKER} does not pin the Worker run-name "
+            f"{DISPATCHER_RUN_TITLE!r}, so it cannot tell the Worker's runs from a hand "
+            "dispatch"
+        )
+    elif DISPATCHER_CHECKER_FILTER not in checker_source:
+        fail(
+            f"{label}: {DISPATCHER_CHECKER} does not select runs by the Worker title on "
+            "`display_title`, so a hand dispatch can still count as a timer and clear a stop"
+        )
+    checker_test = body_source(DISPATCHER_CHECKER_TEST, sources)
+    if not checker_test:
+        fail(
+            f"{label}: {DISPATCHER_CHECKER_TEST} is missing or empty, so the checker's "
+            "attribution branches are only exercised by a live run"
+        )
+
+    # The issue step must hand the script the audit job's own status: a failed audit may
+    # report a stop, but it may not close the issue, or an older failed run can end a newer
+    # finding. The close itself must sit inside the else branch of the newest-run guard, and
+    # each close reads the issue body immediately before it.
+    if not re.search(DISPATCHER_JOB_STATUS, block):
+        fail(
+            f"{label}: the step that reports a stopped dispatcher never passes "
+            "--job-status from job.status to "
+            f"{DISPATCHER_ISSUE_SCRIPT}, so a failed audit can still close the issue"
+        )
+    closes = command_count(reporter, "gh issue close")
+    guarded = sum(
+        command_count(body, "gh issue close")
+        for body in branch_else_bodies(reporter, ISSUE_NEWER_REPORT)
+    )
+    if closes and guarded != closes:
+        fail(
+            f"{label}: the step that reports a stopped dispatcher runs `gh issue close` "
+            "outside the branch that keeps a newer report, so an older audit can close a "
+            "newer stall finding"
+        )
+    elif closes and reporter.count('read_runs "$number"') < closes:
+        fail(
+            f"{label}: the step that reports a stopped dispatcher closes an issue without "
+            "reading its body first, so it cannot see a newer stall finding"
         )
 
 

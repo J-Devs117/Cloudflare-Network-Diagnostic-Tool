@@ -14,8 +14,8 @@ What is pinned, per branch:
 - a `stalled: ` line files the issue, and its body quotes one bullet per line read: the
   finding is the age of a dispatch, and the line says what that age is;
 - a `state: complete` log with no stall line closes the issue, and the comment names the
-  run that closed it, says two dispatches inside the bound is a timer and not one press,
-  and says another stop files a new issue;
+  run that closed it, says a marked Worker dispatch inside the bound is a timer and not one
+  press, and says another stop files a new issue;
 - an empty log, a missing one, or one that says `state: incomplete` closes nothing: a read
   that could not answer is not a clear, and a step that never ran leaves no state at all —
   closing on either would end a fault nobody repaired — so the plan carries the sentence
@@ -50,7 +50,7 @@ STALLED = (
 )
 CLAIM = "has stopped starting this workflow inside the bound it gives it"
 CANNED = f"The main health audit was drilled with simulate_dispatcher on run {URL}."
-CLEAR = f"on run {URL} found two dispatches inside the bound"
+CLEAR = f"on run {URL} found a Worker dispatch inside the bound"
 NOTICE = (
     "no clear was read on this run, so no finding here is not a clear: the dispatcher "
     "issue stays open for a run that can judge the timer"
@@ -69,7 +69,7 @@ class DispatcherIssueRule(unittest.TestCase):
         self.comment = self.directory / "comment.md"
         self.cleanup = self.directory / "cleanup.md"
 
-    def compose(self, journal="", drill="", missing=False, arguments=None):
+    def compose(self, journal="", drill="", status="success", missing=False, arguments=None):
         """Run the shipped script, with `journal` written where it reads unless it is
         missing."""
         if not missing:
@@ -84,6 +84,8 @@ class DispatcherIssueRule(unittest.TestCase):
                 URL,
                 "--drill",
                 drill,
+                "--job-status",
+                status,
                 "--body",
                 str(self.body),
                 "--comment",
@@ -143,10 +145,10 @@ class DispatcherIssueRule(unittest.TestCase):
         self.assertIn(f"- {STALLED}\n", body)
         self.assertIn("- a second dispatch also stopped\n", body)
 
-    def test_two_dispatches_inside_the_bound_close_the_issue(self):
+    def test_a_worker_dispatch_inside_the_bound_closes_the_issue(self):
         run = self.compose(
-            journal="ok: main-health-dispatch started main-health-audit.yml on main 4m ago, "
-            "and 2 dispatches are inside it\nstate: complete\n"
+            journal="ok: main-health-dispatch started main-health-audit.yml on main 4m ago "
+            "and marked as a Worker dispatch\nstate: complete\n"
         )
         self.assert_planned(run)
         plan = self.plan(run)
@@ -156,11 +158,50 @@ class DispatcherIssueRule(unittest.TestCase):
         self.assertNotIn("notice", plan)
         comment = self.written(self.comment)
         self.assertIn(CLEAR, comment)
-        self.assertIn("One press of Run workflow leaves one run", comment)
+        self.assertIn("A hand dispatch leaves no marker", comment)
         self.assertIn("Another stop files a new issue.", comment)
         self.assertEqual(self.written(self.body), "")
         # A run that is not a drill clears a drill's issue even when it closed a real one.
         self.assertNotEqual(self.written(self.cleanup), "")
+
+    def test_a_failed_audit_files_a_stall_but_does_not_close_the_issue(self):
+        # The red tip is exactly when a stopped timer matters, so a failed audit still
+        # files it; but a failing run must not end a finding, least of all a newer one.
+        run = self.compose(
+            journal=f"stalled: {STALLED}\nstate: complete\n", status="failure"
+        )
+        self.assert_planned(run)
+        plan = self.plan(run)
+        self.assertEqual(plan["action"], "file")
+        self.assertEqual(plan["title"], "real")
+        self.assertEqual(plan["cleanup"], "no")
+        self.assertIn(CLAIM, self.written(self.body))
+        self.assertEqual(self.written(self.cleanup), "")
+
+    def test_a_failed_audit_never_closes_the_dispatcher_issue(self):
+        run = self.compose(
+            journal="ok: main-health-dispatch started main-health-audit.yml on main 4m ago\n"
+            "state: complete\n",
+            status="failure",
+        )
+        self.assert_planned(run)
+        plan = self.plan(run)
+        self.assertEqual(plan["action"], "keep")
+        self.assertEqual(plan["title"], "real")
+        self.assertEqual(plan["cleanup"], "no")
+        self.assertIn("did not pass", plan["notice"])
+        self.assertEqual(self.written(self.comment), "")
+
+    def test_a_failed_audit_does_not_close_a_drill_issue_either(self):
+        run = self.compose(
+            journal="ok: a Worker dispatch inside the bound\nstate: complete\n",
+            status="failure",
+        )
+        self.assert_planned(run)
+        plan = self.plan(run)
+        self.assertEqual(plan["action"], "keep")
+        self.assertEqual(plan["cleanup"], "no")
+        self.assertEqual(self.written(self.cleanup), "")
 
     def test_a_read_that_could_not_answer_closes_nothing(self):
         run = self.compose(
@@ -193,12 +234,11 @@ class DispatcherIssueRule(unittest.TestCase):
         self.assert_planned(run)
         self.assertEqual(self.plan(run)["action"], "keep")
 
-    def test_one_dispatch_inside_the_bound_closes_nothing(self):
-        # A drill's press and a press on **Run workflow** both leave one run, and the
-        # checker says so with `state: incomplete`. Reading it as a clear is what closed a
-        # real finding on 2026-12-12.
+    def test_an_incomplete_clear_closes_nothing(self):
+        # An unreadable date leaves `state: incomplete`, and an incomplete answer is not a
+        # clear: the issue stays open for a run that can judge the timer.
         run = self.compose(
-            journal="unknown: the newest run began 2m ago, but it is the only one there\n"
+            journal="unknown: the newest run carries no readable date\n"
             "state: incomplete\n"
         )
         self.assert_planned(run)
@@ -226,7 +266,7 @@ class DispatcherIssueRule(unittest.TestCase):
         self.assertEqual(self.written(self.cleanup), "")
 
     def test_a_drilled_clear_closes_under_the_drill_title_too(self):
-        run = self.compose(journal="ok: two dispatches inside the bound\nstate: complete\n", drill="true")
+        run = self.compose(journal="ok: a Worker dispatch inside the bound\nstate: complete\n", drill="true")
         self.assert_planned(run)
         plan = self.plan(run)
         self.assertEqual(plan["action"], "close")
@@ -245,7 +285,7 @@ class DispatcherIssueRule(unittest.TestCase):
             self.assertFalse(self.written(self.body).startswith(CANNED))
 
     def test_a_run_that_is_not_a_drill_closes_an_issue_a_drill_left_behind(self):
-        run = self.compose(journal="ok: two dispatches inside the bound\nstate: complete\n")
+        run = self.compose(journal="ok: a Worker dispatch inside the bound\nstate: complete\n")
         self.assert_planned(run)
         cleanup = self.written(self.cleanup)
         self.assertIn(f"on run {URL} judged the timer for real", cleanup)
@@ -303,6 +343,35 @@ class DispatcherIssueRule(unittest.TestCase):
         run = self.compose(arguments=["sh", str(SCRIPT), "--log"])
         self.assertEqual(run.returncode, 2)
         self.assertIn("usage:", run.stderr)
+
+    def test_a_run_without_a_job_status_is_refused(self):
+        # Without it the script cannot tell a passing audit from a failed one, and a
+        # failed run would close a newer stall finding it must keep open.
+        arguments = [
+            "sh",
+            str(SCRIPT),
+            "--log",
+            str(self.log),
+            "--run-url",
+            URL,
+            "--drill",
+            "",
+            "--body",
+            str(self.body),
+            "--comment",
+            str(self.comment),
+            "--cleanup",
+            str(self.cleanup),
+        ]
+        run = self.compose(journal=f"stalled: {STALLED}\n", arguments=arguments)
+        self.assertEqual(run.returncode, 2)
+        self.assertEqual(run.stdout, "")
+        self.assertIn("usage:", run.stderr)
+
+    def test_a_job_status_that_is_not_known_is_refused(self):
+        run = self.compose(journal="state: complete\n", status="passed")
+        self.assertEqual(run.returncode, 2)
+        self.assertIn("success, failure or cancelled", run.stderr)
 
     def test_a_run_without_a_log_path_is_refused(self):
         arguments = [

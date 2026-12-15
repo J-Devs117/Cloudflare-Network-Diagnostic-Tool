@@ -9064,11 +9064,38 @@ class DispatcherIssueRule(unittest.TestCase):
             encoding="utf-8"
         )
 
-    def sources(self, script=None, test=None):
-        """The shipped script and self-test, or mutated text the rule reads instead."""
+    def repo(self, path):
+        return (pathlib.Path(__file__).resolve().parent.parent / path).read_text(
+            encoding="utf-8"
+        )
+
+    def sources(
+        self,
+        script=None,
+        test=None,
+        worker=None,
+        checker=None,
+        checker_test=None,
+    ):
+        """The shipped files and self-tests, or mutated text the rule reads instead."""
         return {
             self.SCRIPT: self.here("dispatcher-issue.sh") if script is None else script,
             self.TEST: self.here("test_dispatcher_issue.py") if test is None else test,
+            check_workflows.DISPATCHER_WORKER: (
+                self.repo(check_workflows.DISPATCHER_WORKER)
+                if worker is None
+                else worker
+            ),
+            check_workflows.DISPATCHER_CHECKER: (
+                self.repo(check_workflows.DISPATCHER_CHECKER)
+                if checker is None
+                else checker
+            ),
+            check_workflows.DISPATCHER_CHECKER_TEST: (
+                self.repo(check_workflows.DISPATCHER_CHECKER_TEST)
+                if checker_test is None
+                else checker_test
+            ),
         }
 
     def failures(self, data, **sources):
@@ -9279,6 +9306,97 @@ class DispatcherIssueRule(unittest.TestCase):
         problems = self.failures(self.shipped(), test=test)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("never launches it with subprocess", problems[0])
+
+    def test_a_worker_that_drops_the_dispatcher_marker_fails(self):
+        worker = self.repo(check_workflows.DISPATCHER_WORKER).replace(
+            check_workflows.DISPATCHER_WORKER_BODY,
+            "body: JSON.stringify({ ref: REF }),",
+        )
+        problems = self.failures(self.shipped(), worker=worker)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("inputs.dispatched_by", problems[0])
+
+    def test_a_workflow_without_the_dispatched_by_input_fails(self):
+        data = self.shipped()
+        del data["on"]["workflow_dispatch"]["inputs"]["dispatched_by"]
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("declares no 'dispatched_by' input", problems[0])
+
+    def test_a_dispatched_by_input_that_is_not_a_string_fails(self):
+        data = self.shipped()
+        data["on"]["workflow_dispatch"]["inputs"]["dispatched_by"]["type"] = "boolean"
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("not 'string'", problems[0])
+
+    def test_a_dispatched_by_input_with_a_nonempty_default_fails(self):
+        data = self.shipped()
+        data["on"]["workflow_dispatch"]["inputs"]["dispatched_by"][
+            "default"
+        ] = "main-health-dispatch"
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("defaults to", problems[0])
+
+    def test_a_run_name_without_the_worker_marker_fails(self):
+        data = self.shipped()
+        data["run-name"] = "Main health"
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("run-name", problems[0])
+
+    def test_a_checker_without_the_worker_title_fails(self):
+        checker = self.repo(check_workflows.DISPATCHER_CHECKER).replace(
+            check_workflows.DISPATCHER_CHECKER_TITLE, 'WORKER_TITLE = "Main health"'
+        )
+        problems = self.failures(self.shipped(), checker=checker)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not pin the Worker run-name", problems[0])
+
+    def test_a_checker_that_ignores_display_title_fails(self):
+        checker = self.repo(check_workflows.DISPATCHER_CHECKER).replace(
+            check_workflows.DISPATCHER_CHECKER_FILTER, "True"
+        )
+        problems = self.failures(self.shipped(), checker=checker)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not select runs by the Worker title", problems[0])
+
+    def test_a_missing_checker_self_test_fails(self):
+        problems = self.failures(self.shipped(), checker_test="")
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("Tools/test_check_dispatcher.py is missing or empty", problems[0])
+
+    def test_a_step_that_drops_job_status_fails(self):
+        problems = self.failures(self.without(self.shipped(), "--job-status"))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("never passes --job-status", problems[0])
+
+    def test_a_literal_job_status_fails(self):
+        data = self.shipped()
+        step = self.step(data)
+        step["run"] = step["run"].replace(
+            '--job-status "${{ job.status }}"', '--job-status "success"'
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("never passes --job-status", problems[0])
+
+    def test_a_close_outside_the_newer_run_guard_fails(self):
+        data = self.shipped()
+        step = self.step(data)
+        step["run"] = step["run"] + '\n          gh issue close "$number"\n'
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("outside the branch that keeps a newer report", problems[0])
+
+    def test_a_close_without_reading_the_issue_first_fails(self):
+        data = self.shipped()
+        step = self.step(data)
+        step["run"] = step["run"].replace('read_runs "$number"', "")
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("without reading its body first", problems[0])
 
 
 class Wiring(unittest.TestCase):

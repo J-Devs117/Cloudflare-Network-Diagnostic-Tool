@@ -1,9 +1,12 @@
 # main-health-dispatch
 
 A Cloudflare Worker on a fifteen-minute cron that starts
-`.github/workflows/main-health-audit.yml` on `main` with `workflow_dispatch`. GitHub's
-`schedule` delivery is best effort and produced fifteen runs in five days, 5.1 to 13 hours
-apart; a dispatch starts in seconds. The workflow keeps its own cron as the fallback.
+`.github/workflows/main-health-audit.yml` on `main` with `workflow_dispatch` and the
+input `dispatched_by: main-health-dispatch`. The workflow puts that marker in its
+`run-name`, so the dispatcher watch can tell the Worker's runs from a hand dispatch.
+GitHub's `schedule` delivery is best effort and produced fifteen runs in five days, 5.1
+to 13 hours apart; a dispatch starts in seconds. The workflow keeps its own cron as the
+fallback.
 
 ## Deploy
 
@@ -11,6 +14,10 @@ apart; a dispatch starts in seconds. The workflow keeps its own cron as the fall
 cd infra/main-health-dispatch
 npx wrangler deploy
 ```
+
+Deploy this Worker with the workflow change that adds the `dispatched_by` marker. An
+older Worker sends no marker, so the watch cannot count its runs and reports a stopped
+timer.
 
 ## Token
 
@@ -114,13 +121,14 @@ only here, once per cron, in the log above.
 
 `.github/workflows/main-health-audit.yml` reads it from the other side. On every run a
 dispatch did not start — a push to `main`, or its own cron — one of its steps asks the
-Actions API for the newest `workflow_dispatch` runs of itself on `main` and files one
-issue when that run is older than three hours; two runs inside the bound close it.
-Three hours is twelve slots of the cron below. A hand dispatch of the audit creates the
-same event as the Worker's, and GitHub records no account on it, so one run inside the
-bound is a press of **Run workflow** or a drill rather than a timer: it clears nothing, and
-an issue already open stays open. A press on a broken timer still hides the stop until the
-bound passes.
+Actions API for the newest `workflow_dispatch` runs of itself on `main`, keeps only runs
+whose `display_title` is `Main health [main-health-dispatch]`, and files one issue when
+the newest remaining run is older than three hours; a marked run inside the bound closes
+it. Three hours is twelve slots of the cron below. A hand dispatch of the audit creates
+the same event as the Worker's, but leaves `dispatched_by` empty and gets a title without
+the marker, so it never counts: no number of presses can clear a stop or hide it. A failed
+audit still files a stopped timer, but it never closes the dispatcher issue; only a passing
+audit whose run id is not older than the run named in the issue body can close it.
 
 ## Check
 
