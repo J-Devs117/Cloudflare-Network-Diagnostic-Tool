@@ -362,7 +362,17 @@ through `issue_body` and `issue_comments`, so the read never overwrites the body
 Each close in the five audits named in `REOPENING_AUDITS` is followed by the same read again
 and a reopen when a newer failure supersedes the resolution: the read and the close are two
 calls, and a report that lands between them would otherwise close with the issue and stay
-unread.
+unread. The post-close read runs through `read_after_close`, which tries `read_runs` up to
+three times and, if every try fails, reopens the issue, comments that the next pass can
+read it, and exits nonzero; `read_runs` returns failure when the body or comments request
+fails, so a failed read is not read as an empty history. `ISSUE_READ_AFTER_CLOSE` and
+`ISSUE_READ_AFTER_CLOSE_LINES` pin that call, the retry helper and those failure returns.
+`Tools/check-workflows.py` also holds each failure reporter to reconciling after its body
+edit or marker comment: `reconcile_issue "$number"` reads the issue state, and when a pass
+closed it, reads resolution history in a statement whose failure stops the step and reopens
+only when no newer resolution supersedes this run. After reopening it reads that history
+again and closes the issue back when a newer pass recorded its resolution in between.
+`ISSUE_RECONCILE_CALL` and `ISSUE_RECONCILE_LINES` pin the call and the helper.
 The reporter also names `GH_REPO: ${{ github.repository }}` in
 its own env: a failed checkout leaves `gh` no `origin` to infer the repository from, and that
 reporter is the step such a run reaches, so without it the body is written and nothing is
@@ -1269,8 +1279,13 @@ closes the other half of that race: a pass can close the issue between the repor
 lookup and its comment, so the
 reporter reads the issue's state after the comment, reads the resolution history in a
 statement whose failure stops the step, and reopens only in the branch for no newer
-resolution. The rule requires that fail-closed read, the post-comment state read and the
-guarded reopen. Either step alone leaves a window where a report lands on a closed issue.
+resolution. After reopening, it reads the resolution history again and closes the issue
+back if a newer pass recorded its resolution while it reopened, so the snapshot it acted
+on cannot outlive a completed resolution. When a passing verification finds no open issue,
+the closer records a tag-scoped resolution comment on the newest closed issue with the
+same title, so a delayed failure sees that pass and stays closed. The rule requires that
+closed-issue record and the reporter's second read and close-back. Either step alone
+leaves a window where a report lands on a closed issue.
 `Tools/check-workflows.py` fails a `verify-release.yml` that drops the reporter, the
 `always()` job or its two guards, either verification from `needs`, `issues: write`, the
 title, the tag, a token or repository, pipefail, either asset, the digest comparison, the
@@ -1290,9 +1305,20 @@ boolean that defaults to false and that a `release: published` event cannot set 
 The drill fails the Linux job with one `FAIL: ` line before anything is downloaded, and the
 reporter asks that input before it prints the wording a real failure uses, so a drilled
 issue says on its first line that no release was verified rather than accusing one, and
-the next run without the input closes it. `Tools/check-workflows.py` holds the input, the
-step and that ordering in place, and `Tools/test_check_workflows.py` pins each way either
-can be lost.
+the next run without the input closes it. That close applies to the tagged title only. A
+report filed before the title carried the tag uses `Verify release: a published release
+failed verification` with no tag, and the closer no longer searches for it. To resolve one
+of those older reports after a release passes:
+
+1. Run `verify-release.yml` for the tag and confirm both `verify` and `verify-windows`
+   concluded `success` on the same run URL.
+2. Close the old untagged issue by hand, with a comment that names that passing run URL
+   and ends with the line `<!-- resolution: <run url> -->`.
+3. Do not add the untagged title back to the closer: one title shared by every release
+   let a pass on one tag close another tag's report.
+
+`Tools/check-workflows.py` holds the input, the step and that ordering in place, and
+`Tools/test_check_workflows.py` pins each way either can be lost.
 
 `Tools/dry-run-verify-release.sh` replays the steps after the download against a
 locally built archive: it stages the committed tree the way a tag checkout would,

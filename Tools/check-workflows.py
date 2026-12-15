@@ -920,6 +920,15 @@ NEWEST_RUN = {
         "reopening it, so a report written between that read and the close stays closed "
         "with the issue"
     ),
+    "unretried": (
+        "does not retry the read after closing and reopen the issue when the read still "
+        "fails, so a newer report can stay on a closed issue"
+    ),
+    "failedread": (
+        "reads the issue after closing through a helper that does not return failure "
+        "when the read fails, so the retry never runs and a newer report can stay on a "
+        "closed issue"
+    ),
     "unmarked": (
         "reads every run URL on the issue without keeping only the failure-report "
         "marker, so a newer passing run's close comment counts as a newer report and "
@@ -1674,6 +1683,41 @@ ISSUE_RUN_ID = "run_id=${{ github.run_id }}"
 # the guard exists for: the read and the call are two edits, and only the call makes the
 # guard read the issue.
 ISSUE_READ_RUNS = 'read_runs "$number"'
+ISSUE_READ_AFTER_CLOSE = 'read_after_close "$number"'
+ISSUE_READ_AFTER_CLOSE_LINES = (
+    "read_after_close() {",
+    "for attempt in 1 2 3; do",
+    'if read_runs "$1"; then return 0; fi',
+    "done",
+    'gh issue reopen "$1"',
+    'gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it."',
+    "return 1",
+    "}",
+)
+ISSUE_RECONCILE_CALL = 'reconcile_issue "$number"'
+ISSUE_RECONCILE_LINES = (
+    "reconcile_issue() {",
+    'state=$(gh issue view "$1" --json state --jq \'.state\')',
+    'if [ "$state" = "CLOSED" ]; then',
+    'resolution_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq \'.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body\')',
+    'resolved=$(printf \'%s\\n\' "$resolution_comments" | grep -o \'^<!-- resolution: [^>]*-->$\' | grep -o \'actions/runs/[0-9]*\' | awk -F/ \'length($NF) <= 18 && $NF !~ /^0/ {print $NF}\' | sort -n | tail -1 || true)',
+    'if [ -n "$resolved" ] && [ "$resolved" -gt "$run_id" ]; then',
+    'printf \'run %s already resolved issue #%s after this failure started, so it stays closed\\n\' "$resolved" "$1"',
+    "else",
+    'gh issue reopen "$1"',
+    "# A pass can record its resolution between the read above and this reopen.",
+    'resolution_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq \'.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body\')',
+    'resolved=$(printf \'%s\\n\' "$resolution_comments" | grep -o \'^<!-- resolution: [^>]*-->$\' | grep -o \'actions/runs/[0-9]*\' | awk -F/ \'length($NF) <= 18 && $NF !~ /^0/ {print $NF}\' | sort -n | tail -1 || true)',
+    'if [ -n "$resolved" ] && [ "$resolved" -gt "$run_id" ]; then',
+    'gh issue close "$1"',
+    'printf \'run %s already resolved issue #%s after this failure started, so it stays closed\\n\' "$resolved" "$1"',
+    "else",
+    'printf \'run %s reported on issue #%s as a pass closed it, so it is open again\\n\' "$run_id" "$1"',
+    "fi",
+    "fi",
+    "fi",
+    "}",
+)
 ISSUE_NEWER_REPORT = (
     'if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ] && '
     '{ [ -z "$resolved" ] || [ "$reported" -gt "$resolved" ]; }; then'
@@ -1717,6 +1761,16 @@ REOPENING_AUDITS = (
 )
 
 
+def has_lines(script, lines):
+    """Whether `script` contains `lines`, compared after stripping indentation."""
+    stripped = [line.strip() for line in script.splitlines()]
+    wanted = list(lines)
+    return any(
+        stripped[index : index + len(wanted)] == wanted
+        for index in range(len(stripped) - len(wanted) + 1)
+    )
+
+
 def close_reopen_problems(script):
     """Yield a message for every close with no read and reopen right after it.
 
@@ -1729,15 +1783,39 @@ def close_reopen_problems(script):
     for match in re.finditer(re.escape(ISSUE_CLOSE), script):
         after = script[script.find("\n", match.end()) :].splitlines()
         if [line.strip() for line in after[1:4]] != [
-            ISSUE_READ_RUNS,
+            ISSUE_READ_AFTER_CLOSE,
             ISSUE_NEWER_REPORT,
             ISSUE_REOPEN,
         ]:
             yield NEWEST_RUN["unreopened"]
+    if not has_lines(script, ISSUE_READ_AFTER_CLOSE_LINES):
+        yield NEWEST_RUN["unretried"]
+    read_body = any(
+        re.search(r"(?:issue_)?body=\$\(gh issue view \"\$1\".*\|\| return 1", line)
+        for line in script.splitlines()
+    )
+    read_comments = any(
+        re.search(
+            r"(?:issue_)?comments=\$\(gh api --paginate .*\|\| return 1", line
+        )
+        for line in script.splitlines()
+    )
+    if not read_body or not read_comments:
+        yield NEWEST_RUN["failedread"]
 
 
 ISSUE_FRESHNESS_MARKERS = re.compile(
-    "|".join(map(re.escape, (ISSUE_LOOKUP_ASSIGN, ISSUE_READ_RUNS, ISSUE_NEWER_REPORT)))
+    "|".join(
+        map(
+            re.escape,
+            (
+                ISSUE_LOOKUP_ASSIGN,
+                ISSUE_READ_RUNS,
+                ISSUE_READ_AFTER_CLOSE,
+                ISSUE_NEWER_REPORT,
+            ),
+        )
+    )
 )
 
 
@@ -1769,12 +1847,17 @@ def newest_run_problems(script, messages):
 
     # Each lookup invalidates the previous read, including when a step handles a drill
     # issue after the real one. A comparison must use the read for the current issue.
+    # Comment lines are not commands: a commented reader still matches the text but never
+    # runs, so the comparison would use an id left behind by an earlier call.
+    commands = "\n".join(
+        line for line in script.splitlines() if not line.lstrip().startswith("#")
+    )
     read_current = False
-    for match in ISSUE_FRESHNESS_MARKERS.finditer(script):
+    for match in ISSUE_FRESHNESS_MARKERS.finditer(commands):
         marker = match.group()
         if marker == ISSUE_LOOKUP_ASSIGN:
             read_current = False
-        elif marker == ISSUE_READ_RUNS:
+        elif marker in (ISSUE_READ_RUNS, ISSUE_READ_AFTER_CLOSE):
             read_current = True
         elif not read_current:
             yield messages["uncalled"]
@@ -3133,7 +3216,7 @@ def check_verify_report(label, data):
                 continue
             if "gh issue create" in script:
                 filers.append((name, job, step))
-            if "gh issue close" in script:
+            if ISSUE_CLOSE in script and "gh issue create" not in script:
                 closers.append((name, job, step))
     if not filers:
         return fail(
@@ -3271,6 +3354,27 @@ def check_verify_report(label, data):
             f"{label}: the step that files the issue does not gate its reopen on the "
             "newer-resolution comparison, so a delayed failure can undo a recovery"
         )
+    reopen_at = script.find(ISSUE_REOPEN, max(closed_seen, 0))
+    after_comments = script.find(ISSUE_REPORTER_COMMENTS, reopen_at)
+    after_resolved = (
+        script.find(ISSUE_REPORTER_RESOLVED, after_comments) if after_comments >= 0 else -1
+    )
+    after_guard = (
+        script.find(ISSUE_REPORTER_NEWER_RESOLUTION, after_resolved)
+        if after_resolved >= 0
+        else -1
+    )
+    if (
+        after_comments < 0
+        or after_resolved < 0
+        or after_guard < 0
+        or ISSUE_CLOSE not in script[after_guard:]
+    ):
+        return fail(
+            f"{label}: the step that files the issue does not read the resolution "
+            "history again after reopening and close the issue back when a newer pass "
+            "recorded its resolution in between"
+        )
     if (step.get("env") or {}).get("GH_TOKEN") != AUDIT_TOKEN:
         return fail(
             f"{label}: the step that files the issue does not set `GH_TOKEN: "
@@ -3386,6 +3490,18 @@ def check_verify_report(label, data):
     # The read above and each close below are two calls, and the API cannot make the close
     # conditional on what the read saw: a report can land between them, and the close then
     # closes over it. Every close is followed by the read again and the reopen.
+    record_branch = branch_body(closed, 'if [ -z "$number" ]; then')
+    if (
+        record_branch is None
+        or "gh issue list --state closed" not in record_branch
+        or 'gh issue comment "$record_issue"' not in record_branch
+        or "<!-- resolution: %s -->" not in record_branch
+    ):
+        return fail(
+            f"{label}: the step that closes the issue records no tag-scoped resolution "
+            "when no issue is open, so a delayed failure can reopen an issue that a newer "
+            "pass already resolved"
+        )
     checks = [*newest_run_problems(closed, NEWEST_RUN), *close_reopen_problems(closed)]
     for problem in checks:
         return fail(f"{label}: the step that closes the issue {problem}")
@@ -4586,7 +4702,11 @@ past 65,536 characters is refused with a 422 that files nothing.
     writers = [
         entry
         for entry in reports
-        if "issue create" in entry["script"] or "issue comment" in entry["script"]
+        if (
+            "issue create" in entry["script"]
+            or "issue comment" in entry["script"]
+        )
+        and ISSUE_CLOSE not in entry["script"]
     ]
     if not writers:
         fail(
@@ -4739,7 +4859,12 @@ past 65,536 characters is refused with a 422 that files nothing.
 
     # An issue that outlives its fault is worse than no issue: it reads as a current
     # failure every time someone looks at the list, so a passing run must close it.
-    closers = [entry for entry in reports if "issue close" in entry["script"]]
+    closers = [
+        entry
+        for entry in reports
+        if "issue close" in entry["script"]
+        and "failure" not in entry["condition"]
+    ]
     if not closers:
         fail(
             f"{label}: no step closes the issue when the audit passes, so an issue filed "
@@ -5501,7 +5626,7 @@ past 65,536 characters is refused with a 422 that files nothing.
             step
             for step in steps_now
             if "issue create" in str(step.get("run") or "")
-            and "issue close" in str(step.get("run") or "")
+            and ISSUE_CLOSE in str(step.get("run") or "")
             and escalation["log"] in str(step.get("run") or "")
         ]
         if not escalators:
@@ -5803,6 +5928,20 @@ past 65,536 characters is refused with a 422 that files nothing.
                         f"{label}: the pull-request issue step does not record a matching "
                         "run in a marker comment, so an older clear can close over it"
                     )
+                drill_branch = branch_body(
+                    pr_run, 'elif [ "$drilled" = \'true\' ]; then'
+                )
+                if (
+                    drill_branch is None
+                    or drill_branch.find(ISSUE_READ_RUNS) < 0
+                    or drill_branch.find(ISSUE_READ_RUNS) > drill_branch.find(ISSUE_CLOSE)
+                    or drill_branch.find(ISSUE_NEWER_REPORT) < 0
+                ):
+                    fail(
+                        f"{label}: the pull-request drill clear closes the issue without "
+                        "the pre-close newer-report check, so a drill report that lands "
+                        "before the close stays closed"
+                    )
 
     # `gh` with no token refuses the write, so a step that omits it announces nothing and
     # the failure it exists to report never reaches the issue list.
@@ -5923,16 +6062,32 @@ past 65,536 characters is refused with a 422 that files nothing.
                     "so a miss names no form `gh` printed and a refused listing reads as "
                     "an empty page"
                 )
-            elif body.find(lookup) >= 0 and body.find(line) < body.find(lookup):
-                # The line tests `$number`, so it has to run after the lookup sets it. A
-                # step whose lookup is missing, or reads another page, is reported by the
-                # rule that judges that lookup: its line has no place to follow.
-                fail(
-                    f"{label}: the step {who!r} prints the miss line for ${title} before "
-                    "the lookup that sets `$number`, so it tests an empty value and says "
-                    "the title was missing when the listing was never asked; the line "
-                    "must follow `ISSUE_LOOKUP`"
-                )
+            else:
+                lines = body.splitlines()
+                normalized = " ".join(lookup.split())
+                lookup_lines = [
+                    index
+                    for index, other in enumerate(lines)
+                    if normalized in " ".join(other.split())
+                ]
+                if not lookup_lines:
+                    fail(
+                        f"{label}: the step {who!r} files an issue under ${title} and "
+                        "has no recognised `ISSUE_LOOKUP` for that title, so its "
+                        "miss-line order cannot be judged"
+                    )
+                elif any(
+                    index < lookup_lines[0]
+                    for index, other in enumerate(lines)
+                    if line in other
+                ):
+                    # The line tests `$number`, so it has to run after the lookup sets it.
+                    fail(
+                        f"{label}: the step {who!r} prints the miss line for ${title} "
+                        "before a recognised lookup that sets `$number`, so it tests an "
+                        "empty value and says the title was missing when the listing was "
+                        "never asked; the line must follow `ISSUE_LOOKUP`"
+                    )
 
     # A pass proves only its own checkout. An older run can finish after a newer one has
     # reported a failure, and a closer that closes there takes the newer report away. An
@@ -5955,6 +6110,10 @@ past 65,536 characters is refused with a 422 that files nothing.
             checks = close_reopen_problems(script) if reopens else ()
             for problem in [*newest_run_problems(script, newest), *checks]:
                 fail(f"{label}: {who} {problem}")
+    for entry in reports:
+        for problem in reporter_reconcile_problems(entry["script"]):
+            who = f"the step {entry['name']!r}" if entry.get("name") else "a step"
+            fail(f"{label}: {who} {problem}")
     if len(problems) == before:
         print(
             f"ok {label}: {audit['summary']}, with its own token, reporting its "
@@ -5979,6 +6138,40 @@ TRIGGER_CASE = re.compile(
 # mapping: without it the script has to choose a trigger of its own, and the one it used to
 # choose was "scheduled".
 TRIGGER_ARGUMENT = re.compile(r"--trigger\s+\"?\$trigger\b")
+
+
+def reporter_reconcile_problems(script):
+    """Yield problems with a failure reporter's post-write reconciliation."""
+    if "gh issue create" not in script:
+        return
+    if not has_lines(script, ISSUE_RECONCILE_LINES):
+        yield (
+            "does not define reconcile_issue to reopen a closed issue unless a newer "
+            "resolution supersedes its failure report"
+        )
+    lines = script.splitlines()
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if not (
+            stripped.startswith("gh issue edit ")
+            or (
+                stripped.startswith("gh issue comment ")
+                and (
+                    "--body-file" in stripped
+                    or "<!-- failure-report:" in stripped
+                )
+            )
+        ):
+            continue
+        following = next(
+            (candidate.strip() for candidate in lines[index + 1 :] if candidate.strip()),
+            "",
+        )
+        if following != ISSUE_RECONCILE_CALL:
+            yield (
+                "writes a failure report without calling reconcile_issue after it, so a "
+                "report posted as a pass closes the issue stays on a closed issue"
+            )
 
 
 def check_audit_wording(label, data, audit, sources=None):

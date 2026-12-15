@@ -346,7 +346,15 @@ jobs:
                 printf 'run %s already resolved issue #%s after this failure started, so it stays closed\n' "$resolved" "$number"
               else
                 gh issue reopen "$number"
-                printf 'run %s reported on issue #%s as a pass closed it, so it is open again\n' "$run_id" "$number"
+                # A pass can record its resolution between the read above and this reopen.
+                resolution_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$number/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body')
+                resolved=$(printf '%s\n' "$resolution_comments" | grep -o '^<!-- resolution: [^>]*-->$' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
+                if [ -n "$resolved" ] && [ "$resolved" -gt "$run_id" ]; then
+                  gh issue close "$number"
+                  printf 'run %s already resolved issue #%s after this failure started, so it stays closed\n' "$resolved" "$number"
+                else
+                  printf 'run %s reported on issue #%s as a pass closed it, so it is open again\n' "$run_id" "$number"
+                fi
               fi
             fi
           else
@@ -367,8 +375,18 @@ jobs:
           # a refused lookup would look like "no issue open", and the issue would stay open
           # over a release that verifies again.
           set -o pipefail
+          # The run that closes the issue names itself in every line it writes, including
+          # the resolution recorded on a closed issue when no issue is open.
+          run_id=${{ github.run_id }}
+          run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           title_json=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == $title_json and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number" | head -1)
+          if [ -z "$number" ]; then
+            record_issue=$(gh issue list --state closed --limit 1000 --json number,title,author --jq ".[] | select(.title == $title_json and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number" | head -1)
+            if [ -n "$record_issue" ]; then
+              gh issue comment "$record_issue" --body "$(printf 'Verifying %s passed again as of run %s with no open issue, so this records the passing run.\n\n<!-- resolution: %s -->' "$RELEASE_TAG" "$run_url" "$run_url")"
+            fi
+          fi
           # A pass proves only its own run. An older verification of this tag can finish
           # after a newer one has reported a failure, and closing here would take that
           # report away: every body and comment this workflow writes names the run that
@@ -380,12 +398,18 @@ jobs:
           # Bash's `-gt` compares 64-bit integers: a value past them makes the test fail,
           # and a failed test is false, so the guard would close on it. The read keeps
           # only values of at most 18 digits, which is under that limit.
-          run_id=${{ github.run_id }}
-          run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           read_runs() {
-            body=$(gh issue view "$1" --json body --jq '.body')
-            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body')
+            body=$(gh issue view "$1" --json body --jq '.body') || return 1
+            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body') || return 1
             reported=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* (failed|was drilled) on run|The key audit (failed|was drilled) on run|The .* key audit (failed|was drilled) on run)/ { print }' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true); resolved=$(printf '%s\n%s\n' "$body" "$comments" | grep -o '^<!-- resolution: [^>]*-->$' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
+          }
+          read_after_close() {
+            for attempt in 1 2 3; do
+              if read_runs "$1"; then return 0; fi
+            done
+            gh issue reopen "$1"
+            gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it."
+            return 1
           }
           if [ -n "$number" ]; then
             read_runs "$number"
@@ -399,7 +423,7 @@ jobs:
               # with a comment saying why it came back.
               close_comment=$(printf '%s\n\n<!-- resolution: %s -->' "Verifying $RELEASE_TAG passes again as of run $run_url, so both jobs applied the release contract to the bytes GitHub serves. The next failure opens this again." "$run_url")
               gh issue close "$number" --comment "$close_comment"
-              read_runs "$number"
+              read_after_close "$number"
               if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ] && { [ -z "$resolved" ] || [ "$reported" -gt "$resolved" ]; }; then
                 gh issue reopen "$number"
                 gh issue comment "$number" --body "Run $reported reported on this issue while this pass was closing it, so it is open again."

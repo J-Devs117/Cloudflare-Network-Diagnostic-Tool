@@ -77,6 +77,17 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 
 ### Changed
+- Failure reporters now reconcile an issue after a body edit or marker comment: they read
+  its state, and when a pass closed it they reopen only if no newer resolution supersedes
+  this run, re-reading history after the reopen and closing back if a newer pass resolved
+  it in between. Every closer retries its post-close read three times, then reopens the
+  issue with a comment and exits nonzero if the read still fails. The `verify-release.yml`
+  closer records a tag-scoped resolution on the newest closed issue when no issue is open,
+  and its reporter re-reads history after reopening and closes back on a newer resolution.
+  The `main-health-audit.yml` pull-request drill clear now checks for a newer report before
+  closing. `Tools/check-workflows.py` pins each rule and `Tools/test_check_workflows.py`
+  covers each mutation and behavior, including comments that hide a read and lookups whose
+  spacing differs from the pinned line.
 - `verify-release.yml`'s closer now puts back a report that lands between its read and its
   close. GitHub has no close that is conditional on the state a read saw, so an older
   verification could read the issue, a newer failure could comment, and the older one then
