@@ -226,7 +226,7 @@ must be in a family, named in `NOT_HERE` with the workflow that runs it, or name
 belongs to the release procedure, `version_sites.py` is a module the version tools
 import, and `validate-json.py` is a skip because `ci.yml` runs it with a path.
 
-`Tools/check-workflows.py` uses the same pinned PyYAML and asserts 30 things that fail
+`Tools/check-workflows.py` uses the same pinned PyYAML and asserts 31 things that fail
 silently on GitHub. A `branches:` filter on `pull_request` only matches a pull request whose
 base is listed, so with `main` as the one long-lived branch it still skips a pull request
 opened from a fork against its own branch; in `ci.yml`, `codeql.yml`, `dependency-review.yml`
@@ -1233,7 +1233,16 @@ published tag found the filing step skipped on the run it exists for, with the c
 running instead. The body quotes the download's error through `Tools/cap-issue-body.sh`,
 since a `gh` error is the one input nobody here bounds. A later verification of the same
 tag closes the issue from the step guarded on both jobs having concluded `success`, so the
-report is not left open over a release that is fine again.
+report is not left open over a release that is fine again. That step cannot close on what
+it read: GitHub has no close that is conditional on the state a read saw, so an older
+verification can read the issue, a newer failure can comment, and the older one then close
+over that report. The step therefore reads the newest run again after the close and reopens
+the issue when a newer id is there, with a comment saying why it came back, and the rule
+requires that second read and the reopen after it. The reporter closes the other half of
+that race: a pass can close the issue between the reporter's lookup and its comment, so the
+reporter reads the issue's state after the comment and reopens an issue it found closed,
+and the rule requires that read after the comment and the reopen it guards. Either step
+alone leaves a window where a report lands on a closed issue.
 `Tools/check-workflows.py` fails a `verify-release.yml` that drops the reporter, the
 `always()` job or its two guards, either verification from `needs`, `issues: write`, the
 title, the tag, a token or repository, pipefail, either asset, the digest comparison, the

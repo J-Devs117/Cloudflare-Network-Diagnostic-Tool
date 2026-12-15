@@ -1766,6 +1766,11 @@ class VerifyReportRule(unittest.TestCase):
                 check_workflows.RELEASE_ISSUE_MISS_LOGINS,
                 'if [ -n "$number" ]; then',
                 '  gh issue comment "$number" --body-file verify-report-issue.md',
+                # A pass can close the issue between the lookup and that comment, so the
+                # fixture reads the state after it and reopens a closed issue.
+                "  " + check_workflows.ISSUE_REPORTED_STATE,
+                '    gh issue reopen "$number"',
+                "  fi",
                 "else",
                 '  gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md',
                 "fi",
@@ -1794,6 +1799,14 @@ class VerifyReportRule(unittest.TestCase):
                 "    printf 'a newer run reported, so the report stays open\\n'",
                 "  else",
                 '    gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again"',
+                # A read and a close are two calls, so the fixture puts back a report
+                # that landed between them, as the shipped step does.
+                '    read_runs "$number"',
+                "    " + check_workflows.ISSUE_NEWER_REPORT,
+                '      gh issue reopen "$number"',
+                '      gh issue comment "$number" --body "Run $reported reported while '
+                'this pass was closing it, so it is open again."',
+                "    fi",
                 "  fi",
                 "fi",
             ]
@@ -1989,6 +2002,40 @@ class VerifyReportRule(unittest.TestCase):
             "prints no line when its lookup finds nothing",
         )
 
+    def test_a_report_that_never_reopens_a_closed_issue_fails(self):
+        # A pass can close the issue between the lookup and this step's comment, and the
+        # report would sit on a closed issue nobody reads.
+        block = (
+            "\n  "
+            + check_workflows.ISSUE_REPORTED_STATE
+            + '\n    gh issue reopen "$number"\n  fi'
+        )
+        script = self.filing().replace(block, "", 1)
+        self.assertNotIn(check_workflows.ISSUE_REPORTED_STATE, script)
+        self.assert_fails(
+            self.workflow(filing=script),
+            "does not read the issue's state after its comment",
+        )
+
+    def test_a_report_that_reads_the_state_before_commenting_fails(self):
+        # The state the lookup saw is not the one the comment lands on: read before the
+        # comment, the test always finds the issue open.
+        lines = self.filing().splitlines()
+        at = lines.index("  " + check_workflows.ISSUE_REPORTED_STATE)
+        block = lines[at : at + 3]
+        del lines[at : at + 3]
+        comment = lines.index('  gh issue comment "$number" --body-file verify-report-issue.md')
+        lines[comment:comment] = block
+        script = "\n".join(lines)
+        self.assertLess(
+            script.index(check_workflows.ISSUE_REPORTED_STATE),
+            script.index(check_workflows.ISSUE_COMMENT),
+        )
+        self.assert_fails(
+            self.workflow(filing=script),
+            "does not read the issue's state after its comment",
+        )
+
     def test_a_report_that_prints_the_miss_line_before_the_lookup_fails(self):
         # The line tests `$number`, so one placed above the lookup always reads an empty
         # value: it says the title was missing when the listing was never asked.
@@ -2036,7 +2083,7 @@ class VerifyReportRule(unittest.TestCase):
 
     def test_a_closer_that_never_compares_the_run_fails(self):
         closing = self.closing().replace(
-            "  " + check_workflows.ISSUE_NEWER_REPORT + "\n", ""
+            check_workflows.ISSUE_NEWER_REPORT, "if true; then"
         )
         self.assert_fails(
             self.workflow(closing=closing), "without comparing that run"
@@ -2061,6 +2108,27 @@ class VerifyReportRule(unittest.TestCase):
         closing = self.closing().replace(check_workflows.ISSUE_REPORTED_RANGE + " ", "", 1)
         self.assertNotIn(check_workflows.ISSUE_REPORTED_RANGE, closing)
         self.assert_fails(self.workflow(closing=closing), "past its integer range")
+
+    def test_a_closer_that_never_reads_again_after_closing_fails(self):
+        # The read before the close cannot see a report written after it, and GitHub has no
+        # close conditional on what that read saw, so the step reads again after closing.
+        # Without the second read a newer report stays closed and nothing puts it back.
+        closing = self.closing().replace("\n    " + check_workflows.ISSUE_READ_RUNS, "", 1)
+        self.assert_fails(
+            self.workflow(closing=closing),
+            "does not read the newest run again after the close",
+        )
+
+    def test_a_closer_that_reads_again_and_never_reopens_fails(self):
+        # The second read alone changes nothing: the report it sees is on a closed issue
+        # until the step reopens it.
+        closing = self.closing().replace(
+            "\n      " + check_workflows.ISSUE_REOPEN, "", 1
+        )
+        self.assert_fails(
+            self.workflow(closing=closing),
+            "does not read the newest run again after the close",
+        )
 
     def test_a_closer_guarded_by_success_fails(self):
         # The same mistake from the other side: `success()` is green under `always()`, so
@@ -3826,6 +3894,18 @@ class KeyAuditNewestReportRule(unittest.TestCase):
         self.assertEqual(
             [audit.get("newest") for audit in audits],
             [check_workflows.NEWEST_RUN] * len(audits),
+        )
+
+    def test_an_entry_that_declares_no_newest_fails(self):
+        # The rule that holds a closer to the read runs only for an entry that declares
+        # `newest`, so the declaration is what decides whether anything is held: an audit
+        # added without it would carry no read, no guard, and no failure.
+        audit = dict(check_workflows.SCHEDULED_AUDITS[2])
+        del audit["newest"]
+        quiet(check_workflows.check_newest_declarations, (audit,))
+        self.assertTrue(
+            any("declares no `newest`" in problem for problem in check_workflows.problems),
+            check_workflows.problems,
         )
 
     def test_a_closer_with_the_read_and_the_guard_is_not_refused(self):

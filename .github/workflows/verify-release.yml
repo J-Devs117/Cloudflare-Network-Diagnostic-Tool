@@ -328,6 +328,15 @@ jobs:
           if [ -z "$number" ]; then if titled=$(gh issue list --state open --limit 1000 --json number,title,author --jq "first(.[] | select(.title == $title_json) | \"#\(.number) by \(.author.login // \"no author\")\")"); then if [ -n "$titled" ]; then printf 'an open issue has the title the lookup searched for: %s, and the author test dropped it\n' "$titled"; else printf 'no open issue has the title the lookup searched for: %s\n' "${AUDIT_ISSUE//##\[/##%5B}"; fi; else printf 'the issue listing failed, so this step cannot explain the miss\n'; fi; fi
           if [ -n "$number" ]; then
             gh issue comment "$number" --body-file verify-report-issue.md
+            # A pass can close this issue between the lookup above and that comment, and
+            # the report would then sit on a closed issue nobody reads. The state is read
+            # after the comment, and a closed issue is reopened: the closer reopens the
+            # other direction of this race, and the two together keep a report that landed
+            # against the other step visible.
+            if [ "$(gh issue view "$number" --json state --jq '.state')" = "CLOSED" ]; then
+              gh issue reopen "$number"
+              printf 'run %s reported on issue #%s as a pass closed it, so it is open again\n' "${{ github.run_id }}" "$number"
+            fi
           else
             gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md
           fi
@@ -371,5 +380,16 @@ jobs:
               printf 'run %s reported on issue #%s after this pass started, so the report stays open\n' "$reported" "$number"
             else
               gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again as of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, so both jobs applied the release contract to the bytes GitHub serves. The next failure opens this again."
+              # The read above and this close are two calls, and GitHub has no close that
+              # is conditional on what that read saw: an older pass can read the issue, a
+              # newer failure can comment, and the older pass then closes over that report.
+              # The read that follows says whether one landed, and a newer id reopens the
+              # issue. The comment after the reopen says why it came back, because the
+              # closing comment above now sits before it.
+              read_runs "$number"
+              if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+                gh issue reopen "$number"
+                gh issue comment "$number" --body "Run $reported reported on this issue while this pass was closing it, so it is open again."
+              fi
             fi
           fi

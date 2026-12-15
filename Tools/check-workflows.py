@@ -3,7 +3,7 @@
 unpinned code, drop half of a command without saying so, discard a command's failure,
 cancel a run that is waiting for a runner, or hold a step no job reads.
 
-All 30 checks are about failures GitHub reports as nothing at all.
+All 31 checks are about failures GitHub reports as nothing at all.
 Keys: a workflow file is a set of mappings — the top level, each job, each step, the
 filter under each `on` event and a job's `strategy` — and GitHub reads a fixed set of keys
 in each. A key outside that set is not a syntax error: the file parses, the workflow
@@ -1646,6 +1646,19 @@ def newest_run_calls(script):
             lost.append(guard.group(0))
     return lost
 ISSUE_NEWER_REPORT = 'if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then'
+# A close cannot be conditional on what a read saw, so `verify-release.yml` reads the issue
+# again after closing it and reopens it on a newer run id, which puts back a report that
+# landed between the read and the close. The reporter has the other half of that race — a
+# pass can close the issue between its lookup and its comment — so it reads the state after
+# the comment and reopens an issue it finds closed. Each pair is pinned in the order it
+# runs: a read with no reopen changes nothing, and a reopen with no read tests what an
+# earlier call left behind.
+ISSUE_CLOSE = 'gh issue close "$number"'
+ISSUE_REOPEN = 'gh issue reopen "$number"'
+ISSUE_COMMENT = 'gh issue comment "$number" --body-file'
+ISSUE_REPORTED_STATE = (
+    "if [ \"$(gh issue view \"$number\" --json state --jq '.state')\" = \"CLOSED\" ]; then"
+)
 # The cap a reporter that writes its own body applies to what it quotes, pinned as the three
 # lines it is. `Tools/cap-issue-body.sh` keeps the first lines of the output, each cut to a
 # width, and says what it left out, because a body past 65,536 characters is refused with a
@@ -3041,6 +3054,17 @@ def check_verify_report(label, data):
             f"instead of reading `${AUDIT_TITLE}`, so a title edited in one place leaves "
             "the closer looking for an issue nobody filed"
         )
+    # A pass can close the issue between this step's lookup and its comment, so the state is
+    # read after the comment — the one the lookup saw is not the one the comment lands on —
+    # and a closed issue is reopened. The closer covers the other half of that race.
+    commented = script.find(ISSUE_COMMENT)
+    state_seen = script.find(ISSUE_REPORTED_STATE, max(commented, 0))
+    if commented < 0 or state_seen < 0 or script.find(ISSUE_REOPEN, state_seen) < 0:
+        return fail(
+            f"{label}: the step that files the issue does not read the issue's state after "
+            "its comment and reopen an issue it finds closed, so a report written between "
+            "its lookup and that comment lands on an issue a pass closed and stays there"
+        )
     if (step.get("env") or {}).get("GH_TOKEN") != AUDIT_TOKEN:
         return fail(
             f"{label}: the step that files the issue does not set `GH_TOKEN: "
@@ -3173,6 +3197,19 @@ def check_verify_report(label, data):
     if newest_run_calls(closed):
         return fail(f"{label}: the step that closes the issue {NEWEST_RUN['uncalled']}")
 
+    # The read above and the close below are two calls, and the API cannot make the second
+    # conditional on the first: an older pass reads the issue, a newer failure comments, and
+    # the older pass then closes over that report. The read after the close is what says one
+    # landed, and the reopen after it puts the report back.
+    after_close = closed[closed.find(ISSUE_CLOSE) :] if ISSUE_CLOSE in closed else ""
+    again = after_close.find(ISSUE_READ_RUNS)
+    if again < 0 or after_close.find(ISSUE_REOPEN, again) < 0:
+        return fail(
+            f"{label}: the step that closes the issue does not read the newest run again "
+            "after the close and reopen the issue on a newer id, so a report written "
+            "between that read and the close stays closed with the issue"
+        )
+
     # The drill is what makes the two steps above reachable on GitHub at all, since the
     # other way is a real broken release on a published tag. It is held to the shape that
     # reaches them: an input a schedule or a release event cannot set, a step in a job the
@@ -3276,6 +3313,25 @@ def check_verify_report(label, data):
         "assets and the digest the served archive diverges at, and drills both report "
         "steps on demand"
     )
+
+
+def check_newest_declarations(audits=None):
+    """Every scheduled audit's entry must declare the freshness read and its guard.
+
+    The rule that holds every closer to the read runs only for an entry that declares
+    `newest`, so the declaration decides whether anything is held: an audit added without
+    it would carry no read and no guard, and `Validate` would pass over it. `audits` is for
+    the test that drops it from one entry; the run itself judges `SCHEDULED_AUDITS`.
+    """
+
+    for audit in SCHEDULED_AUDITS if audits is None else audits:
+        if not audit.get("newest"):
+            fail(
+                f".github/workflows/{audit['workflow']}: its `SCHEDULED_AUDITS` entry "
+                "declares no `newest`, so the freshness checks are skipped and an audit "
+                "added without the read and the guard would pass `Validate`; declare them "
+                "with `newest` in the entry"
+            )
 
 
 def check_concurrency(label, data):
@@ -5553,6 +5609,8 @@ past 65,536 characters is refused with a 422 that files nothing.
     # closes only when its own run is the newest. Every step that closes an issue is held
     # to it, not only the pass closer: main-health closes four issues, and a close in any
     # of them can lose a report a newer run wrote.
+    # The declaration is mandatory, not opt-in: `check_newest_declarations` fails an entry
+    # that declares no `newest`, so the checks below are skipped for no shipped audit.
     newest = audit.get("newest")
     if newest:
         for entry in closers:
@@ -6993,6 +7051,7 @@ def main():
             f".github/workflows/{CHECKS_WORKFLOW}", loaded[CHECKS_WORKFLOW]
         )
 
+    check_newest_declarations()
     for audit in SCHEDULED_AUDITS:
         label = f".github/workflows/{audit['workflow']}"
         if audit["workflow"] not in present:
