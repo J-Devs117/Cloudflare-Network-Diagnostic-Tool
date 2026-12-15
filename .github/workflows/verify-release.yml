@@ -338,7 +338,10 @@ jobs:
             # the two together keep a report that landed against the other step visible.
             state=$(gh issue view "$number" --json state --jq '.state')
             if [ "$state" = "CLOSED" ]; then
-              resolved=$(gh api --paginate "repos/${{ github.repository }}/issues/$number/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body' | grep -o '^<!-- resolution: [^>]*-->$' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
+              # Read the history in a statement whose failure stops the step: a failed
+              # request is not an empty history and must not reopen a resolved issue.
+              resolution_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$number/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body')
+              resolved=$(printf '%s\n' "$resolution_comments" | grep -o '^<!-- resolution: [^>]*-->$' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
               if [ -n "$resolved" ] && [ "$resolved" -gt "$run_id" ]; then
                 printf 'run %s already resolved issue #%s after this failure started, so it stays closed\n' "$resolved" "$number"
               else

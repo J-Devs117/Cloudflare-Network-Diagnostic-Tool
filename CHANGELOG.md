@@ -108,15 +108,21 @@ entries have been removed. The first version in this repository is `1.0.0`.
   reads the newest resolution separately from failure reports. It reopens only when the
   newest failure is newer than its own run and newer than the newest resolution, so a
   newer pass supersedes an older failure instead of being undone by a delayed pass. The
-  `verify-release.yml` reporter checks resolutions before it reopens a closed issue.
+  `verify-release.yml` reporter reads resolution history in a statement whose failure
+  stops the step, reads the issue state after its comment, and reopens only in the branch
+  for no newer resolution. The checker requires that fail-closed read and guarded reopen,
+  and `VerifyReleaseIssueBehavior` captures the shipped closer's resolution marker and
+  uses it in the reporter's reopen test.
 - Every scheduled audit comment read now keeps only the three `github-actions` app logins,
   so a participant comment cannot keep or reopen an issue. `ISSUE_APP_COMMENT_FILTER`
   pins the filter and `Tools/test_check_workflows.py` drops it from each main-health step.
-- Pin, ruleset and verify-release audit reporters now rewrite the open body when its
-  failure marker is missing or old, so every failing run records its own run id and a
-  legacy unmarked body gains a marker. A newer body marker stops an older run from
-  replacing that body. `ISSUE_BODY_RUN` and `ISSUE_BODY_OLDER_GUARD` pin the read and
-  guard, and `Tools/test_check_workflows.py` covers each.
+- Pin, ruleset and verify-release audit reporters now rewrite the open body only when its
+  findings differ and no newer marker is there. A matching finding records its failure run
+  as a one-line marker comment instead of rewriting the body, so an older run cannot
+  replace newer findings while refreshing its marker. Main-health's deadline and
+  pull-request steps do the same for their bullet lists. `ISSUE_BODY_RUN`,
+  `ISSUE_BODY_OLDER_GUARD`, `ISSUE_BODY_MARKER_ABSENT` and `ISSUE_BODY_MARKER_COMMENT`
+  pin these lines, and `Tools/test_check_workflows.py` covers each.
 - `VerifyReleaseIssueBehavior` now writes its script to a UTF-8 temporary file and runs
   Bash with the ASCII path, so the em dash in the release title does not fail under
   `LC_ALL=C`.

@@ -615,12 +615,22 @@ jobs:
             if [ -z "$number" ]; then
               gh issue create --title "$DEADLINE_ISSUE" --body "$body"
             else
+              issue_body=$(gh issue view "$number" --json body --jq '.body')
               # `grep` exits nonzero over a body that carries no bullet, and that is a body
               # to replace rather than a read to fail: `set -o errexit` would end the step
               # there and leave the stale set in place.
-              open=$(gh issue view "$number" --json body --jq '.body' | grep '^- ' || true)
-              if [ "$open" != "$list" ]; then
-                gh issue edit "$number" --body "$body"
+              open=$(printf '%s\n' "$issue_body" | grep '^- ' || true)
+              body_run=$(printf '%s\n' "$issue_body" | awk 'NR == 1 || /^<!-- failure-report: [^>]*-->$/ { print }' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
+              if [ -n "$body_run" ] && [ "$body_run" -gt "$run_id" ]; then
+                printf 'run %s already wrote a newer report on issue #%s, so this run leaves its body alone\n' "$body_run" "$number"
+              else
+                if [ "$open" != "$list" ]; then
+                  gh issue edit "$number" --body "$body"
+                elif ! printf '%s\n' "$issue_body" | grep -qxF "<!-- failure-report: $run_url -->"; then
+                  # Record a repeated finding as a marker comment, not a body rewrite:
+                  # an older run must not replace newer findings while refreshing it.
+                  gh issue comment "$number" --body "<!-- failure-report: $run_url -->"
+                fi
               fi
             fi
           elif [ -n "$number" ]; then
@@ -765,12 +775,22 @@ jobs:
             if [ -z "$number" ]; then
               gh issue create --title "$PR_RUNS_ISSUE" --body "$body"
             else
+              issue_body=$(gh issue view "$number" --json body --jq '.body')
               # `grep` exits nonzero over a body that carries no bullet, and that is a body
               # to replace rather than a read to fail: `set -o errexit` would end the step
               # there and leave the stale set in place.
-              open=$(gh issue view "$number" --json body --jq '.body' | grep '^- ' || true)
-              if [ "$open" != "$list" ]; then
-                gh issue edit "$number" --body "$body"
+              open=$(printf '%s\n' "$issue_body" | grep '^- ' || true)
+              body_run=$(printf '%s\n' "$issue_body" | awk 'NR == 1 || /^<!-- failure-report: [^>]*-->$/ { print }' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
+              if [ -n "$body_run" ] && [ "$body_run" -gt "$run_id" ]; then
+                printf 'run %s already wrote a newer report on issue #%s, so this run leaves its body alone\n' "$body_run" "$number"
+              else
+                if [ "$open" != "$list" ]; then
+                  gh issue edit "$number" --body "$body"
+                elif ! printf '%s\n' "$issue_body" | grep -qxF "<!-- failure-report: $run_url -->"; then
+                  # Record a repeated finding as a marker comment, not a body rewrite:
+                  # an older run must not replace newer findings while refreshing it.
+                  gh issue comment "$number" --body "<!-- failure-report: $run_url -->"
+                fi
               fi
             fi
           elif [ -n "$number" ]; then

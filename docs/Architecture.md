@@ -214,14 +214,15 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   Failure markers are anchored lines, and older unmarked reports are read from an audit or
   `Verifying` first line and the key-drift or verify-release failure comment wording.
   Comment reads keep only the three app logins, so a participant comment changes nothing.
-  The reporter refreshes the body by replacing it, because a comment per run would bury the
-  set a reader comes for. `Tools/check-workflows.py` names each audit's form in its
+  The reporter replaces the body only when its findings differ, because a comment per run
+  would bury the set a reader comes for. A matching finding records its run as a one-line
+  failure marker comment instead, so an older run cannot replace newer findings while
+  refreshing its marker. `Tools/check-workflows.py` names each audit's form in its
   `SCHEDULED_AUDITS` entry and fails the other one. An entry that sets `body_compare` reads
-  the quoted lines and the open body's newest failure marker. It rewrites the body when the
-  findings differ or the marker is missing or old, and a newer marker stops an older run
-  from replacing it. That write has to sit inside the branch the comparison opens, not
-  beside it, since an edit made after the comparison runs on a run whose findings already
-  match the open body.
+  the quoted lines and the open body's newest failure marker. It sets `run_id` before the
+  freshness guard, rewrites the body only when the findings differ and no newer marker is
+  there, and records a matching run in a marker comment. Both paths have to sit inside the
+  branch that admits an older body, so a newer body cannot be replaced.
   `.github/workflows/ruleset-audit.yml` keeps the same steps for the same reason, since
   nothing gates on it either: a daily cron, `workflow_dispatch` and a timeout; a step that
   hands `Tools/check-ruleset.py` to an interpreter with

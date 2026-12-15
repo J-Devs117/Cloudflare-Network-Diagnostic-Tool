@@ -1690,13 +1690,19 @@ ISSUE_REOPEN = 'gh issue reopen "$number"'
 ISSUE_COMMENT = 'gh issue comment "$number" --body-file'
 ISSUE_REPORTED_STATE = 'state=$(gh issue view "$number" --json state --jq \'.state\')'
 ISSUE_REPORTED_CLOSED = 'if [ "$state" = "CLOSED" ]; then'
-ISSUE_REPORTER_RESOLVED = (
-    "resolved=$(gh api --paginate "
+ISSUE_REPORTER_COMMENTS = (
+    "resolution_comments=$(gh api --paginate "
     "\"repos/${{ github.repository }}/issues/$number/comments\" --jq "
     "'.[] | select(.user.login == \"github-actions[bot]\" or "
-    ".user.login == \"app/github-actions\" or .user.login == \"github-actions\") | .body' | "
+    ".user.login == \"app/github-actions\" or .user.login == \"github-actions\") | .body')"
+)
+ISSUE_REPORTER_RESOLVED = (
+    "resolved=$(printf '%s\\n' \"$resolution_comments\" | "
     f"grep -o '{ISSUE_RESOLUTION_MARKER}' | grep -o 'actions/runs/[0-9]*' | "
     f"awk -F/ '{ISSUE_REPORTED_RANGE} {{print $NF}}' | sort -n | tail -1 || true)"
+)
+ISSUE_REPORTER_NEWER_RESOLUTION = (
+    'if [ -n "$resolved" ] && [ "$resolved" -gt "$run_id" ]; then'
 )
 
 # Every audit whose steps close an issue reads the issue again after a close and reopens it
@@ -1807,8 +1813,17 @@ ISSUE_BODY_RUN = (
     "awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)"
 )
 ISSUE_BODY_OLDER_GUARD = 'if [ -n "$body_run" ] && [ "$body_run" -gt "$run_id" ]; then'
-ISSUE_BODY_DIFFERS = (
-    'if [ "$open" != "$findings" ] || ! printf \'%s\\n\' "$issue_body" | '
+ISSUE_BODY_DIFFERS = 'if [ "$open" != "$findings" ]; then'
+ISSUE_BODY_MARKER_ABSENT = (
+    'elif ! printf \'%s\\n\' "$issue_body" | '
+    'grep -qxF "<!-- failure-report: $run_url -->"; then'
+)
+ISSUE_BODY_MARKER_COMMENT = (
+    'gh issue comment "$number" --body "<!-- failure-report: $run_url -->"'
+)
+ISSUE_LIST_DIFFERS = 'if [ "$open" != "$list" ]; then'
+ISSUE_LIST_MARKER_ABSENT = (
+    'elif ! printf \'%s\\n\' "$issue_body" | '
     'grep -qxF "<!-- failure-report: $run_url -->"; then'
 )
 
@@ -1863,6 +1878,35 @@ def branch_body(script, marker):
         r"^" + re.escape(indent) + r"(?:elif\b|else\b|fi\b)", re.MULTILINE
     ).search(script, at)
     return script[start : ends.start() if ends else len(script)]
+
+
+def branch_else_body(script, marker):
+    """The lines after the `else` of the branch whose header names `marker`.
+
+    A branch that writes on one path and stops on the other is only safe when the
+    stale-body check encloses both paths. This helper reads the branch that runs when
+    the guard is false, so a rule can keep the comparison and write inside it.
+    """
+    at = script.find(marker)
+    if at < 0:
+        return None
+    start = script.rfind("\n", 0, at) + 1
+    end = script.find("\n", start)
+    line = script[start : end if end >= 0 else len(script)]
+    indent = line[: len(line) - len(line.lstrip())]
+    ends = re.compile(
+        r"^" + re.escape(indent) + r"(?:elif\b|else\b|fi\b)", re.MULTILINE
+    ).search(script, at)
+    if ends is None or not re.match(
+        re.escape(indent) + r"else\b", ends.group()
+    ):
+        return None
+    close = re.compile(
+        r"^" + re.escape(indent) + r"fi\b", re.MULTILINE
+    ).search(script, ends.end())
+    if close is None:
+        return None
+    return script[ends.end() : close.start()]
 
 
 def drill_condition(name):
@@ -3181,23 +3225,51 @@ def check_verify_report(label, data):
         )
     # A pass can close the issue between this step's lookup and its comment, so the state is
     # read after the comment — the one the lookup saw is not the one the comment lands on —
-    # and a closed issue is reopened. The closer covers the other half of that race.
+    # and a closed issue is reopened. The closer covers the other half of that race. The
+    # resolution history is read in its own statement so a failed request stops the step:
+    # a failed read must not look like an empty history and reopen a resolved issue.
     commented = script.find(ISSUE_COMMENT)
     state_seen = script.find(ISSUE_REPORTED_STATE, max(commented, 0))
     closed_seen = script.find(ISSUE_REPORTED_CLOSED, max(state_seen, 0))
-    resolved_seen = script.find(ISSUE_REPORTER_RESOLVED, max(closed_seen, 0))
-    reopened = script.find(ISSUE_REOPEN, max(resolved_seen, 0))
+    comments_seen = script.find(ISSUE_REPORTER_COMMENTS, max(closed_seen, 0))
+    comments_line = next(
+        (
+            line.strip()
+            for line in script.splitlines()
+            if ISSUE_REPORTER_COMMENTS in line
+        ),
+        "",
+    )
+    resolved_seen = script.find(ISSUE_REPORTER_RESOLVED, max(comments_seen, 0))
+    reopened = script.find(ISSUE_REOPEN, max(closed_seen, 0))
     if commented < 0 or state_seen < 0 or closed_seen < 0 or reopened < 0:
         return fail(
             f"{label}: the step that files the issue does not read the issue's state after "
             "its comment and reopen an issue it finds closed, so a report written between "
             "its lookup and that comment lands on an issue a pass closed and stays there"
         )
+    if comments_seen < 0 or comments_line != ISSUE_REPORTER_COMMENTS:
+        return fail(
+            f"{label}: the step that files the issue does not read the resolution history "
+            "in a request whose failure stops the reopen, so a failed read looks like an "
+            "empty history and reopens an issue a newer passing run resolved"
+        )
     if resolved_seen < 0:
         return fail(
             f"{label}: the step that files the issue reopens a closed issue without "
             "reading whether a newer passing run resolved it, so a delayed failure undoes "
             "a recovery"
+        )
+    guard_seen = script.find(ISSUE_REPORTER_NEWER_RESOLUTION, max(resolved_seen, 0))
+    reopen_branch = branch_else_body(script, ISSUE_REPORTER_NEWER_RESOLUTION)
+    if (
+        guard_seen < 0
+        or reopen_branch is None
+        or ISSUE_REOPEN not in reopen_branch
+    ):
+        return fail(
+            f"{label}: the step that files the issue does not gate its reopen on the "
+            "newer-resolution comparison, so a delayed failure can undo a recovery"
         )
     if (step.get("env") or {}).get("GH_TOKEN") != AUDIT_TOKEN:
         return fail(
@@ -3305,6 +3377,11 @@ def check_verify_report(label, data):
             f"{label}: the step that closes the issue does not read the issue through the "
             "one lookup pinned as `RELEASE_ISSUE_LOOKUP` (--limit 1000), so a full issue list "
             "leaves the report open"
+        )
+    if "<!-- resolution: %s -->" not in closed:
+        return fail(
+            f"{label}: the step that closes the issue writes no resolution marker, so a "
+            "delayed failure cannot tell that a newer passing run resolved the issue"
         )
     # The read above and each close below are two calls, and the API cannot make the close
     # conditional on what the read saw: a report can land between them, and the close then
@@ -4545,30 +4622,40 @@ past 65,536 characters is refused with a 422 that files nothing.
         )
     # One failure, not two: a reporter that swapped its form is already named by the form
     # that is gone, and saying the other one is also there describes the same edit twice.
+    stray = []
+    if other == "comment":
+        stray = [
+            line.strip()
+            for line in script.splitlines()
+            if f"gh issue {other}" in line
+            and not (
+                audit.get("body_compare")
+                and line.strip() == ISSUE_BODY_MARKER_COMMENT
+            )
+        ]
+    elif f"issue {other}" in script:
+        stray = [other]
     if f"issue {refresh}" not in script:
         fail(
             f"{label}: the failure report cannot refresh the issue, since `gh issue "
             f"{refresh}` is gone; {audit['unrefreshed']}"
         )
-    elif f"issue {other}" in script:
+    elif stray:
         fail(
             f"{label}: the failure report also runs `gh issue {other}`, "
             f"{audit['restacked']}"
         )
-    if (
-        "issue create" not in script
-        or f"issue {refresh}" not in script
-        or f"issue {other}" in script
-    ):
+    if "issue create" not in script or f"issue {refresh}" not in script or stray:
         return
 
     # A replaced body names the findings and the failure marker this run read. The audit's
     # entry asks for that comparison with `body_compare`: the step reads the quoted lines
-    # of both bodies, the open body's newest marker and run id, and replaces the body when
-    # the findings differ or the marker is missing or old unless a newer marker is there.
-    # This keeps one issue per set, records every failing run and migrates a legacy body.
+    # of both bodies, the open body's newest marker and run id, and replaces the body only
+    # when the findings differ and no newer marker is there. A matching set records its run
+    # in a marker comment without rewriting the body, so an older run cannot replace newer
+    # findings while refreshing its marker.
     if audit.get("body_compare"):
-        for line, missing, cost in (
+        fragments = (
             (
                 ISSUE_FINDINGS_LINE,
                 "never reads the findings its body quotes",
@@ -4600,19 +4687,55 @@ past 65,536 characters is refused with a 422 that files nothing.
                 "so a run whose findings match the open body leaves the old failure marker "
                 "and opening run in place",
             ),
-        ):
+            (
+                ISSUE_BODY_MARKER_ABSENT,
+                "never checks whether the open body already names this run",
+                "so a repeated finding cannot record its run without rewriting the body",
+            ),
+            (
+                ISSUE_BODY_MARKER_COMMENT,
+                "never records this run when the findings match",
+                "so an older pass can close over a repeated failure",
+            ),
+        )
+        for line, missing, cost in fragments:
             if line not in script:
                 fail(f"{label}: the failure report {missing}, {cost}")
-        # Holding the three fragments in place is not enough: a step can keep the
-        # comparison with an empty branch and run the edit on the next line, which passes
-        # every case that only deletes a fragment while a matching set still writes. What
-        # a repeated set must not do is write, so the edit sits inside that branch.
-        comparison = branch_body(script, ISSUE_BODY_DIFFERS)
-        if comparison is not None and f"issue {refresh}" not in comparison:
-            fail(
-                f"{label}: the failure report runs `gh issue {refresh}` outside the "
-                "comparison, so a run whose findings match the open body rewrites it anyway"
-            )
+        if all(line in script for line, _, _ in fragments):
+            run_id_at = script.find(ISSUE_RUN_ID)
+            guard_at = script.find(ISSUE_BODY_OLDER_GUARD)
+            if run_id_at < 0 or run_id_at > guard_at:
+                fail(
+                    f"{label}: the failure report does not set `run_id` before it compares "
+                    "with the open body, so the check tests an empty id and admits every run"
+                )
+            older_body = branch_else_body(script, ISSUE_BODY_OLDER_GUARD)
+            if older_body is not None:
+                if ISSUE_BODY_DIFFERS not in older_body:
+                    fail(
+                        f"{label}: the failure report puts the findings comparison outside "
+                        "the branch that admits an older body, so a newer body can be replaced"
+                    )
+                elif ISSUE_BODY_MARKER_ABSENT not in older_body:
+                    fail(
+                        f"{label}: the failure report records a matching run outside the "
+                        "branch that admits an older body, so an older run can replace a "
+                        "newer body"
+                    )
+            comparison = branch_body(script, ISSUE_BODY_DIFFERS)
+            if comparison is not None and f"issue {refresh}" not in comparison:
+                fail(
+                    f"{label}: the failure report runs `gh issue {refresh}` outside the "
+                    "comparison, so a run whose findings match the open body rewrites it "
+                    "anyway"
+                )
+            marker_branch = branch_body(script, ISSUE_BODY_MARKER_ABSENT)
+            if marker_branch is not None and ISSUE_BODY_MARKER_COMMENT not in marker_branch:
+                fail(
+                    f"{label}: the failure report does not record this run as a failure "
+                    "marker inside the branch for a separate marker, so an older pass can "
+                    "close over a repeated failure"
+                )
 
     # An issue that outlives its fault is worse than no issue: it reads as a current
     # failure every time someone looks at the list, so a passing run must close it.
@@ -5482,14 +5605,60 @@ past 65,536 characters is refused with a 422 that files nothing.
                 )
             # The set of checks past the deadline can grow while the issue is open, and a
             # body written for the first one then names one of two. The step rewrites that
-            # body when the bullets it carries differ, rather than reading an open issue as
-            # a body that already says this.
+            # body when the bullets it carries differ, but a repeated set records its run
+            # in a marker comment instead of rewriting the body. That keeps an older run
+            # from replacing newer findings while its marker is refreshed.
             if 'gh issue edit "$number" --body "$body"' not in escalating:
                 fail(
                     f"{label}: the escalation step leaves an open issue's body as it was, "
                     "so a second check that reaches the deadline while the issue is open "
                     "is named nowhere a reader looks"
                 )
+            elif (
+                ISSUE_BODY_READ not in escalating
+                or ISSUE_BODY_RUN not in escalating
+                or ISSUE_BODY_OLDER_GUARD not in escalating
+                or ISSUE_LIST_DIFFERS not in escalating
+                or ISSUE_LIST_MARKER_ABSENT not in escalating
+                or ISSUE_BODY_MARKER_COMMENT not in escalating
+            ):
+                fail(
+                    f"{label}: the escalation step does not record a repeated run or "
+                    "check for a newer body, so an older clear can close over a newer "
+                    "confirmation"
+                )
+            else:
+                run_id_at = escalating.find(ISSUE_RUN_ID)
+                guard_at = escalating.find(ISSUE_BODY_OLDER_GUARD)
+                if run_id_at < 0 or run_id_at > guard_at:
+                    fail(
+                        f"{label}: the escalation step does not set `run_id` before it "
+                        "checks for a newer body, so the check tests an empty id and "
+                        "admits every run"
+                    )
+                older_body = branch_else_body(escalating, ISSUE_BODY_OLDER_GUARD)
+                comparison = branch_body(escalating, ISSUE_LIST_DIFFERS)
+                marker_branch = branch_body(escalating, ISSUE_LIST_MARKER_ABSENT)
+                if older_body is None or ISSUE_LIST_DIFFERS not in older_body:
+                    fail(
+                        f"{label}: the escalation step puts its body rewrite outside "
+                        "the branch that admits an older body, so a newer body can be "
+                        "replaced"
+                    )
+                elif comparison is None or 'gh issue edit' not in comparison:
+                    fail(
+                        f"{label}: the escalation step rewrites the body outside the "
+                        "bullets comparison, so a repeated set rewrites it anyway"
+                    )
+                elif (
+                    ISSUE_LIST_MARKER_ABSENT not in older_body
+                    or marker_branch is None
+                    or ISSUE_BODY_MARKER_COMMENT not in marker_branch
+                ):
+                    fail(
+                        f"{label}: the escalation step does not record a matching run in "
+                        "a marker comment, so an older clear can close over it"
+                    )
             # A passing run is not necessarily a run that read the tip: `simulate_partial`
             # replaces the audit's log with a canned one before this step runs, and the
             # silence it reads there would close the deadline issue over a tip nothing
@@ -5582,14 +5751,58 @@ past 65,536 characters is refused with a 422 that files nothing.
             and "pr-runs.log" in str(step.get("run") or "")
             and "issue create" in str(step.get("run") or "")
         ):
-            if 'gh issue edit "$number" --body "$body"' not in str(
-                pr_step.get("run") or ""
-            ):
+            pr_run = str(pr_step.get("run") or "")
+            if 'gh issue edit "$number" --body "$body"' not in pr_run:
                 fail(
                     f"{label}: the step that files the pull-request issue leaves an open "
                     "issue's body as it was, so a second head that stalls while the issue "
                     "is open is named nowhere a reader looks"
                 )
+            elif (
+                ISSUE_BODY_READ not in pr_run
+                or ISSUE_BODY_RUN not in pr_run
+                or ISSUE_BODY_OLDER_GUARD not in pr_run
+                or ISSUE_LIST_DIFFERS not in pr_run
+                or ISSUE_LIST_MARKER_ABSENT not in pr_run
+                or ISSUE_BODY_MARKER_COMMENT not in pr_run
+            ):
+                fail(
+                    f"{label}: the step that files the pull-request issue does not record "
+                    "a repeated run or check for a newer body, so an older clear can close "
+                    "over a newer confirmation"
+                )
+            else:
+                run_id_at = pr_run.find(ISSUE_RUN_ID)
+                guard_at = pr_run.find(ISSUE_BODY_OLDER_GUARD)
+                if run_id_at < 0 or run_id_at > guard_at:
+                    fail(
+                        f"{label}: the pull-request issue step does not set `run_id` "
+                        "before it checks for a newer body, so the check tests an empty "
+                        "id and admits every run"
+                    )
+                older_body = branch_else_body(pr_run, ISSUE_BODY_OLDER_GUARD)
+                comparison = branch_body(pr_run, ISSUE_LIST_DIFFERS)
+                marker_branch = branch_body(pr_run, ISSUE_LIST_MARKER_ABSENT)
+                if older_body is None or ISSUE_LIST_DIFFERS not in older_body:
+                    fail(
+                        f"{label}: the pull-request issue step puts its body rewrite "
+                        "outside the branch that admits an older body, so a newer body can "
+                        "be replaced"
+                    )
+                elif comparison is None or 'gh issue edit' not in comparison:
+                    fail(
+                        f"{label}: the pull-request issue step rewrites the body outside "
+                        "the bullets comparison, so a repeated set rewrites it anyway"
+                    )
+                elif (
+                    ISSUE_LIST_MARKER_ABSENT not in older_body
+                    or marker_branch is None
+                    or ISSUE_BODY_MARKER_COMMENT not in marker_branch
+                ):
+                    fail(
+                        f"{label}: the pull-request issue step does not record a matching "
+                        "run in a marker comment, so an older clear can close over it"
+                    )
 
     # `gh` with no token refuses the write, so a step that omits it announces nothing and
     # the failure it exists to report never reaches the issue list.

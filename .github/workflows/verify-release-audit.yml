@@ -217,8 +217,12 @@ jobs:
             if [ -n "$body_run" ] && [ "$body_run" -gt "$run_id" ]; then
               printf 'run %s already wrote a newer report on issue #%s, so this run leaves its body alone\n' "$body_run" "$number"
             else
-              if [ "$open" != "$findings" ] || ! printf '%s\n' "$issue_body" | grep -qxF "<!-- failure-report: $run_url -->"; then
+              if [ "$open" != "$findings" ]; then
                 gh issue edit "$number" --body-file verify-release-audit-issue.md
+              elif ! printf '%s\n' "$issue_body" | grep -qxF "<!-- failure-report: $run_url -->"; then
+                # Record a repeated finding as a marker comment, not a body rewrite: an
+                # older run must not replace newer findings while refreshing its marker.
+                gh issue comment "$number" --body "<!-- failure-report: $run_url -->"
               fi
             fi
           fi

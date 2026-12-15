@@ -998,15 +998,18 @@ a passing run's close as a comment. The three that run daily used to keep their 
 the record of how long a fault lasted, and that record is now the edit history of one body
 plus the drill issues, because a second finding filed as a comment sat below a body that
 named only the first. The pin, ruleset and verify-release reporters each read the quoted
-lines in the open body and that body's newest failure marker. They rewrite the body when
-the findings differ or the marker is missing or old, so an unchanged finding still records
-the failure run, and a legacy unmarked body gains a marker on its next failure. A newer
-marker in the open body stops an older run from replacing it. Main-health edits on every
-failing run. `Tools/check-workflows.py` names the form in each audit's `SCHEDULED_AUDITS`
-entry, holds each reporter to it and fails the other one. For an audit whose entry sets
-`body_compare`, it holds the reporter to reading the open body and its marker, to that
-freshness guard, and to the comparison with its write inside it rather than beside it, so
-none drifts into the other's way of writing without a test saying so.
+lines in the open body and that body's newest failure marker. They rewrite the body only
+when the findings differ and no newer marker is there. When the findings match, the run
+records itself with a one-line `<!-- failure-report: <run url> -->` comment instead of
+rewriting the body, so an older run cannot replace newer findings while refreshing its
+marker, and a legacy unmarked body gains a marker on its next failure. Main-health's
+deadline and pull-request steps do the same for their bullet lists, and its main audit
+issue edits on every failing run. `Tools/check-workflows.py` names the form in each audit's
+`SCHEDULED_AUDITS` entry, holds each reporter to it and fails the other one. For an audit
+whose entry sets `body_compare`, it holds the reporter to reading the open body and its
+marker, to setting `run_id` before the freshness guard, and to putting both the body
+rewrite and the marker comment inside the branch that admits an older body, so none
+drifts into the other's way of writing without a test saying so.
 `Tools/test_check_main_health.py` pins the audit itself offline.
 
 `.github/workflows/pin-review.yml` runs the same audit on a pull request that changes a
@@ -1264,10 +1267,10 @@ logins. The same rule holds every audit named in
 each close there is followed by the read again and the reopen. The reporter
 closes the other half of that race: a pass can close the issue between the reporter's
 lookup and its comment, so the
-reporter reads the issue's state after the comment, then checks whether a newer resolution
-marker exists before it reopens a closed issue. The rule requires that read after the
-comment and the reopen it guards. Either step alone leaves a window where a report lands
-on a closed issue.
+reporter reads the issue's state after the comment, reads the resolution history in a
+statement whose failure stops the step, and reopens only in the branch for no newer
+resolution. The rule requires that fail-closed read, the post-comment state read and the
+guarded reopen. Either step alone leaves a window where a report lands on a closed issue.
 `Tools/check-workflows.py` fails a `verify-release.yml` that drops the reporter, the
 `always()` job or its two guards, either verification from `needs`, `issues: write`, the
 title, the tag, a token or repository, pipefail, either asset, the digest comparison, the

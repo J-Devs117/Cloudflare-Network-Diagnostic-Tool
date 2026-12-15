@@ -144,12 +144,12 @@ CAP = (
 )
 
 def body_refresh(path):
-    """The lines a reporter uses to replace an open body when findings or marker differ.
+    """The lines a reporter uses to replace an open body when its findings differ.
 
     The findings are the lines the body quotes, and the marker names this run. A newer
-    marker on the open issue stops an older run from overwriting it; otherwise the body is
-    replaced when the findings differ or when the marker is missing or old, so a repeated
-    set still records this run and migrates a legacy body.
+    marker on the open issue stops an older run from replacing it; otherwise the body is
+    replaced only when the findings differ. A matching set records this run as a failure
+    marker comment, so an older run cannot overwrite newer findings while refreshing it.
     """
     return (
         MISS
@@ -167,6 +167,8 @@ def body_refresh(path):
         "  else\n"
         "    " + check_workflows.ISSUE_BODY_DIFFERS + "\n"
         f'      gh issue edit "$number" --body-file {path}\n'
+        "    " + check_workflows.ISSUE_BODY_MARKER_ABSENT + "\n"
+        "      " + check_workflows.ISSUE_BODY_MARKER_COMMENT + "\n"
         "    fi\n"
         "  fi\n"
         "fi"
@@ -1779,8 +1781,9 @@ class VerifyReportRule(unittest.TestCase):
                 # fixture reads the state after it and reopens a closed issue.
                 "  " + check_workflows.ISSUE_REPORTED_STATE,
                 "  " + check_workflows.ISSUE_REPORTED_CLOSED,
+                "    " + check_workflows.ISSUE_REPORTER_COMMENTS,
                 "    " + check_workflows.ISSUE_REPORTER_RESOLVED,
-                '    if [ -n "$resolved" ] && [ "$resolved" -gt "$run_id" ]; then',
+                "    " + check_workflows.ISSUE_REPORTER_NEWER_RESOLUTION,
                 "      printf 'a newer pass already resolved this issue\\n'",
                 "    else",
                 '      gh issue reopen "$number"',
@@ -1813,7 +1816,8 @@ class VerifyReportRule(unittest.TestCase):
                 "  " + check_workflows.ISSUE_NEWER_REPORT,
                 "    printf 'a newer run reported, so the report stays open\\n'",
                 "  else",
-                '    gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again"',
+                '    close_comment=$(printf \'%s\\n\\n<!-- resolution: %s -->\' "Verifying $RELEASE_TAG passes again" "$run_url")',
+                '    gh issue close "$number" --comment "$close_comment"',
                 # A read and a close are two calls, so the fixture puts back a report
                 # that landed between them, as the shipped step does.
                 '    read_runs "$number"',
@@ -2038,8 +2042,11 @@ class VerifyReportRule(unittest.TestCase):
             + "\n  "
             + check_workflows.ISSUE_REPORTED_CLOSED
             + "\n    "
+            + check_workflows.ISSUE_REPORTER_COMMENTS
+            + "\n    "
             + check_workflows.ISSUE_REPORTER_RESOLVED
-            + '\n    if [ -n "$resolved" ] && [ "$resolved" -gt "$run_id" ]; then'
+            + "\n    "
+            + check_workflows.ISSUE_REPORTER_NEWER_RESOLUTION
             + "\n      printf 'a newer pass already resolved this issue\\n'"
             + "\n    else\n      gh issue reopen \"$number\"\n    fi\n  fi"
         )
@@ -2079,6 +2086,29 @@ class VerifyReportRule(unittest.TestCase):
             "without reading whether a newer passing run resolved it",
         )
 
+    def test_a_report_whose_resolution_read_cannot_fail_fails(self):
+        # A failed history request must stop the step, not look like an empty history
+        # and reopen an issue a newer passing run resolved.
+        script = self.filing().replace(
+            check_workflows.ISSUE_REPORTER_COMMENTS,
+            check_workflows.ISSUE_REPORTER_COMMENTS + " || true",
+        )
+        self.assert_fails(
+            self.workflow(filing=script),
+            "does not read the resolution history in a request whose failure stops",
+        )
+
+    def test_a_report_that_reopens_without_the_resolution_guard_fails(self):
+        # Keeping the resolution read but reopening unconditionally within the CLOSED
+        # branch lets a delayed failure undo a newer recovery.
+        script = self.filing().replace(
+            check_workflows.ISSUE_REPORTER_NEWER_RESOLUTION,
+            "if true; then",
+        )
+        self.assert_fails(
+            self.workflow(filing=script),
+            "does not gate its reopen on the newer-resolution comparison",
+        )
     def test_a_report_that_prints_the_miss_line_before_the_lookup_fails(self):
         # The line tests `$number`, so one placed above the lookup always reads an empty
         # value: it says the title was missing when the listing was never asked.
@@ -2116,6 +2146,12 @@ class VerifyReportRule(unittest.TestCase):
         closing = self.closing().replace(check_workflows.ISSUE_LAST_RUN + "\n", "")
         self.assert_fails(
             self.workflow(closing=closing), "does not read the newest run"
+        )
+
+    def test_a_closer_without_a_resolution_marker_fails(self):
+        closing = self.closing().replace("<!-- resolution: %s -->", "closed")
+        self.assert_fails(
+            self.workflow(closing=closing), "writes no resolution marker"
         )
 
     def test_a_closer_without_an_id_of_its_own_fails(self):
@@ -3235,11 +3271,48 @@ class ScheduledAuditRule:
         end = next(i for i in range(at + 1, len(lines)) if lines[i] == indent + "fi")
         edit = next(i for i in range(at, end) if "gh issue edit" in lines[i])
         moved = lines.pop(edit)
-        lines[at + 1 : end - 1] = [indent + "  :"]
+        lines.insert(at + 1, indent + "  :")
+        end = next(i for i in range(at + 1, len(lines)) if lines[i] == indent + "fi")
         lines.insert(end + 1, moved)
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run="\n".join(lines))),
             "outside the comparison",
+        )
+
+    def test_a_report_without_run_id_before_the_older_guard_fails(self):
+        run = "\n".join(
+            line
+            for line in self.reporter()["run"].splitlines()
+            if check_workflows.ISSUE_RUN_ID not in line
+        )
+        self.assert_fails(
+            self.workflow(env=self.token(), reporter=self.reporter(run=run)),
+            "does not set `run_id` before it compares",
+        )
+
+    def test_a_report_that_puts_the_comparison_outside_the_older_guard_fails(self):
+        lines = self.reporter()["run"].splitlines()
+        guard = next(
+            i for i, line in enumerate(lines) if check_workflows.ISSUE_BODY_OLDER_GUARD in line
+        )
+        guard_indent = lines[guard][: len(lines[guard]) - len(lines[guard].lstrip())]
+        outer_fi = next(i for i in range(guard + 1, len(lines)) if lines[i] == guard_indent + "fi")
+        diff = next(
+            i
+            for i, line in enumerate(lines)
+            if i > guard and check_workflows.ISSUE_BODY_DIFFERS in line
+        )
+        diff_indent = lines[diff][: len(lines[diff]) - len(lines[diff].lstrip())]
+        diff_end = next(
+            i for i in range(diff + 1, len(lines)) if lines[i] == diff_indent + "fi"
+        )
+        block = lines[diff : diff_end + 1]
+        del lines[diff : diff_end + 1]
+        outer_fi = next(i for i in range(guard + 1, len(lines)) if lines[i] == guard_indent + "fi")
+        lines[outer_fi + 1 : outer_fi + 1] = block
+        self.assert_fails(
+            self.workflow(env=self.token(), reporter=self.reporter(run="\n".join(lines))),
+            "puts the findings comparison outside the branch that admits an older body",
         )
 
     def test_a_dropped_close_step_fails(self):
@@ -4296,6 +4369,9 @@ gh() {
             ;;
         'issue close')
             printf '%s: %s\n' "$2" "$3"
+            if [ -n "${CAPTURE_DIR:-}" ] && [ "$4" = "--comment" ]; then
+                printf '%s' "$5" > "$CAPTURE_DIR/close-comment.txt"
+            fi
             if [ -n "${LATE_COMMENT_PAGES:-}" ]; then
                 COMMENT_PAGES=$LATE_COMMENT_PAGES
             fi
@@ -4330,14 +4406,23 @@ gh() {
         }
 
     def execute(
-        self, action, *, issues=None, body="", pages=(), late_pages=(), fail_read=""
+        self,
+        action,
+        *,
+        issues=None,
+        body="",
+        pages=(),
+        late_pages=(),
+        fail_read="",
+        state="OPEN",
+        run_id=None,
     ):
         name = {
             "report": "File the failure against the tag",
             "close": "Close the issue when the release verifies",
         }[action]
         expressions = {
-            "github.run_id": self.RUN_ID,
+            "github.run_id": self.RUN_ID if run_id is None else run_id,
             "github.server_url": "https://github.com",
             "github.repository": "example/repo",
             "inputs.simulate_failure": "false",
@@ -4355,12 +4440,13 @@ gh() {
             "RELEASE_TAG": self.TAG,
             "AUDIT_ISSUE": self.title,
             "ISSUES": json.dumps([self.issue()] if issues is None else issues),
-            "ISSUE": json.dumps({"body": body}),
+            "ISSUE": json.dumps({"body": body, "state": state}),
             "COMMENT_PAGES": self.comment_pages(pages),
             "LATE_COMMENT_PAGES": self.comment_pages(late_pages),
             "FAIL_READ": fail_read,
         }
         with tempfile.TemporaryDirectory() as directory:
+            env["CAPTURE_DIR"] = directory
             # The script holds an em dash, and Python cannot encode a non-ASCII
             # argument under LC_ALL=C: write it as UTF-8 and run the file by its
             # ASCII name so the strict locale stays in force.
@@ -4370,11 +4456,16 @@ gh() {
             bash = shutil.which("bash")
             if bash is None:
                 raise unittest.SkipTest("bash is not installed")
-            return subprocess.run(
+            result = subprocess.run(
                 [bash, "--noprofile", "--norc", "step.sh"],
                 cwd=directory, env=env, stdin=subprocess.DEVNULL, capture_output=True,
                 encoding="utf-8", timeout=5,
             )
+            captured = pathlib.Path(directory, "close-comment.txt")
+            result.close_comment = (
+                captured.read_text(encoding="utf-8") if captured.exists() else ""
+            )
+            return result
 
     def output(self, action, **kwargs):
         run = self.execute(action, **kwargs)
@@ -4536,6 +4627,51 @@ gh() {
         ]]
         result = self.output("close", body=self.report("99"), late_pages=late)
         self.assertEqual(result, "close: 42\nreopen: 42\ncomment: 42\n")
+
+    def test_failed_resolution_read_does_not_reopen_a_closed_issue(self):
+        # A failed history request must stop the reporter, not read as an empty history.
+        result = self.execute(
+            "report", state="CLOSED", fail_read="comments"
+        )
+        self.assertEqual(result.returncode, 9, result.stderr)
+        self.assertEqual(result.stdout, "comment: 42\n")
+
+    def test_newer_resolution_keeps_a_closed_issue_closed(self):
+        pages = [[("app/github-actions", self.resolution("102"))]]
+        self.assertEqual(
+            self.output("report", state="CLOSED", pages=pages),
+            "comment: 42\n"
+            "run 102 already resolved issue #42 after this failure started, so it "
+            "stays closed\n",
+        )
+
+    def test_reporter_reopens_a_closed_issue_when_its_run_is_newer(self):
+        pages = [[("app/github-actions", self.resolution("98"))]]
+        self.assertEqual(
+            self.output("report", state="CLOSED", pages=pages),
+            "comment: 42\nreopen: 42\n"
+            "run 100 reported on issue #42 as a pass closed it, so it is open again\n",
+        )
+
+    def test_closer_writes_the_resolution_marker_the_reporter_reads(self):
+        closed = self.execute("close", body=self.report("99"))
+        self.assertEqual(closed.returncode, 0, closed.stderr)
+        self.assertEqual(closed.stdout, "close: 42\n")
+        self.assertIn(self.resolution(self.RUN_ID), closed.close_comment)
+        # Use the shipped closer's own comment as the resolution a later failure sees.
+        pages = [[("app/github-actions", closed.close_comment)]]
+        late = self.execute(
+            "report",
+            state="CLOSED",
+            pages=pages,
+            run_id="101",
+        )
+        self.assertEqual(late.returncode, 0, late.stderr)
+        self.assertEqual(
+            late.stdout,
+            "comment: 42\nreopen: 42\n"
+            "run 101 reported on issue #42 as a pass closed it, so it is open again\n",
+        )
 
     def test_an_unmarked_legacy_body_report_keeps_the_issue_open(self):
         body = (
@@ -5897,6 +6033,21 @@ class DeadlineEscalationRule(unittest.TestCase):
         self.assertIn("named nowhere a reader looks", problems[0])
 
     @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_step_that_never_records_a_repeated_run_fails(self):
+        # A run that confirms the same bullets must still record its failure marker, or an
+        # older clear can close the issue after the newer confirmation.
+        data = self.shipped()
+        step = self.escalator(data)
+        step["run"] = "\n".join(
+            line
+            for line in step["run"].splitlines()
+            if check_workflows.ISSUE_BODY_MARKER_COMMENT not in line
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not record a repeated run", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
     def test_a_step_that_ignores_a_stopped_walk_fails(self):
         # A walk that stopped on its budget dated nothing past the deadline it stopped
         # short of, so the run's silence is not a clear and the issue has to stay open.
@@ -6020,6 +6171,19 @@ class PullRequestBodyRule(unittest.TestCase):
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("named nowhere a reader looks", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_step_that_never_records_a_repeated_run_fails(self):
+        data = self.shipped()
+        step = self.filer(data)
+        step["run"] = "\n".join(
+            line
+            for line in step["run"].splitlines()
+            if check_workflows.ISSUE_BODY_MARKER_COMMENT not in line
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not record a repeated run", problems[0])
 
 
 class CloserClaimRule(unittest.TestCase):
