@@ -112,6 +112,8 @@ import ast
 import contextlib
 import importlib.util
 import io
+import json
+import os
 import pathlib
 import re
 import shutil
@@ -1991,6 +1993,18 @@ class VerifyReportRule(unittest.TestCase):
             self.workflow(filing=script),
             "does not read the issue through the one lookup",
         )
+
+    def test_both_release_steps_must_encode_the_title_before_the_lookup(self):
+        for step, script in (("filing", self.filing()), ("closing", self.closing())):
+            with self.subTest(step=step):
+                check_workflows.problems.clear()
+                script = script.replace(
+                    check_workflows.RELEASE_TITLE_JSON, 'title_json="$AUDIT_ISSUE"'
+                )
+                self.assert_fails(
+                    self.workflow(**{step: script}),
+                    "RELEASE_ISSUE_LOOKUP",
+                )
 
     def test_a_report_without_the_miss_line_fails(self):
         # The lookup keeps only the app's three logins, so a report filed under any other
@@ -3876,6 +3890,16 @@ class KeyAuditNewestReportRule(unittest.TestCase):
             problems,
         )
 
+    def test_a_reader_call_before_the_lookup_does_not_count(self):
+        # The call must read the issue just found, even if a call already ran.
+        call = '  read_runs "$number"\n'
+        run = self.close().replace(call, "", 1).replace(LOOKUP, call + LOOKUP, 1)
+        problems = self.problems_for(self.closer(run))
+        self.assertTrue(
+            any("without calling the read of the newest run" in p for p in problems),
+            problems,
+        )
+
     def test_a_closer_that_reads_the_run_and_never_compares_it_fails(self):
         problems = self.problems_for(self.closer(self.close(guard=False)))
         self.assertTrue(
@@ -4085,6 +4109,193 @@ class MainHealthNewestReportRule(unittest.TestCase):
                 )
 
 
+@unittest.skipUnless(
+    HAVE_YAML and shutil.which("bash") and shutil.which("jq"),
+    "running issue steps offline needs PyYAML, Bash and jq",
+)
+class VerifyReleaseIssueBehavior(unittest.TestCase):
+    """Run the shipped issue steps with synthetic GitHub responses and real jq."""
+
+    APP_LOGINS = ("github-actions[bot]", "app/github-actions", "github-actions")
+    TAG = 'v2.0"preview\\build##[warning]'
+    RUN_ID = "100"
+    GH = r"""
+gh() {
+    case "$1 $2" in
+        'release download') return 0 ;;
+        'issue list')
+            if [ -f listed ]; then
+                [ "$FAIL_READ" != diagnostic ] || return 9
+            else
+                touch listed
+                [ "$FAIL_READ" != lookup ] || return 9
+            fi
+            jq -cr "${@: -1}" <<< "$ISSUES"
+            ;;
+        'issue view')
+            [ "$3" = 42 ] || return 8
+            [ "$FAIL_READ" != body ] || return 9
+            jq -cr "${@: -1}" <<< "$ISSUE"
+            ;;
+        'api --paginate')
+            [ "$3" = repos/example/repo/issues/42/comments ] || return 8
+            [ "$FAIL_READ" != comments ] || return 9
+            jq -cr "${@: -1}" <<< "$COMMENT_PAGES"
+            ;;
+        'issue comment'|'issue close'|'issue create')
+            printf '%s: %s\n' "$2" "$3"
+            if [ "$2" = create ]; then
+                printf 'title: %s\n' "$4"
+            fi
+            ;;
+        *) printf 'unexpected gh call: %s\n' "$*" >&2; return 8 ;;
+    esac
+}
+"""
+
+    @classmethod
+    def setUpClass(cls):
+        import yaml
+
+        path = TOOL.parent.parent / ".github/workflows/verify-release.yml"
+        report = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["report"]
+        cls.title = report["env"]["AUDIT_ISSUE"].replace(
+            "${{ github.event.release.tag_name || inputs.tag }}", cls.TAG
+        )
+        cls.steps = {step["name"]: step["run"] for step in report["steps"] if "run" in step}
+
+    def issue(self, number=42, login="app/github-actions", title=None):
+        return {
+            "number": number,
+            "title": self.title if title is None else title,
+            "author": {"login": login} if login is not None else None,
+        }
+
+    def execute(self, action, *, issues=None, body="", pages=(), fail_read=""):
+        name = {
+            "report": "File the failure against the tag",
+            "close": "Close the issue when the release verifies",
+        }[action]
+        expressions = {
+            "github.run_id": self.RUN_ID,
+            "github.server_url": "https://github.com",
+            "github.repository": "example/repo",
+            "inputs.simulate_failure": "false",
+            "needs.verify.result": "failure",
+            "needs.verify-windows.result": "success",
+        }
+        script = re.sub(
+            r"\$\{\{\s*(.*?)\s*\}\}",
+            lambda match: expressions[match[1]],
+            self.steps[name],
+        )
+        env = {
+            "PATH": os.environ.get("PATH", os.defpath),
+            "LC_ALL": "C",
+            "RELEASE_TAG": self.TAG,
+            "AUDIT_ISSUE": self.title,
+            "ISSUES": json.dumps([self.issue()] if issues is None else issues),
+            "ISSUE": json.dumps({"body": body}),
+            "COMMENT_PAGES": "\n".join(
+                json.dumps([
+                    {"user": {"login": login}, "body": f"actions/runs/{run_id}"}
+                    for login, run_id in page
+                ])
+                for page in pages
+            ),
+            "FAIL_READ": fail_read,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            return subprocess.run(
+                ["bash", "--noprofile", "--norc", "-c", self.GH + script],
+                cwd=directory, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                encoding="utf-8", timeout=5,
+            )
+
+    def output(self, action, **kwargs):
+        run = self.execute(action, **kwargs)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stderr, "")
+        return run.stdout
+
+    def test_report_refreshes_each_app_login_for_the_exact_tag(self):
+        for login in self.APP_LOGINS:
+            with self.subTest(login=login):
+                issues = [
+                    self.issue(1, "example-github-actions"),
+                    self.issue(2, title=self.title.replace(self.TAG, "v1.0")),
+                    self.issue(login=login),
+                ]
+                self.assertEqual(self.output("report", issues=issues), "comment: 42\n")
+
+    def test_rejected_author_is_diagnosed_before_filing(self):
+        for author in ("example-github-actions", None):
+            with self.subTest(author=author):
+                result = self.output("report", issues=[self.issue(login=author)])
+                printed = author or "no author"
+                self.assertIn(f"#42 by {printed}, and the author test dropped it\n", result)
+                self.assertTrue(result.endswith(f"create: --title\ntitle: {self.title}\n"))
+
+    def test_no_matching_title_escapes_the_log_but_preserves_the_filed_title(self):
+        other_tag = self.issue(title=self.title.replace(self.TAG, "v1.0"))
+        result = self.output("report", issues=[other_tag])
+        diagnostic, action, title = result.splitlines()
+        self.assertIn("no open issue has the title the lookup searched for", diagnostic)
+        self.assertIn(self.title.replace("##[", "##%5B"), diagnostic)
+        self.assertEqual(action, "create: --title")
+        self.assertEqual(title, f"title: {self.title}")
+        self.assertEqual(self.output("close", issues=[other_tag]), "")
+
+    def test_closer_skips_an_issue_with_the_right_title_but_the_wrong_author(self):
+        self.assertEqual(
+            self.output("close", issues=[self.issue(login="example-github-actions")]), ""
+        )
+
+    def test_failed_diagnostic_still_files_and_explains_the_list_error(self):
+        result = self.output("report", issues=[], fail_read="diagnostic")
+        self.assertEqual(
+            result,
+            "the issue listing failed, so this step cannot explain the miss\n"
+            f"create: --title\ntitle: {self.title}\n",
+        )
+
+    def test_failed_reads_prevent_issue_mutation(self):
+        for action, read in (
+            ("report", "lookup"), ("close", "lookup"),
+            ("close", "body"), ("close", "comments"),
+        ):
+            with self.subTest(action=action, read=read):
+                result = self.execute(action, fail_read=read)
+                self.assertEqual(result.returncode, 9, result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_newest_app_comment_can_keep_issue_open_even_on_a_later_page(self):
+        for login in self.APP_LOGINS:
+            with self.subTest(login=login):
+                pages = [[(login, "101")], [(login, "999999999999999999"), (login, "99")]]
+                result = self.output("close", body="actions/runs/102", pages=pages)
+                self.assertEqual(
+                    result,
+                    "run 999999999999999999 reported on issue #42 after this pass "
+                    "started, so the report stays open\n",
+                )
+
+    def test_invalid_ids_do_not_mask_a_newer_valid_run_in_the_issue_body(self):
+        invalid = ("99999999999999999999", "9999999999999999999", "0103", "0", "")
+        pages = [[("app/github-actions", value) for value in invalid]]
+        result = self.output("close", body="actions/runs/101", pages=pages)
+        self.assertEqual(
+            result,
+            "run 101 reported on issue #42 after this pass started, so the report stays open\n",
+        )
+
+    def test_same_older_or_missing_run_closes_despite_newer_participant_comments(self):
+        pages = [[("example-github-actions", "999"), ("contributor", "998")]]
+        for body in ("actions/runs/100", "actions/runs/99", "No run was linked"):
+            with self.subTest(body=body):
+                self.assertEqual(self.output("close", body=body, pages=pages), "close: 42\n")
+
+
 class MainHealthMissLineRule(unittest.TestCase):
     """Every main-health step that files an issue prints what the listing returned.
 
@@ -4185,6 +4396,17 @@ class MainHealthMissLineRule(unittest.TestCase):
                     f"the step {name!r} prints the miss line for ${title} before",
                     "\n".join(self.failures(data)),
                 )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_a_diagnostic_for_the_old_title_does_not_cover_a_renamed_filing(self):
+        name, title = self.EXTRA[1]
+        data = self.shipped()
+        step = self.step(data, name)
+        step["run"] = step["run"].replace(f'--title "${title}"', '--title "$OTHER_ISSUE"')
+        self.assertIn(
+            f"the step {name!r} files an issue under $OTHER_ISSUE and does not print",
+            "\n".join(self.failures(data)),
+        )
 
     @unittest.skipUnless(HAVE_YAML, PATTERN)
     def test_a_filing_step_without_the_miss_line_is_reported_wherever_it_files(self):
