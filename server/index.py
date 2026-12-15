@@ -112,50 +112,66 @@ class BlockedDoHTarget(ValueError):
 
 
 class CheckedHTTPConnection(http.client.HTTPConnection):
-    """A connection that judges the address it actually reached, before writing to it.
+    """A connection that may only reach an address the request already checked.
 
-    The address check used to resolve the name itself and dial one of its answers, so it
-    carried the answer list, walked it as a fallback and decided whether a failure after
-    the TCP connect belonged to the address or to the request. The transport now resolves
-    and connects as it always does — `socket.create_connection` walks `getaddrinfo`'s
-    answers, so a dual-stack name whose first answer has no route still reaches the next —
-    and the address that answered is checked here, on the live socket, before the request
-    (or, for the TLS subclass, the handshake) is written. A name that answers with a
-    different address a moment later (DNS rebinding) therefore cannot reach a private
-    target: no address is trusted until it is the one connected to. The URL's name stays on
-    the connection for the Host header, and the TLS subclass keeps it for the certificate
-    check. A redirect is never followed, so the 3xx is the result rather than a dial.
+    `doh_test` resolves a name once, removes every blocked answer (except a loopback
+    address the fixture switch excuses) and hands the remaining answers to this
+    connection. The socket connects to one of those checked addresses, in order, with no
+    second resolver lookup, so a name that answers differently a moment later (DNS
+    rebinding) cannot send the request to a private target and no TCP connection is made
+    to a blocked peer. The URL's name stays on the connection for the Host header, and the
+    TLS subclass keeps it for the certificate check. The address that answered is checked
+    again on the live socket before the request (or, for the TLS subclass, the handshake)
+    is written, as a backstop. A redirect is never followed, so the 3xx is the result
+    rather than a dial.
     """
 
     deadline = None
     fixture = False
     guard = None
+    addresses = ()
 
-    def open_socket(self, timeout):
-        """A connected TCP socket: a literal dialed as itself,
-        a name through the resolver."""
-        try:
-            literal = ipaddress.ip_address(self.host)
-        except ValueError:
-            literal = None
-        if literal is None:
-            return socket.create_connection((self.host, self.port), timeout)
-        # A literal is dialed as written. `create_connection` would ask the resolver for an
-        # address that is already one, and a resolver answer must not decide where a
-        # literal leads; Node's `net` skips that lookup for the same reason.
-        family = socket.AF_INET6 if literal.version == 6 else socket.AF_INET
-        address = (str(literal), self.port, 0, 0) if literal.version == 6 else (str(literal), self.port)
+    def connect_address(self, address, timeout):
+        """One connected TCP socket to a checked address."""
+        parsed = ipaddress.ip_address(address.split("%", 1)[0])
+        family = socket.AF_INET6 if parsed.version == 6 else socket.AF_INET
+        sockaddr = (str(parsed), self.port, 0, 0) if parsed.version == 6 else (str(parsed), self.port)
         sock = socket.socket(family, socket.SOCK_STREAM)
         sock.settimeout(timeout)
         try:
-            sock.connect(address)
+            sock.connect(sockaddr)
         except BaseException:
             sock.close()
             raise
         return sock
 
+    def open_socket(self, timeout):
+        """A connected TCP socket to a literal or to a checked pre-flight answer.
+
+        A literal is dialed as written rather than sent to the resolver. A name is dialed
+        only at the addresses `doh_test` already checked: a blocked answer is never handed
+        here, and no resolver lookup runs during the connect. Every allowed answer is
+        tried in order, so a dual-stack name whose first checked answer has no route still
+        reaches the next.
+        """
+        try:
+            literal = ipaddress.ip_address(self.host)
+        except ValueError:
+            literal = None
+        if literal is not None:
+            return self.connect_address(str(literal), timeout)
+        last_error = None
+        for address in self.addresses:
+            try:
+                return self.connect_address(address, timeout)
+            except OSError as exc:
+                last_error = exc
+        if last_error is not None:
+            raise last_error
+        raise OSError("no checked address to connect to")
+
     def dial(self):
-        """Connect under the deadline, then refuse a peer the tool must not reach."""
+        """Connect to a checked address, then refuse a peer the tool must not reach."""
         sock = self.open_socket(max(self.deadline - time.monotonic(), 0.001))
         try:
             peer = sock.getpeername()[0]
@@ -411,11 +427,10 @@ def doh_test_origin():
 def resolve_doh_host(host, port):
     """The addresses `host` has, or an empty list when it does not resolve.
 
-    This lookup runs before the request only to refuse a name whose every answer is one the
-    tool must not reach; the request itself is connected by the transport, which looks the
-    name up again. So these answers decide no dial: `CheckedHTTPConnection` judges the
-    address that actually connects, and a name that answers differently to the second
-    lookup cannot reach a private target.
+    This is the only lookup a name gets: `doh_test` removes every blocked answer from
+    this list and `CheckedHTTPConnection` dials only what remains, so a name that answers
+    differently a moment later cannot reach a blocked target. The connected peer is still
+    judged on the live socket as a backstop.
 
     `getaddrinfo` has no timeout of its own, so this lookup is bounded by the system
     resolver, the way `dns_check` is. The request's five seconds start after it, so a
@@ -856,6 +871,7 @@ class DiagnosticServer:
         host = numeric_doh_host(host) or host
         target_port = port if port is not None else default_port
         fixture = doh_test_origin() == (parsed.scheme, canonical_doh_host(host), target_port)
+        checked_addresses = ()
         try:
             literal = ipaddress.ip_address(host)
         except ValueError:
@@ -871,10 +887,14 @@ class DiagnosticServer:
                 # Nothing to dial, so the request is a tool result with the shared message
                 # rather than the transport's own resolver error.
                 return {"tool": "doh_test", "url": url, "status": "error", "error": DNS_NO_ANSWER, "timestamp": now()}
-            if all(blocked_doh_address(answer) and not fixture_allows(fixture, answer) for answer in answers):
-                # Every answer is one the tool must not reach: refuse before dialing. A name
-                # that also has a public answer is dialed, and the address it reaches is
-                # judged by the connection; see CheckedHTTPConnection and docs/Modules.md.
+            checked_addresses = [
+                answer for answer in answers
+                if not blocked_doh_address(answer) or fixture_allows(fixture, answer)
+            ]
+            if not checked_addresses:
+                # Every answer is one the tool must not reach: refuse before dialing. The
+                # remaining checked answers are the only addresses the connection dials;
+                # see CheckedHTTPConnection and docs/Modules.md.
                 raise ValueError(DOH_BLOCKED_MESSAGE)
         # The deadline starts after the lookup: resolution is the system resolver's to
         # bound, and the five seconds cover the connect, the status line, the headers and the
@@ -888,8 +908,9 @@ class DiagnosticServer:
             connection.deadline = deadline
             connection.fixture = fixture
             connection.guard = guard
-            # The transport resolves and connects; the connection refuses a peer the check
-            # forbids and starts the deadline's watchdog once the socket is up.
+            connection.addresses = checked_addresses
+            # The connection dials only the pre-flight answers that passed the check, then
+            # starts the deadline's watchdog once the socket is up.
             connection.connect()
             # Status line, headers and body share the one deadline: the guard closes the
             # socket when it passes, so a drip cannot extend it.
@@ -926,11 +947,6 @@ class DiagnosticServer:
             # endpoint's, and the shared timeout message wins.
             error = doh_timeout_message() if guard.expired else DOH_INCOMPLETE_MESSAGE
             return {"tool": "doh_test", "url": url, "status": "error", "error": error, "timestamp": now()}
-        except socket.gaierror:
-            # The transport's own lookup failed — a name that stopped resolving, or one the
-            # pre-flight read differently. The shared message, not the resolver's wording,
-            # which differs between the two runtimes.
-            return {"tool": "doh_test", "url": url, "status": "error", "error": DNS_NO_ANSWER, "timestamp": now()}
         except (http.client.HTTPException, TimeoutError, socket.timeout, OSError, ValueError) as exc:
             # `http.client` does not raise on 4xx/5xx, so everything here is a request
             # that never completed: a refused or timed-out connection, a body that broke

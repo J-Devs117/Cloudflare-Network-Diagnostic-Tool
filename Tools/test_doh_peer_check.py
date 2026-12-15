@@ -1,35 +1,36 @@
 #!/usr/bin/env python3
-"""`doh_test` must judge the address it actually reached, inside one deadline.
+"""`doh_test` connects only to checked addresses, inside one deadline.
 
-The address check used to resolve the name itself and pin the dial to the answers it had
-accepted, which carried an answer list, a fallback loop and a rule for which failure after
-the TCP connect belonged to the address. The request is now connected by the transport —
-`socket.create_connection` walks `getaddrinfo`'s answers, so a dual-stack name whose first
-answer has no route still reaches the next — and the peer is judged on the live socket
-before the request is written. What this file pins:
+Python resolves a name once, removes every blocked answer and dials only the remaining
+checked addresses, in resolver order, so a dual-stack name whose first checked answer has
+no route still reaches the next. It does not look the name up again when it connects, so a
+name that answers differently a moment later (DNS rebinding) cannot open a TCP connection
+to a blocked peer. The peer check on the live socket stays as the backstop before the
+request is written. What this file pins:
 
-- a name whose pre-flight answer is public and whose connection-time answer is the
-  fixture's loopback is refused on the peer, with nothing written to the fixture (DNS
-  rebinding cannot reach a private target, because no address is trusted until it is the
-  one connected to), and the same name over HTTPS is refused before the handshake, so the
-  refused address receives no ClientHello carrying the URL's name;
-- a name with a public answer among its answers is dialed rather than refused up front;
-  only when every answer is blocked is the name refused before anything connects;
-- a name whose first answer cannot be dialed still reaches the next one, without this code
-  walking the list;
+- a name whose one lookup returns a blocked answer beside the fixture's loopback connects
+  only to the loopback answer the fixture origin allows, and opens no TCP connection to
+  the blocked one;
+- a name whose first lookup is public and whose second would be the fixture's loopback
+  never makes that second lookup and opens no TCP connection to the blocked listener, over
+  HTTP or HTTPS;
+- a name with a public answer among blocked answers connects only to the public checked
+  answer, never to the blocked one;
+- a name whose first checked answer cannot be dialed still reaches the next checked one;
 - an IP literal is dialed as written and never handed to the resolver;
 - a name that does not resolve is the shared tool result and nothing is dialed;
 - a TLS handshake failure is that request's result, not a reason to redial;
 - the deadline still bounds the header phase and an error status's body.
 
-The HTTPS rebinding case runs the real Node server as well as the loaded Python module.
-Node starts its TLS handshake when the transport connects, so a dial-time lookup that kept
-a blocked answer would put the URL's name on the wire before the peer check could refuse
-it. The Node section stubs both of its lookups from one table — public to the pre-flight,
-loopback to the dial — and asserts the refused listener receives nothing.
+The HTTPS rebinding case also runs the real Node server as well as the loaded Python
+module. Node starts its TLS handshake when the transport connects, so a dial-time lookup
+that kept a blocked answer would put the URL's name on the wire before the peer check
+could refuse it. The Node section stubs both of its lookups from one table — public to the
+pre-flight, loopback to the dial — and asserts the refused listener receives nothing.
 
-Nothing here reaches the network: the fixture is a loopback HTTP server, and resolution is
-stubbed in each runtime, so every name answers from this file alone.
+Nothing here reaches the network: the fixture is a loopback HTTP server, and resolution and
+unreachable test addresses are stubbed in-process or in each runtime, so every name
+answers from this file alone.
 
 Usage: python3 Tools/test_doh_peer_check.py
 """
@@ -53,6 +54,7 @@ NODE_SERVER = Path(__file__).resolve().parent.parent / "server" / "index.js"
 # Pre-flight answers are public and the connection-time answers are the fixture's loopback.
 PEER_NAME = "peer.test"
 MIXED_NAME = "mixed.test"
+CHECKED_MIXED_NAME = "checked-mixed.test"
 FALLBACK_NAME = "fallback.test"
 TLS_PEER_NAME = "tls-peer.test"
 PRIVATE_NAME = "private.test"
@@ -169,7 +171,7 @@ class ByteRecorder:
         self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.server.bind(("127.0.0.1", 0))
         self.server.listen(1)
-        self.server.settimeout(5)
+        self.server.settimeout(0.5)
         self.port = self.server.getsockname()[1]
         self.received = b""
         self.accepted = 0
@@ -200,7 +202,7 @@ class ByteRecorder:
     def __exit__(self, *exception):
         # The refused dial closes its socket, so the read loop ends on its own; the bound
         # only matters when the dial never reached this listener at all.
-        self.thread.join(5)
+        self.thread.join(1)
         self.server.close()
 
 
@@ -243,11 +245,11 @@ def drain_once(listener):
 
 
 class Resolution:
-    """Answers this file's names: the pre-flight lookup, then the transport's own.
+    """Answers this file's names from the one lookup Python is allowed to make.
 
-    Each name has a sequence of answers; the last one repeats. So the first lookup is what
-    the server does before the request and the second is what `create_connection` gets when
-    it dials, which is exactly the pair a rebinding name is made of.
+    Each name has a sequence of answers; the last one repeats. A second answer exists only
+    so an old or regressed client that resolves again would be caught: Python must connect
+    from the first lookup's checked answers.
     """
 
     def __init__(self, port):
@@ -255,16 +257,17 @@ class Resolution:
         self.calls = []
         self.index = {}
         self.table = {
-            # Public to the pre-flight, loopback to the dial: only a peer check refuses it.
+            # Public to the one lookup, loopback if a client looked a second time.
             PEER_NAME: [[("192.0.2.9", socket.AF_INET)], [("127.0.0.1", socket.AF_INET)]],
-            # A public answer among the private ones, so the name must be dialed rather
-            # than refused before connecting.
+            # Both blocked and public answers in one checked list; only public is allowed.
             MIXED_NAME: [[("127.0.0.1", socket.AF_INET), ("192.0.2.9", socket.AF_INET)], [("127.0.0.1", socket.AF_INET)]],
-            # Nothing listens on `::1`, so only the transport's own fallback reaches the
-            # second answer.
-            FALLBACK_NAME: [[("192.0.2.9", socket.AF_INET)], [("::1", socket.AF_INET6), ("127.0.0.1", socket.AF_INET)]],
-            # The same rebinding pair for HTTPS: public to the pre-flight, loopback to the
-            # dial, so only the peer check can keep the TLS handshake off that address.
+            # A blocked answer and the fixture's allowed loopback in one checked list.
+            CHECKED_MIXED_NAME: [[("198.18.0.1", socket.AF_INET), ("127.0.0.1", socket.AF_INET)], [("198.18.0.1", socket.AF_INET)]],
+            # Nothing listens on `::1`, so only trying the next checked answer reaches the
+            # fixture.
+            FALLBACK_NAME: [[("::1", socket.AF_INET6), ("127.0.0.1", socket.AF_INET)], [("::1", socket.AF_INET6), ("127.0.0.1", socket.AF_INET)]],
+            # The same public/loopback pair for HTTPS: only the checked public answer is
+            # dialed, never the blocked loopback listener.
             TLS_PEER_NAME: [[("192.0.2.9", socket.AF_INET)], [("127.0.0.1", socket.AF_INET)]],
             # Nothing but blocked answers: refused before anything is dialed.
             PRIVATE_NAME: [[("127.0.0.1", socket.AF_INET)]],
@@ -299,6 +302,38 @@ class Resolution:
 
     def __exit__(self, *exception):
         socket.getaddrinfo = self.original
+
+
+class ConnectRecorder:
+    """Record every socket connect, and refuse named test addresses without dialing.
+
+    `192.0.2.9` is a documentation address a checked public answer can name; refusing it
+    here keeps the test off the network while still recording whether the client tried
+    the blocked loopback address instead. `198.18.0.1` is blocked and also refused if a
+    regression ever tries to connect to it.
+    """
+
+    def __init__(self, refused=()):
+        self.calls = []
+        self.refused = set(refused)
+        self.original = None
+
+    def __enter__(self):
+        recorder = self
+        recorder.original = socket.socket.connect
+
+        def connect(sock, address):
+            host = address[0] if isinstance(address, tuple) else str(address)
+            recorder.calls.append(host)
+            if host in recorder.refused:
+                raise OSError("test: unreachable checked address")
+            return recorder.original(sock, address)
+
+        socket.socket.connect = connect
+        return self
+
+    def __exit__(self, *exception):
+        socket.socket.connect = self.original
 
 
 def with_origin(origin):
@@ -345,42 +380,38 @@ def timed(module, url):
 
 
 def check_peer_check(module, port, fixture):
-    """A rebinding name is refused on the address it connected to, before the request."""
+    """A rebinding name connects only to its checked first answer, never the blocked one."""
     before = len(fixture.hits)
-    with counting_dials(module) as dials, Resolution(port) as resolution:
+    with counting_dials(module) as dials, Resolution(port) as resolution, ConnectRecorder({"192.0.2.9"}) as connects:
         _elapsed, error, result = timed(module, f"http://{PEER_NAME}:{port}/host")
+    expect(error is None, "a checked public address that cannot be reached is a tool result, not an exception", repr(error))
+    result = result or {}
+    expect(result.get("status") == "error", "the failed checked answer is an error result", json.dumps(result)[:200])
+    expect(dials == [PEER_NAME], "the name is dialed once", repr(dials))
+    expect(resolution.calls == [PEER_NAME], "the name is looked up once, before the request", repr(resolution.calls))
     expect(
-        isinstance(error, ValueError) and str(error) == module.DOH_BLOCKED_MESSAGE,
-        "a name that connects to a blocked address is refused",
-        repr(error) if error else json.dumps(result)[:200],
+        connects.calls == ["192.0.2.9"],
+        "only the checked public answer is connected to, never the later loopback answer",
+        repr(connects.calls),
     )
-    expect(result is None, "a refused peer is an exception, not a tool result", json.dumps(result)[:200])
-    expect(dials == [PEER_NAME], "the refused name is dialed once, by the transport", repr(dials))
-    expect(
-        resolution.calls == [PEER_NAME, PEER_NAME],
-        "the pre-flight and the connection each look the name up",
-        f"{len(resolution.calls)} lookups",
-    )
-    expect(fixture.hits[before:] == [], "nothing is written to the address the check refused", repr(fixture.hits[before:]))
+    expect(fixture.hits[before:] == [], "the blocked loopback listener receives no request", repr(fixture.hits[before:]))
 
 
 def check_tls_rebinding(module):
-    """A TLS dial that rebinds is refused before the handshake is written."""
-    with ByteRecorder() as listener, Resolution(listener.port) as resolution:
+    """A TLS dial connects only to its checked answer, never the blocked loopback listener."""
+    with ByteRecorder() as listener, Resolution(listener.port) as resolution, ConnectRecorder({"192.0.2.9"}) as connects:
         _elapsed, error, result = timed(module, f"https://{TLS_PEER_NAME}:{listener.port}/host")
+    expect(error is None, "a checked public TLS address that cannot be reached is a tool result, not an exception", repr(error))
+    result = result or {}
+    expect(result.get("status") == "error", "the failed checked TLS answer is an error result", json.dumps(result)[:200])
+    expect(resolution.calls == [TLS_PEER_NAME], "the TLS name is looked up once, before the request", repr(resolution.calls))
     expect(
-        isinstance(error, ValueError) and str(error) == module.DOH_BLOCKED_MESSAGE,
-        "a name that connects to a blocked address is refused over TLS",
-        repr(error) if error else json.dumps(result)[:200],
+        connects.calls == ["192.0.2.9"],
+        "the TLS dial connects only to the checked public answer",
+        repr(connects.calls),
     )
-    expect(result is None, "a refused TLS peer is an exception, not a tool result", json.dumps(result)[:200])
-    expect(
-        resolution.calls == [TLS_PEER_NAME, TLS_PEER_NAME],
-        "the TLS dial looks the name up as the plain one does",
-        f"{len(resolution.calls)} lookups",
-    )
-    expect(listener.accepted == 1, "the dial connects before the peer is judged", f"{listener.accepted} connections")
-    expect(listener.received == b"", "the refused TLS peer receives no ClientHello", repr(listener.received[:16]))
+    expect(listener.accepted == 0, "no TCP connection is made to the blocked loopback listener", f"{listener.accepted} connections")
+    expect(listener.received == b"", "the blocked TLS listener receives no bytes", repr(listener.received[:16]))
 
 
 def check_node_tls_rebinding(module):
@@ -443,26 +474,51 @@ def check_node_tls_rebinding(module):
 
 
 def check_mixed_answer(module, port, fixture):
-    """A name that also has a public answer is dialed, not refused before connecting."""
+    """A mixed checked list connects only to its allowed public answer."""
     before = len(fixture.hits)
-    with counting_dials(module) as dials, Resolution(port) as resolution:
+    with counting_dials(module) as dials, Resolution(port) as resolution, ConnectRecorder({"192.0.2.9"}) as connects:
         _elapsed, error, result = timed(module, f"http://{MIXED_NAME}:{port}/host")
-    expect(
-        isinstance(error, ValueError) and str(error) == module.DOH_BLOCKED_MESSAGE,
-        "the private peer of a mixed answer is refused",
-        repr(error) if error else json.dumps(result)[:200],
-    )
-    expect(len(resolution.calls) == 2, "a mixed answer reaches the dial rather than the pre-flight", f"{len(resolution.calls)} lookups")
+    expect(error is None, "a mixed checked answer that cannot reach its public address is a tool result", repr(error))
+    result = result or {}
+    expect(result.get("status") == "error", "the mixed checked answer is an error result", json.dumps(result)[:200])
+    expect(resolution.calls == [MIXED_NAME], "the mixed answer is looked up once, before the request", repr(resolution.calls))
     expect(dials == [MIXED_NAME], "the mixed name is dialed once", repr(dials))
+    expect(
+        connects.calls == ["192.0.2.9"],
+        "the blocked answer in the mixed list is never connected to",
+        repr(connects.calls),
+    )
     expect(fixture.hits[before:] == [], "the mixed name's blocked peer never receives the request", repr(fixture.hits[before:]))
 
 
-def check_transport_fallback(module, port, fixture):
-    """An answer that cannot be dialed must not cost the next answer the fixture.
+def check_checked_mixed_answer(module, port, fixture):
+    """One checked lookup with a blocked and allowed answer dials only the allowed one."""
+    before = len(fixture.hits)
+    with counting_dials(module) as dials, Resolution(port) as resolution, ConnectRecorder({"198.18.0.1"}) as connects, with_origin(f"http://{CHECKED_MIXED_NAME}:{port}"):
+        _elapsed, error, result = timed(module, f"http://{CHECKED_MIXED_NAME}:{port}/host")
+    expect(error is None, "a checked list with a blocked answer completes at its allowed answer", repr(error))
+    result = result or {}
+    expect(result.get("status") == "ok", "the allowed checked answer completes the request", json.dumps(result)[:200])
+    expect(
+        (result.get("response") or {}).get("host") == f"{CHECKED_MIXED_NAME}:{port}",
+        "the Host header stays the URL's name",
+        json.dumps(result.get("response")),
+    )
+    expect(resolution.calls == [CHECKED_MIXED_NAME], "the checked list is looked up once", repr(resolution.calls))
+    expect(dials == [CHECKED_MIXED_NAME], "the mixed checked name is dialed once", repr(dials))
+    expect(
+        connects.calls == ["127.0.0.1"],
+        "only the allowed checked loopback answer is connected to",
+        repr(connects.calls),
+    )
+    expect(fixture.hits[before:] == ["/host"], "the fixture is reached once", repr(fixture.hits[before:]))
 
-    The name answers with `::1` first, where nothing listens, and the loopback fixture
-    second. `socket.create_connection` walks those answers itself, so this code no longer
-    carries a fallback loop of its own.
+
+def check_transport_fallback(module, port, fixture):
+    """An answer that cannot be dialed must not cost the next checked answer the fixture.
+
+    The one lookup answers with `::1` first, where nothing listens, and the loopback
+    fixture second. The connection tries every checked answer in resolver order.
     """
     before = len(fixture.hits)
     with counting_dials(module) as dials, Resolution(port) as resolution, with_origin(f"http://{FALLBACK_NAME}:{port}"):
@@ -475,8 +531,8 @@ def check_transport_fallback(module, port, fixture):
         "the Host header stays the URL's name after the fallback",
         json.dumps(result.get("response")),
     )
-    expect(dials == [FALLBACK_NAME], "the transport makes the one dial, not this code", repr(dials))
-    expect(len(resolution.calls) == 2, "the fallback resolves through the transport's own lookup", f"{len(resolution.calls)} lookups")
+    expect(dials == [FALLBACK_NAME], "the name is dialed once", repr(dials))
+    expect(len(resolution.calls) == 1, "the fallback uses the one checked lookup", f"{len(resolution.calls)} lookups")
     expect(fixture.hits[before:] == ["/host"], "the fixture is reached once", repr(fixture.hits[before:]))
 
 
@@ -541,7 +597,7 @@ def check_tls_failure(module, port):
     original = module.CheckedHTTPSConnection
     module.CheckedHTTPSConnection = FakeConnection
     try:
-        with Resolution(port):
+        with Resolution(port), with_origin(f"https://{FALLBACK_NAME}:{port}"):
             _elapsed, error, result = timed(module, f"https://{FALLBACK_NAME}:{port}/host")
     finally:
         module.CheckedHTTPSConnection = original
@@ -616,6 +672,7 @@ def main():
         check_tls_rebinding(module)
         check_node_tls_rebinding(module)
         check_mixed_answer(module, port, fixture)
+        check_checked_mixed_answer(module, port, fixture)
         check_transport_fallback(module, port, fixture)
         check_private_name(module, port)
         check_unresolved(module, port)
@@ -630,7 +687,7 @@ def main():
     if failures:
         print(f"{len(failures)} peer-check check(s) failed", flush=True)
         return 1
-    print("DoH peer check: the address that connects is judged on both servers")
+    print("DoH peer check: only checked addresses are dialed and the connected peer is judged")
     return 0
 
 
