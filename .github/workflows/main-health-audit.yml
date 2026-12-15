@@ -431,12 +431,11 @@ jobs:
           if [ -n "$number" ]; then
             # The body is the report, so it is replaced rather than appended to: every merge
             # runs this while `main` stays red, and a comment per run would bury the failing
-            # checks under identical comments within the day. Read the run the open body
-            # names first: a run id only grows, so a larger stored id means a newer run
-            # already wrote there and this older report must not replace it.
+            # checks under identical comments within the day. The opening sentence names the
+            # run that wrote the body; the quoted details can name other run URLs, and
+            # comments are not read, so neither can veto a newer report replacing this one.
             body=$(gh issue view "$number" --json body --jq '.body')
-            comments=''
-            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+            reported=$(printf '%s\n' "$body" | head -1 | grep -oE 'on run https?://[^ ]*actions/runs/[0-9]+' | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' || true)
             if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
               printf 'run %s already wrote issue #%s, newer than this run %s, so the body stays\n' "$reported" "$number" "$run_id"
             else
@@ -461,21 +460,19 @@ jobs:
           # fixed. pipefail makes that failure the step's own.
           set -o pipefail
           # A pass proves only its own checkout. An older run can finish after a newer one has
-          # reported a failure, and closing here would take that report away: every body and
-          # comment this workflow writes names the run that wrote it, and a run id only grows,
-          # so the newest id the issue names says whether anything was written since this run
-          # started. The comments are paged through rather than read from `gh issue view`,
-          # which answers with the first hundred: the newest report in a long thread is the
-          # last one. A read that fails stops the step, because an issue this step cannot read
-          # is not one it may close.
+          # reported a failure, and closing here would take that report away: every body this
+          # workflow writes names the run that wrote it in the opening sentence, and a run id
+          # only grows, so the opening sentence's id says whether anything was written since
+          # this run started. Details below it can name other runs; comments are not read.
+          # A read that fails stops the step, because an issue this step cannot read is not
+          # one it may close.
           # This run's own id, kept in a shell variable: a comparison against the expression
           # itself reads to shellcheck as an invalid number, and an unquoted expansion there
           # is the one place this step could compare the wrong thing.
           run_id=${{ github.run_id }}
           read_runs() {
             body=$(gh issue view "$1" --json body --jq '.body')
-            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
-            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, "", n); if (n != "" && length(n) <= 18) print n}' | sort -n | tail -1 || true)
+            reported=$(printf '%s\n' "$body" | head -1 | grep -oE 'on run https?://[^ ]*actions/runs/[0-9]+' | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' || true)
           }
           # A staged deadline log judged nothing either, so this step closes nothing at all:
           # the real audit issue and the deadline issue both stay as they are, and the next
@@ -578,8 +575,7 @@ jobs:
           run_id=${{ github.run_id }}
           read_runs() {
             issue_body=$(gh issue view "$1" --json body --jq '.body')
-            issue_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
-            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, "", n); if (n != "" && length(n) <= 18) print n}' | sort -n | tail -1 || true)
+            reported=$(printf '%s\n' "$issue_body" | head -1 | grep -oE 'on run https?://[^ ]*actions/runs/[0-9]+' | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' || true)
           }
           escalated=$(grep '^escalate: ' main-health.log || true)
           # A walk that stopped short has not dated a streak past the deadline it stopped
@@ -721,8 +717,7 @@ jobs:
           run_id=${{ github.run_id }}
           read_runs() {
             issue_body=$(gh issue view "$1" --json body --jq '.body')
-            issue_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
-            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, "", n); if (n != "" && length(n) <= 18) print n}' | sort -n | tail -1 || true)
+            reported=$(printf '%s\n' "$issue_body" | head -1 | grep -oE 'on run https?://[^ ]*actions/runs/[0-9]+' | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' || true)
           }
           stalled=$(grep '^stalled: ' pr-runs.log || true)
           state=$(sed -n 's/^state: \([a-z]*\).*/\1/p' pr-runs.log | head -1)
@@ -873,12 +868,13 @@ jobs:
           set -o pipefail
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           # The same read the closer makes, and for the same reason: the close the plan asks
-          # for happens only when no newer run has written on the issue.
+          # for happens only when no newer run has written on the issue. The opening sentence
+          # of the body names the writer, and comments are not read: a participant comment
+          # cannot veto replacing an open body or closing it.
           run_id=${{ github.run_id }}
           read_runs() {
             issue_body=$(gh issue view "$1" --json body --jq '.body')
-            issue_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
-            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, "", n); if (n != "" && length(n) <= 18) print n}' | sort -n | tail -1 || true)
+            reported=$(printf '%s\n' "$issue_body" | head -1 | grep -oE 'on run https?://[^ ]*actions/runs/[0-9]+' | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' || true)
           }
           # A checkout that failed leaves no tree, so it leaves no script, and the call
           # below would die with a shell error that names no fault. The audit's own issue

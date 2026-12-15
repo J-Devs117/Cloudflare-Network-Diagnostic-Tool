@@ -609,21 +609,56 @@ REPORT_DRILL_INPUT = "simulate_failure"
 REPORT_DRILL_MARKER = "canned verify-release drill"
 REPORT_DRILL_HONEST = "was drilled on run"
 REPORT_CLAIM = "failed on run"
-# A failure report and a passing close both name a run's URL, so a reader that counts every
-# run URL treats a success comment as a failure: two passes can then reopen a recovered
-# issue, or an older pass can reopen it when it reads the newer one's comment. Only the
-# lines that report a failure count as reports; the close comment says the tag passes again.
-VERIFY_FAILURE_RUN = (
-    "reported=$(printf '%s\\n%s\\n' \"$body\" \"$comments\" | "
-    "grep -oE '(failed|was drilled) on run https?://[^ ]*actions/runs/[0-9]+' | "
-    "grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)"
+# A report and a pass are ordered by when their verification finished, not by the run id:
+# re-running an older run verifies the release again later, and that later verification
+# must be able to close a newer failure's report. The verification jobs export that time
+# and each report embeds it in a hidden marker naming the result, the tag and the run.
+VERIFY_ORDER_ENV = {
+    "VERIFY_ORDER": "${{ needs.verify.outputs.verified_at }}",
+    "VERIFY_WINDOWS_ORDER": "${{ needs.verify-windows.outputs.verified_at }}",
+}
+VERIFY_OUTPUT = "${{ steps.verified_at.outputs.at }}"
+VERIFY_ORDER_PICK = (
+    'if [ -n "$windows_order" ] && { [ -z "$order" ] || '
+    '[ "$windows_order" -gt "$order" ]; }; then'
 )
-# Fresh reads after the close: a failure report can land between the read that clears the
-# issue and the close itself, and only rereading the body and comments catches it.
-VERIFY_BODY_READ = "body=$(gh issue view \"$number\" --json body --jq '.body')"
+VERIFY_ORDER_FALLBACK = "order=$(date -u +%s%N)"
+# Only bot-authored comments count as results, and the marker must name this tag and a
+# result. A participant can comment a marker-shaped line, so the comment read filters the
+# authors and every decision compares markers for the same tag.
+VERIFY_BODY_READ = "issue_body=$(gh issue view \"$number\" --json body --jq '.body')"
 VERIFY_COMMENTS_READ = (
-    "comments=$(gh api --paginate "
-    "\"repos/$GH_REPO/issues/$number/comments\" --jq '.[].body')"
+    "issue_comments=$(gh api --paginate "
+    "\"repos/$GH_REPO/issues/$number/comments\" --jq "
+    "'.[] | select(.user.login == \"github-actions[bot]\" or "
+    ".user.login == \"app/github-actions\") | .body')"
+)
+VERIFY_RESULTS_READ = (
+    "results=$(printf '%s\\n%s\\n' \"$issue_body\" \"$issue_comments\" | "
+    "grep -oE '<!-- verify-release result=(failure|pass) tag=[^ ]+ order=[0-9]+ run=[0-9]+ -->' || true)"
+)
+VERIFY_LATEST_PASS = (
+    "latest_pass=$(printf '%s\\n' \"$results\" | "
+    "grep -F \" result=pass tag=$RELEASE_TAG \" | grep -o 'order=[0-9]*' | "
+    "cut -d= -f2 | sort -n | tail -1 || true)"
+)
+VERIFY_LATEST_FAILURE = (
+    "latest_failure=$(printf '%s\\n' \"$results\" | "
+    "grep -F \" result=failure tag=$RELEASE_TAG \" | grep -o 'order=[0-9]*' | "
+    "cut -d= -f2 | sort -n | tail -1 || true)"
+)
+VERIFY_FAILURE_MARKER = (
+    'marker="<!-- verify-release result=failure tag=$RELEASE_TAG order=$order run=$run_id -->"'
+)
+VERIFY_PASS_MARKER = (
+    'marker="<!-- verify-release result=pass tag=$RELEASE_TAG order=$order run=$run_id -->"'
+)
+VERIFY_FAILURE_PASS_GUARD = 'if [ -n "$latest_pass" ] && [ "$order" -le "$latest_pass" ]; then'
+VERIFY_REPLACE_GUARD = 'if [ -z "$latest_pass" ] || [ "$order" -gt "$latest_pass" ]; then'
+VERIFY_NEWER_FAILURE = 'if [ -n "$latest_failure" ] && [ "$latest_failure" -gt "$order" ]; then'
+VERIFY_REOPEN_GUARD = (
+    'if [ -n "$latest_failure" ] && [ -n "$latest_pass" ] && '
+    '[ "$latest_failure" -gt "$latest_pass" ]; then'
 )
 VERIFY_ISSUE_STATE = "state=$(gh issue view \"$number\" --json state --jq '.state')"
 VERIFY_CLOSED = "if [ \"$state\" = 'CLOSED' ]; then"
@@ -948,6 +983,21 @@ NEWEST_REPORT = {
         "delayed older run overwrites a newer run's report"
     ),
 }
+# Main-health writes every failure report in the opening sentence of the issue body, and
+# the detail below it can name other run URLs. Only the opening line determines who wrote
+# the body. Comments are not read: failure reports replace the body, so a participant's
+# comment cannot veto an update or a close.
+MAIN_HEALTH_WRITER = (
+    'reported=$(printf \'%s\\n\' "$body" | head -1 | '
+    "grep -oE 'on run https?://[^ ]*actions/runs/[0-9]+' | "
+    "grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' || true)"
+)
+MAIN_HEALTH_WRITER_KEPT = (
+    'reported=$(printf \'%s\\n\' "$issue_body" | head -1 | '
+    "grep -oE 'on run https?://[^ ]*actions/runs/[0-9]+' | "
+    "grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' || true)"
+)
+MAIN_HEALTH_WRITER_FORMS = (MAIN_HEALTH_WRITER, MAIN_HEALTH_WRITER_KEPT)
 # The scheduled audits: each asks GitHub what it stores, nothing gates on any of them, so
 # each must keep its triggers, its timeout, its token, its command and — since a red
 # scheduled row is read by nobody — one issue that its failures open, refresh and close.
@@ -1323,6 +1373,9 @@ SCHEDULED_AUDITS = (
         # finishes late cannot take a newer report away. Every step of this audit that
         # closes an issue reads it the same way.
         "newest": NEWEST_RUN,
+        # Main-health reads the writer from the body's opening sentence only: its quoted
+        # details can contain other run URLs, and comments must not veto an update.
+        "writer_forms": MAIN_HEALTH_WRITER_FORMS,
         # Every step that rewrites an open body keeps the newest report too: the health
         # reporter, the deadline escalation, the pull-request issue and the dispatcher.
         "newest_reporter": NEWEST_REPORT,
@@ -1570,6 +1623,9 @@ ISSUE_LOOKUP = (
 # Release tags come from event data, so encode the title before passing it to jq.
 VERIFY_ISSUE_TITLE = """issue_title=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')"""
 VERIFY_ISSUE_LOOKUP = ISSUE_LOOKUP.replace(r'\"$AUDIT_ISSUE\"', '$issue_title')
+# A failure with no open issue reads the tag's latest closed issue for its pass marker, so
+# a late report of an already-cleared failure does not file a duplicate alert.
+VERIFY_CLOSED_LOOKUP = VERIFY_ISSUE_LOOKUP.replace("--state open", "--state all")
 # The author login `gh` reports for the audit's bot. A participant can file an issue with the
 # audit's own title, so a lookup that reads the title alone can write to that issue or close
 # it as the audit's. Every lookup that names an audit issue carries this test.
@@ -1826,6 +1882,32 @@ def branch_body(script, marker):
         r"^" + re.escape(indent) + r"(?:elif\b|else\b|fi\b)", re.MULTILINE
     ).search(script, at)
     return script[start : ends.start() if ends else len(script)]
+
+
+def command_count(script, command):
+    """Lines that run `command`, excluding comments that only mention it."""
+    return sum(
+        1
+        for line in script.splitlines()
+        if command in line and not line.lstrip().startswith("#")
+    )
+
+
+def branch_else_bodies(script, marker):
+    """Every `else` branch of an `if` whose header names `marker`, in written order.
+
+    A reporter that carries the same newer-report guard twice needs every one of its else
+    branches checked, not only the first the search happens to find.
+    """
+    bodies = []
+    at = script.find(marker)
+    while at >= 0:
+        start = script.rfind("\n", 0, at) + 1
+        body = branch_else_body(script[start:], marker)
+        if body is not None:
+            bodies.append(body)
+        at = script.find(marker, at + len(marker))
+    return bodies
 
 
 def branch_else_body(script, marker):
@@ -3077,11 +3159,16 @@ def check_release_dispatch(label, data):
     print(f"ok {label}: publishes the release, then dispatches {VERIFY_WORKFLOW}")
 
 
-def has_verify_issue_lookup(script, lookup=VERIFY_ISSUE_LOOKUP):
-    """Both verification steps must encode the same tag-specific title before lookup."""
+def has_verify_issue_lookup(script, lookup=VERIFY_ISSUE_LOOKUP, closed=False):
+    """Both verification steps must encode the same tag-specific title before lookup.
+
+    The failure step also looks up the tag's latest closed issue to read its pass marker,
+    so with `closed` it must carry that second pinned lookup after the open-issue one.
+    """
     lines = [line.strip() for line in script.splitlines()]
     lookups = [line for line in lines if "gh issue list" in line and not line.startswith("#")]
-    return lookups == [lookup] and (
+    expected = [lookup, VERIFY_CLOSED_LOOKUP] if closed else [lookup]
+    return lookups == expected and (
         VERIFY_ISSUE_TITLE in lines
         and lines.index(VERIFY_ISSUE_TITLE) < lines.index(lookup)
     )
@@ -3186,6 +3273,56 @@ def check_verify_report(label, data):
             "starts before a verification finishes files a body about a job still "
             "running, so `needs` must name every job it reports on"
         )
+    for verifier in waited:
+        vjob = jobs.get(verifier)
+        outputs = vjob.get("outputs") if isinstance(vjob, dict) else None
+        if not isinstance(outputs, dict) or outputs.get("verified_at") != VERIFY_OUTPUT:
+            return fail(
+                f"{label}: job '{verifier}' does not export when the verification "
+                f"finished as `verified_at`; without that output the report cannot order "
+                "a failure and a pass by when the release was actually verified"
+            )
+        stamped = any(
+            isinstance(s, dict)
+            and s.get("id") == "verified_at"
+            and "GITHUB_OUTPUT" in str(s.get("run") or "")
+            for s in vjob.get("steps") or ()
+        )
+        if not stamped:
+            return fail(
+                f"{label}: job '{verifier}' has no `verified_at` step writing its "
+                "completion time to GITHUB_OUTPUT, so its output is empty and reports "
+                "would fall back to the reporter's clock"
+            )
+    serial = job.get("concurrency")
+    group = serial.get("group") if isinstance(serial, dict) else None
+    if not isinstance(serial, dict):
+        return fail(
+            f"{label}: job '{name}' has no shared per-tag concurrency group, so its "
+            "failure reporter and passing closer can race and file two open alerts for "
+            "one tag"
+        )
+    if (
+        not isinstance(group, str)
+        or "github.event.release.tag_name" not in group
+        or "inputs.tag" not in group
+        or "github.run_id" in group
+    ):
+        return fail(
+            f"{label}: job '{name}' concurrency group {group!r} is not keyed on the "
+            "release tag, so two report jobs for the same tag can run at once and race "
+            "to create and reopen the same report"
+        )
+    if serial.get("cancel-in-progress"):
+        return fail(
+            f"{label}: job '{name}' cancels a running report, so a failing verification's "
+            "report can be stopped before it is written"
+        )
+    if serial.get("queue") != "max":
+        return fail(
+            f"{label}: job '{name}' has no `queue: max`, so a later report replaces a "
+            "pending one for the same tag and its failure is never reported"
+        )
     # The two steps read the conclusions themselves rather than `failure()` and
     # `success()`. Those report the report job's own status, and a job that
     # `if: always()` started has no failed needs inside it: the `failure()` guard was
@@ -3246,6 +3383,13 @@ def check_verify_report(label, data):
             f"{REPO_CONTEXT}`, so a failed checkout — which leaves `gh` no `origin` to "
             "infer — would write a body and file nothing"
         )
+    filing_env = step.get("env") or {}
+    for key, value in VERIFY_ORDER_ENV.items():
+        if filing_env.get(key) != value:
+            return fail(
+                f"{label}: the step that files the issue does not set `{key}: {value}`, "
+                "so a failure report cannot carry the time its verification finished"
+            )
     if not PIPEFAIL_SET.search(script):
         return fail(
             f"{label}: the step that files the issue does not run under `set -o "
@@ -3264,11 +3408,12 @@ def check_verify_report(label, data):
             "so it cannot say where the digest diverged and the reader has to open the "
             "run log"
         )
-    if not has_verify_issue_lookup(script, VERIFY_ISSUE_LOOKUP):
+    if not has_verify_issue_lookup(script, VERIFY_ISSUE_LOOKUP, closed=True):
         return fail(
             f"{label}: the step that files the issue does not read the issue through the "
-            f"one lookup pinned as `VERIFY_ISSUE_LOOKUP` (--state open, --limit 1000), "
-            "so a closed issue for the tag is missed and the failure could be hidden"
+            f"one lookup pinned as `VERIFY_ISSUE_LOOKUP` plus `VERIFY_CLOSED_LOOKUP` "
+            "(--limit 1000), so an open or closed issue for the tag is missed and the "
+            "failure could be hidden"
         )
     if not all(line in script for line in ISSUE_CAP_LINES):
         return fail(
@@ -3305,6 +3450,63 @@ def check_verify_report(label, data):
             f"{label}: the step that files the issue reopens a closed issue instead of "
             "creating a new open one, so a passing close cannot clear the alert"
         )
+    for line, problem in (
+        (VERIFY_ORDER_PICK, "does not order by the later verification completion"),
+        (VERIFY_ORDER_FALLBACK, "has no fallback order when a verification exported none"),
+        (VERIFY_FAILURE_MARKER, "does not write a marker naming the tag and order"),
+        (VERIFY_BODY_READ, "does not read the open issue body"),
+        (VERIFY_COMMENTS_READ, "does not read only bot-authored comments"),
+        (VERIFY_RESULTS_READ, "does not read the failure and pass markers"),
+        (VERIFY_LATEST_PASS, "does not compare with the latest passing verification"),
+        (VERIFY_FAILURE_PASS_GUARD, "does not suppress a report superseded by a pass"),
+        (VERIFY_REPLACE_GUARD, "does not check the pass again before creating an issue"),
+    ):
+        if line not in script:
+            return fail(
+                f"{label}: the step that files the issue {problem}, so a late report of a "
+                "cleared failure can file a duplicate alert"
+            )
+    if VERIFY_FAILURE_MARKER not in script[: script.find("verify-report-issue.md")]:
+        return fail(
+            f"{label}: the step that files the issue builds its body before it sets the "
+            "failure marker, so the issue carries no tag or verification order"
+        )
+    if "printf '\\n%s\\n' \"$marker\"" not in script:
+        return fail(
+            f"{label}: the step that files the issue does not write the failure marker "
+            "into the body, so a later pass cannot tell which verification it clears"
+        )
+    if script.count(VERIFY_BODY_READ) < 3 or script.count(VERIFY_COMMENTS_READ) < 3:
+        return fail(
+            f"{label}: the step that files the issue does not reread the body and "
+            "authenticated comments before both creation paths, so a pass that lands "
+            "beside a failure report can be missed"
+        )
+    pass_elses = branch_else_bodies(script, VERIFY_FAILURE_PASS_GUARD)
+    creates = command_count(script, "gh issue create")
+    guarded_creates = sum(command_count(body, "gh issue create") for body in pass_elses)
+    if len(pass_elses) < 2 or creates != 2 or guarded_creates != creates:
+        return fail(
+            f"{label}: the step that files the issue runs `gh issue create` outside the "
+            "branch that checks for a newer passing result, so it can file a successor "
+            "for a failure a pass already cleared"
+        )
+    if "gh issue comment" not in pass_elses[0]:
+        return fail(
+            f"{label}: the step that files the issue comments before checking for a "
+            "newer passing result, so it can add a failure to an issue a pass cleared"
+        )
+    post_comment = branch_body(pass_elses[0], VERIFY_REPLACE_GUARD) or ""
+    if command_count(post_comment, "gh issue create") == 0:
+        return fail(
+            f"{label}: the step that files the issue does not check the latest pass "
+            "again before replacing a closed issue"
+        )
+    if command_count(pass_elses[1], "gh issue create") == 0:
+        return fail(
+            f"{label}: the step that files the issue creates a new issue without a "
+            "pass check after finding no open issue"
+        )
 
     if not closers:
         return fail(
@@ -3338,6 +3540,13 @@ def check_verify_report(label, data):
             f"{AUDIT_TOKEN}`, so `gh issue close` is refused and the issue outlives the "
             "fault"
         )
+    closed_env = closed_step.get("env") or {}
+    for key, value in VERIFY_ORDER_ENV.items():
+        if closed_env.get(key) != value:
+            return fail(
+                f"{label}: the step that closes the issue does not set `{key}: {value}`, "
+                "so a pass cannot be ordered against the failures it clears"
+            )
     if not PIPEFAIL_SET.search(closed):
         return fail(
             f"{label}: the step that closes the issue does not run under `set -o "
@@ -3350,59 +3559,45 @@ def check_verify_report(label, data):
             "one lookup pinned as `VERIFY_ISSUE_LOOKUP` (--limit 1000), so a full issue list "
             "leaves the report open"
         )
-
     for line, problem in (
-        (VERIFY_FAILURE_RUN, NEWEST_RUN["unread"]),
-        (ISSUE_RUN_ID, NEWEST_RUN["uncompared"]),
-        (ISSUE_NEWER_REPORT, NEWEST_RUN["unguarded"]),
-        (
-            VERIFY_ISSUE_STATE,
-            "does not read the issue state before reopening it",
-        ),
-        (
-            VERIFY_CLOSED,
-            "does not check that the issue is closed before reopening it",
-        ),
+        (VERIFY_REOPEN_GUARD, "does not honour the newest passing result before reopening"),
+        (VERIFY_NEWER_FAILURE, "does not compare a newer failure with this verification"),
+        (VERIFY_PASS_MARKER, "does not write a pass marker naming the tag and order"),
+        (VERIFY_BODY_READ, "does not read the issue body"),
+        (VERIFY_COMMENTS_READ, "does not read only bot-authored comments"),
+        (VERIFY_RESULTS_READ, "does not read the failure and pass markers"),
+        (VERIFY_LATEST_FAILURE, "does not read the newest failure order"),
+        (VERIFY_LATEST_PASS, "does not read the newest passing order"),
     ):
         if line not in closed:
             return fail(f"{label}: the step that closes the issue {problem}")
-    if "gh issue reopen" not in closed:
-        return fail(
-            f"{label}: the step that closes the issue never reopens it when a newer "
-            "failure arrives after the close, so the failure stays hidden"
-        )
     close_at = closed.find("gh issue close")
-    after = closed[close_at + len("gh issue close") :] if close_at >= 0 else ""
+    if close_at < 0 or "$marker" not in closed[close_at : closed.find("\n", close_at)]:
+        return fail(
+            f"{label}: the step that closes the issue does not include the pass marker in "
+            "its close comment, so a later failure cannot tell that this verification passed"
+        )
+    pre_guard = closed.find(VERIFY_NEWER_FAILURE)
+    if pre_guard < 0 or pre_guard > close_at:
+        return fail(
+            f"{label}: the step that closes the issue does not check for a newer failure "
+            "before closing"
+        )
+    pre_else = branch_else_body(closed, VERIFY_NEWER_FAILURE) or ""
+    if "gh issue close" not in pre_else:
+        return fail(
+            f"{label}: the step that closes the issue closes outside the branch that "
+            "keeps a newer failure open"
+        )
+    after = closed[close_at:]
     positions = []
     for line, problem in (
-        (
-            VERIFY_BODY_READ,
-            "does not reread the issue body after the close",
-        ),
-        (
-            VERIFY_COMMENTS_READ,
-            "does not reread every page of comments after the close",
-        ),
-        (
-            VERIFY_FAILURE_RUN,
-            "does not read the newest failure report after the close",
-        ),
-        (
-            ISSUE_NEWER_REPORT,
-            "does not compare a post-close failure report with this run",
-        ),
-        (
-            VERIFY_ISSUE_STATE,
-            "does not read the issue state after the close guard",
-        ),
-        (
-            VERIFY_CLOSED,
-            "does not check that the issue is closed after the guard",
-        ),
-        (
-            "gh issue reopen",
-            "does not reopen the issue inside the post-close guard",
-        ),
+        (VERIFY_BODY_READ, "does not reread the issue body after the close"),
+        (VERIFY_COMMENTS_READ, "does not reread every page of bot-authored comments after the close"),
+        (VERIFY_RESULTS_READ, "does not read the result markers after the close"),
+        (VERIFY_LATEST_FAILURE, "does not read the newest failure order after the close"),
+        (VERIFY_LATEST_PASS, "does not read the newest passing order after the close"),
+        (VERIFY_REOPEN_GUARD, "does not compare the newest failure with the newest pass after the close"),
     ):
         at = after.find(line)
         if at < 0:
@@ -3411,8 +3606,30 @@ def check_verify_report(label, data):
     if positions != sorted(positions, key=lambda item: item[0]):
         return fail(
             f"{label}: the step that closes the issue does not reread the body and "
-            "comments, compare the newest failure with this run, reread the state, and "
-            "reopen in that order after the close"
+            "comments, read both result orders, and compare the failure with the newest "
+            "pass in that order after the close"
+        )
+    if closed.count(VERIFY_BODY_READ) < 2 or closed.count(VERIFY_COMMENTS_READ) < 2:
+        return fail(
+            f"{label}: the step that closes the issue does not reread the issue body and "
+            "bot-authored comments before and after the close"
+        )
+    if "gh issue reopen" not in closed:
+        return fail(
+            f"{label}: the step that closes the issue never reopens it when a newer "
+            "failure arrives after the close, so the failure stays hidden"
+        )
+    outer = branch_body(after, VERIFY_REOPEN_GUARD) or ""
+    if VERIFY_ISSUE_STATE not in outer or VERIFY_CLOSED not in outer:
+        return fail(
+            f"{label}: the step that closes the issue does not reread the state and "
+            "check that it is closed inside the newer-failure branch"
+        )
+    inner = branch_body(outer, VERIFY_CLOSED) or ""
+    if "gh issue reopen" not in inner:
+        return fail(
+            f"{label}: the step that closes the issue does not reopen inside both the "
+            "newer-failure branch and the CLOSED branch"
         )
 
     # The drill is what makes the two steps above reachable on GitHub at all, since the
@@ -5794,6 +6011,7 @@ past 65,536 characters is refused with a 422 that files nothing.
     # to it, not only the pass closer: main-health closes four issues, and a close in any
     # of them can lose a report a newer run wrote.
     newest = audit.get("newest")
+    writer_forms = audit.get("writer_forms", ISSUE_LAST_RUN_FORMS)
     if newest:
         for entry in closers:
             script = entry["script"]
@@ -5803,7 +6021,7 @@ past 65,536 characters is refused with a 422 that files nothing.
                 else "a step that closes an issue"
             )
             for forms, lost in (
-                (ISSUE_LAST_RUN_FORMS, newest["unread"]),
+                (writer_forms, newest["unread"]),
                 ((ISSUE_RUN_ID,), newest["uncompared"]),
                 ((ISSUE_NEWER_REPORT,), newest["unguarded"]),
             ):
@@ -5826,14 +6044,16 @@ past 65,536 characters is refused with a 422 that files nothing.
                 else "the step that reports a failure"
             )
             for forms, lost in (
-                (ISSUE_LAST_RUN_FORMS, newest_reporter["unread"]),
+                (writer_forms, newest_reporter["unread"]),
                 ((ISSUE_RUN_ID,), newest_reporter["uncompared"]),
                 ((ISSUE_NEWER_REPORT,), newest_reporter["unguarded"]),
             ):
                 if not any(form in reported_script for form in forms):
                     fail(f"{label}: {who} {lost}")
             guard_body = branch_else_body(reported_script, ISSUE_NEWER_REPORT)
-            if guard_body is None or edit_form not in guard_body:
+            edits = reported_script.count(edit_form)
+            guarded_edits = guard_body.count(edit_form) if guard_body is not None else 0
+            if guard_body is None or edits == 0 or guarded_edits != edits:
                 fail(
                     f"{label}: {who} runs `{edit_form}` outside the branch that keeps a "
                     "newer report, so a delayed older run overwrites the newer run's report"
