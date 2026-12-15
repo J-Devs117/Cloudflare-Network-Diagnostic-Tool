@@ -179,124 +179,135 @@ DISPATCH_ISSUE='Audit issue'
                     self.assertEqual(result.stdout, expected)
 
     @unittest.skipUnless(HAVE_YAML and shutil.which("jq"), "requires PyYAML and jq")
-    def test_release_closer_orders_by_verification_and_honours_the_newest_pass(self):
+    def test_release_report_uses_platform_orders_and_persists_passes(self):
         import yaml
 
         path = TOOL.parent.parent / ".github/workflows/verify-release.yml"
         job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["report"]
-        closer = next(
-            step["run"] for step in job["steps"] if "gh issue close" in step.get("run", "")
-        )
-        closer = (
-            closer.replace("${{ github.run_id }}", "100")
-            .replace("${{ github.repository }}", "owner/repo")
-            .replace("${{ github.server_url }}", "https://github.com")
-        )
-        title = job["env"]["AUDIT_ISSUE"].replace(
-            "${{ github.event.release.tag_name || inputs.tag }}", "v1.2.3"
-        )
-        marker = (
-            lambda result, order, run: f"<!-- verify-release result={result} "
-            f"tag=v1.2.3 order={order} run={run} -->"
-        )
-        fake_gh = r"""closed_flag=0
-gh() {
+        steps = {
+            action: next(step["run"] for step in job["steps"] if command in step.get("run", ""))
+            for action, command in (("pass", "gh issue close"), ("failure", "gh issue create"))
+        }
+
+        def marker(result, platform, order, run):
+            return (f"<!-- verify-release result={result} tag=v1.2.3 "
+                    f"platform={platform} order={order} run={run} -->")
+
+        fake_gh = r"""gh() {
   case "$1 $2" in
-    'issue list') jq -r "${@: -1}" <<< "$ISSUES" ;;
+    'issue list')
+      if [ "$OPEN_ISSUE" = yes ]; then printf '2\n'; fi ;;
     'issue view')
-      if printf '%s\n' "$@" | grep -q state; then
-        printf '%s\n' "$ISSUE_STATE"
+      if [ "$3" = 3 ]; then
+        cat journal
+      elif [ "${@: -1}" = '.state' ]; then
+        printf 'CLOSED\n'
       else
         printf '%s\n' "$ISSUE_BODY"
       fi ;;
     'api --paginate')
-      if [ "$COMMENT_ERROR" = error ]; then return 1; fi
-      if [ "$closed_flag" = 0 ]; then
-        printf '%s\n' "$PRE_COMMENTS"
-      else
-        printf '%s\n' "$POST_COMMENTS"
-      fi ;;
-    'issue close') closed_flag=1; printf 'closed #%s\n' "$3" ;;
+      case "$3" in
+        *'?state=all&creator=github-actions%5Bbot%5D&per_page=100')
+          if [ -f journal ]; then printf '3\n'; fi ;;
+        *'/comments')
+          if [ "$COMMENT_ERROR" = yes ]; then return 1; fi
+          if [ -f close-comment ]; then
+            cat close-comment
+            printf '\n%s\n' "$POST_COMMENTS"
+          fi ;;
+        *) return 2 ;;
+      esac ;;
+    'api repos/owner/repo/issues') printf '3\n' ;;
+    'api --method')
+      for arg in "$@"; do
+        case "$arg" in body=*) printf '%s\n' "${arg#body=}" > journal ;; esac
+      done ;;
+    'issue close') printf '%s' "$5" > close-comment; printf 'closed #%s\n' "$3" ;;
     'issue reopen') printf 'reopened #%s\n' "$3" ;;
+    'issue comment')
+      printf 'commented #%s\n' "$3"
+      if [ -n "$PASS_ON_COMMENT" ]; then printf '%s\n' "$PASS_ON_COMMENT" > journal; fi ;;
+    'issue create') printf 'created alert\n' ;;
     *) return 2 ;;
   esac
 }
 """
-        for (
-            matching,
-            body,
-            pre_comments,
-            post_comments,
-            reopened,
-            closed,
-            status,
-        ) in (
-            (False, marker("failure", 100, 80), "", "", False, False, 0),
-            # A failure whose verification finished after this pass stays open.
-            (True, marker("failure", 250, 80), "", "", False, False, 0),
-            # An older failure is cleared by this pass.
-            (True, marker("failure", 100, 80), "", marker("pass", 200, 100), False, True, 0),
-            # A newer failure after the close reopens the issue.
-            (
-                True,
-                marker("failure", 100, 80),
-                "",
-                marker("pass", 200, 100) + "\n" + marker("failure", 250, 105),
-                True,
-                True,
-                0,
-            ),
-            # A newer passing result clears that failure before reopening.
-            (
-                True,
-                marker("failure", 100, 80),
-                "",
-                marker("pass", 200, 100)
-                + "\n"
-                + marker("failure", 250, 105)
-                + "\n"
-                + marker("pass", 300, 106),
-                False,
-                True,
-                0,
-            ),
-            (True, marker("failure", 100, 80), "", "", False, False, 1),
+
+        def report(directory, action="pass", linux="200", windows="400", body="",
+                   post="", alert=True, error=False, pass_on_comment=""):
+            failed = action == "failure"
+            script = steps[action]
+            for expression, value in {
+                "github.run_id": "100", "github.repository": "owner/repo",
+                "github.server_url": "https://github.com",
+                "inputs.simulate_failure": "true",
+                "needs.verify.result": "failure" if failed else "success",
+                "needs.verify-windows.result": "success",
+            }.items():
+                script = script.replace("${{ " + expression + " }}", value)
+            return subprocess.run(
+                ["bash", "-c", fake_gh + script], cwd=directory,
+                capture_output=True, encoding="utf-8",
+                env={**os.environ, "GH_REPO": "owner/repo", "RELEASE_TAG": "v1.2.3",
+                     "AUDIT_ISSUE": "Verify release: v1.2.3 failed verification",
+                     "OPEN_ISSUE": "yes" if alert else "", "ISSUE_BODY": body,
+                     "POST_COMMENTS": post, "COMMENT_ERROR": "yes" if error else "",
+                     "PASS_ON_COMMENT": pass_on_comment, "VERIFY_ORDER": linux,
+                     "VERIFY_WINDOWS_ORDER": windows, "VERIFY_STATE": job["env"]["VERIFY_STATE"],
+                     "VERIFY_RESULT": "failure" if failed else "success",
+                     "VERIFY_WINDOWS_RESULT": "success"},
+            )
+
+        failure = marker("failure", "linux", 250, 105)
+        older = marker("failure", "linux", 100, 80)
+        windows_failure = marker("failure", "windows", 450, 105)
+        for body, post, linux, error, closed, reopened in (
+            (failure, "", "200", False, False, False),  # Windows pass cannot clear Linux.
+            (failure, "", "300", False, True, False),  # A fresh rerun of run 100 can.
+            (windows_failure, "", "500", False, False, False),
+            (older, "", "200", False, True, False),
+            (older, failure, "200", False, True, True),
+            (older, failure + "\n" + marker("pass", "linux", 300, 106), "200", False, True, False),
+            (older, "", "200", True, False, False),
         ):
-            with self.subTest(
-                matching=matching,
-                body=body,
-                pre_comments=pre_comments,
-                post_comments=post_comments,
-                reopened=reopened,
-                closed=closed,
-            ):
-                bot = {"login": "app/github-actions"}
-                issues = [
-                    {"number": 1, "title": title.replace("v1.2.3", "v1.2.2"), "author": bot},
-                ]
-                if matching:
-                    issues.append({"number": 2, "title": title, "author": bot})
-                result = subprocess.run(
-                    ["bash", "-c", fake_gh + closer], capture_output=True, encoding="utf-8",
-                    env={
-                        "PATH": os.environ.get("PATH", os.defpath),
-                        "GH_REPO": "owner/repo",
-                        "RELEASE_TAG": "v1.2.3",
-                        "AUDIT_ISSUE": title,
-                        "ISSUES": json.dumps(issues),
-                        "ISSUE_BODY": "Verifying v1.2.3 failed.\n\n" + body + "\n",
-                        "PRE_COMMENTS": pre_comments,
-                        "POST_COMMENTS": post_comments,
-                        "COMMENT_ERROR": "error" if status else "",
-                        "VERIFY_ORDER": "200",
-                        "VERIFY_WINDOWS_ORDER": "",
-                        "ISSUE_STATE": "CLOSED",
-                    },
-                )
-                self.assertEqual(result.returncode, status, result.stderr)
-                self.assertNotIn("closed #1", result.stdout)
-                self.assertEqual("closed #2" in result.stdout, closed)
-                self.assertEqual("reopened #2" in result.stdout, reopened)
+            with self.subTest(body=body, post=post, linux=linux, error=error):
+                with tempfile.TemporaryDirectory() as directory:
+                    result = report(directory, linux=linux, body=body, post=post, error=error)
+                    self.assertEqual(result.returncode, int(error), result.stderr)
+                    self.assertEqual("closed #2" in result.stdout, closed)
+                    self.assertEqual("reopened #2" in result.stdout, reopened)
+                    if closed:
+                        comment = (pathlib.Path(directory) / "close-comment").read_text(encoding="utf-8")
+                        self.assertIn(marker("pass", "linux", linux, 100), comment)
+                        self.assertIn(marker("pass", "windows", 400, 100), comment)
+
+        with tempfile.TemporaryDirectory() as directory:
+            unstamped = report(directory, "failure", linux="", alert=False)
+            self.assertEqual(unstamped.returncode, 0, unstamped.stderr)
+            self.assertIn("created alert", unstamped.stdout)
+
+        with tempfile.TemporaryDirectory() as directory:
+            result = report(directory, alert=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("closed #2", result.stdout)
+            journal = pathlib.Path(directory) / "journal"
+            self.assertIn(marker("pass", "linux", 200, 100).replace(" run=100", ""),
+                          journal.read_text(encoding="utf-8"))
+            late = report(directory, "failure", linux="150", alert=False)
+            self.assertEqual(late.returncode, 0, late.stderr)
+            self.assertNotIn("created alert", late.stdout)
+            unstamped = report(directory, "failure", linux="", alert=False)
+            self.assertEqual(unstamped.returncode, 0, unstamped.stderr)
+            self.assertNotIn("created alert", unstamped.stdout)
+            newer = report(directory, "failure", linux="250", alert=False)
+            self.assertEqual(newer.returncode, 0, newer.stderr)
+            self.assertIn("created alert", newer.stdout)
+            closed_during_comment = report(
+                directory, "failure", linux="250", pass_on_comment=marker("pass", "linux", 300, 106),
+            )
+            self.assertEqual(closed_during_comment.returncode, 0, closed_during_comment.stderr)
+            self.assertIn("commented #2", closed_during_comment.stdout)
+            self.assertNotIn("created alert", closed_during_comment.stdout)
 
 
 def body_refresh(path):
@@ -2018,15 +2029,12 @@ class VerifyReportRule(unittest.TestCase):
                 "run_id=${{ github.run_id }}",
                 'run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/'
                 '${{ github.run_id }}"',
-                "order=${VERIFY_ORDER:-}",
-                "windows_order=${VERIFY_WINDOWS_ORDER:-}",
-                check_workflows.VERIFY_ORDER_PICK,
-                "  order=$windows_order",
+                check_workflows.VERIFY_STATE_SOURCE,
+                "record_passes",
+                check_workflows.VERIFY_FAILURE_PASS_GUARD,
+                "  exit 0",
                 "fi",
-                'if [ -z "$order" ]; then',
-                "  " + check_workflows.VERIFY_ORDER_FALLBACK,
-                "fi",
-                check_workflows.VERIFY_FAILURE_MARKER,
+                "marker=$(result_marker failure linux 1; result_marker failure windows 2)",
                 'if [ "${{ inputs.simulate_failure }}" = \'true\' ]; then',
                 "  drilled='true'",
                 "  opening=$(printf 'Verifying %s was drilled on run %s by workflow_dispatch "
@@ -2045,39 +2053,17 @@ class VerifyReportRule(unittest.TestCase):
                 check_workflows.VERIFY_ISSUE_TITLE,
                 check_workflows.VERIFY_ISSUE_LOOKUP,
                 'if [ -n "$number" ]; then',
-                "  " + check_workflows.VERIFY_BODY_READ,
-                "  " + check_workflows.VERIFY_COMMENTS_READ,
-                "  " + check_workflows.VERIFY_RESULTS_READ,
-                "  " + check_workflows.VERIFY_LATEST_PASS,
-                "  " + check_workflows.VERIFY_FAILURE_PASS_GUARD,
-                "    printf 'superseded\\n'",
-                "  else",
-                '    gh issue comment "$number" --body-file verify-report-issue.md',
+                '  gh issue comment "$number" --body-file verify-report-issue.md',
                 "    " + check_workflows.VERIFY_ISSUE_STATE,
                 "    " + check_workflows.VERIFY_CLOSED,
-                "      " + check_workflows.VERIFY_BODY_READ,
-                "      " + check_workflows.VERIFY_COMMENTS_READ,
-                "      " + check_workflows.VERIFY_RESULTS_READ,
-                "      " + check_workflows.VERIFY_LATEST_PASS,
+                "      read_passes",
                 "      " + check_workflows.VERIFY_REPLACE_GUARD,
                 '        gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md',
-                "      else",
-                "        printf 'suppressed\\n'",
                 "      fi",
                 "    fi",
-                "  fi",
                 "else",
-                "  " + check_workflows.VERIFY_CLOSED_LOOKUP,
-                "  latest_pass=''",
-                '  if [ -n "$number" ]; then',
-                "    " + check_workflows.VERIFY_BODY_READ,
-                "    " + check_workflows.VERIFY_COMMENTS_READ,
-                "    " + check_workflows.VERIFY_RESULTS_READ,
-                "    " + check_workflows.VERIFY_LATEST_PASS,
-                "  fi",
-                "  " + check_workflows.VERIFY_FAILURE_PASS_GUARD,
-                "    printf 'superseded\\n'",
-                "  else",
+                "  read_passes",
+                "  " + check_workflows.VERIFY_REPLACE_GUARD,
                 '    gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md',
                 "  fi",
                 "fi",
@@ -2090,35 +2076,19 @@ class VerifyReportRule(unittest.TestCase):
             [
                 "set -o errexit",
                 "set -o pipefail",
-                "run_id=${{ github.run_id }}",
-                'run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/'
-                '${{ github.run_id }}"',
-                "order=${VERIFY_ORDER:-}",
-                "windows_order=${VERIFY_WINDOWS_ORDER:-}",
-                check_workflows.VERIFY_ORDER_PICK,
-                "  order=$windows_order",
-                "fi",
-                'if [ -z "$order" ]; then',
-                "  " + check_workflows.VERIFY_ORDER_FALLBACK,
-                "fi",
-                check_workflows.VERIFY_PASS_MARKER,
+                check_workflows.VERIFY_STATE_SOURCE,
+                "record_passes",
                 check_workflows.VERIFY_ISSUE_TITLE,
                 check_workflows.VERIFY_ISSUE_LOOKUP,
                 'if [ -n "$number" ]; then',
-                "  " + check_workflows.VERIFY_BODY_READ,
-                "  " + check_workflows.VERIFY_COMMENTS_READ,
-                "  " + check_workflows.VERIFY_RESULTS_READ,
-                "  " + check_workflows.VERIFY_LATEST_FAILURE,
+                "  " + check_workflows.VERIFY_READ_FAILURE,
                 "  " + check_workflows.VERIFY_NEWER_FAILURE,
-                "    printf 'stays open\\n'",
+                "    printf 'stays open\n'",
                 "  else",
                 '    gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again. $marker"',
-                "    " + check_workflows.VERIFY_BODY_READ,
-                "    " + check_workflows.VERIFY_COMMENTS_READ,
-                "    " + check_workflows.VERIFY_RESULTS_READ,
-                "    " + check_workflows.VERIFY_LATEST_FAILURE,
-                "    " + check_workflows.VERIFY_LATEST_PASS,
-                "    " + check_workflows.VERIFY_REOPEN_GUARD,
+                "    read_passes",
+                "    " + check_workflows.VERIFY_READ_FAILURE,
+                "    " + check_workflows.VERIFY_NEWER_FAILURE,
                 "      " + check_workflows.VERIFY_ISSUE_STATE,
                 "      " + check_workflows.VERIFY_CLOSED,
                 '        gh issue reopen "$number" --comment "newer failure"',
@@ -2128,6 +2098,18 @@ class VerifyReportRule(unittest.TestCase):
                 "fi",
             ]
         )
+
+    def state(self):
+        return "\n".join((
+            check_workflows.VERIFY_BODY_READ,
+            check_workflows.VERIFY_COMMENTS_READ,
+            "latest_order failure linux",
+            "latest_order failure windows",
+            "latest_order pass linux",
+            "latest_order pass windows",
+            r'select(.title == $journal_title and .user.login == \"github-actions[bot]\")',
+            "-f state=closed --silent",
+        ))
 
     def reporter(self, filing=None, closing=None):
         step_env = {
@@ -2148,6 +2130,7 @@ class VerifyReportRule(unittest.TestCase):
             },
             "permissions": {"contents": "read", "issues": "write"},
             "env": {
+                "VERIFY_STATE": self.state(),
                 "RELEASE_TAG": "${{ github.event.release.tag_name || inputs.tag }}",
                 "AUDIT_ISSUE": (
                     "Verify release: ${{ github.event.release.tag_name || inputs.tag }} "
@@ -2185,6 +2168,7 @@ class VerifyReportRule(unittest.TestCase):
         stamp = {
             "name": "Record when the verification finished",
             "id": "verified_at",
+            "if": "always()",
             "run": 'echo "at=1" >> "$GITHUB_OUTPUT"',
         }
         return {
@@ -2192,11 +2176,12 @@ class VerifyReportRule(unittest.TestCase):
             "jobs": {
                 "verify": {
                     "outputs": {"verified_at": check_workflows.VERIFY_OUTPUT},
-                    "steps": [drill_step, stamp],
+                    "steps": [drill_step, {"run": "Tools/check-release-assets.sh"}, dict(stamp)],
                 },
                 "verify-windows": {
                     "outputs": {"verified_at": check_workflows.VERIFY_OUTPUT},
-                    "steps": [stamp],
+                    "steps": [{"run": "python Tools/check-archive.py"},
+                              {"run": "./Tools/check-installers.ps1"}, dict(stamp)],
                 },
                 "report": report,
             },
@@ -2275,19 +2260,15 @@ class VerifyReportRule(unittest.TestCase):
 
     def test_a_closer_that_ignores_newer_reports_fails(self):
         script = self.closing().replace(
-            check_workflows.VERIFY_NEWER_FAILURE, "if false; then"
+            check_workflows.VERIFY_NEWER_FAILURE, "if false; then", 1
         )
         self.assert_fails(
             self.workflow(closing=script), "does not compare a newer failure"
         )
 
-    def test_a_closer_that_counts_every_run_url_fails(self):
-        script = self.closing().replace(
-            check_workflows.VERIFY_RESULTS_READ, check_workflows.ISSUE_LAST_RUN
-        )
-        self.assert_fails(
-            self.workflow(closing=script), "does not read the failure and pass markers"
-        )
+    def test_a_closer_that_does_not_persist_passes_fails(self):
+        script = self.closing().replace("record_passes", ":")
+        self.assert_fails(self.workflow(closing=script), "must record a pass even when no alert is open")
 
     def test_a_closer_without_a_reopen_after_close_fails(self):
         script = self.closing().replace("gh issue reopen", "gh issue comment")
@@ -2296,14 +2277,8 @@ class VerifyReportRule(unittest.TestCase):
         )
 
     def test_a_closer_without_the_newest_pass_before_reopening_fails(self):
-        script = self.closing().replace(
-            check_workflows.VERIFY_REOPEN_GUARD,
-            check_workflows.VERIFY_NEWER_FAILURE,
-        )
-        self.assert_fails(
-            self.workflow(closing=script),
-            "does not honour the newest passing result before reopening",
-        )
+        script = self.closing().replace("    read_passes", "    :")
+        self.assert_fails(self.workflow(closing=script), "does not reread the issue and pass record")
 
     def test_a_closer_that_reopens_outside_the_closed_branch_fails(self):
         script = self.closing()
@@ -2319,14 +2294,11 @@ class VerifyReportRule(unittest.TestCase):
         )
 
     def test_a_closer_that_reads_non_bot_comments_fails(self):
-        script = self.closing().replace(
-            "select(.user.login == \"github-actions[bot]\" or "
-            ".user.login == \"app/github-actions\") | ",
-            "",
+        data = self.workflow()
+        data["jobs"]["report"]["env"]["VERIFY_STATE"] = self.state().replace(
+            check_workflows.VERIFY_COMMENTS_READ, ""
         )
-        self.assert_fails(
-            self.workflow(closing=script), "does not read only bot-authored comments"
-        )
+        self.assert_fails(data, "does not read only bot-authored comments")
 
     def test_a_filing_step_without_a_new_issue_when_closed_fails(self):
         script = self.filing().replace(
@@ -2366,7 +2338,7 @@ class VerifyReportRule(unittest.TestCase):
         )
         self.assert_fails(
             self.workflow(filing=script),
-            "does not check the pass again before creating an issue",
+            "outside the branch that checks for a newer passing result",
         )
 
     def test_a_filing_step_without_the_pass_suppression_fails(self):
@@ -2380,18 +2352,18 @@ class VerifyReportRule(unittest.TestCase):
     def test_a_closer_without_a_post_close_reread_fails(self):
         script = self.closing()
         head, sep, tail = script.partition("gh issue close")
-        tail = tail.replace("    " + check_workflows.VERIFY_BODY_READ + "\n", "", 1)
+        tail = tail.replace("    " + check_workflows.VERIFY_READ_FAILURE + "\n", "", 1)
         self.assert_fails(
             self.workflow(closing=head + sep + tail),
-            "does not reread the issue body after the close",
+            "does not reread the issue and pass record after the close",
         )
 
     def test_a_closer_that_rereads_state_before_the_guard_fails(self):
         script = self.closing()
         state = "      " + check_workflows.VERIFY_ISSUE_STATE + "\n"
         script = script.replace(state, "", 1).replace(
-            "    " + check_workflows.VERIFY_REOPEN_GUARD + "\n",
-            "    " + state + "    " + check_workflows.VERIFY_REOPEN_GUARD + "\n",
+            "    " + check_workflows.VERIFY_NEWER_FAILURE + "\n",
+            "    " + state + "    " + check_workflows.VERIFY_NEWER_FAILURE + "\n",
         )
         self.assert_fails(
             self.workflow(closing=script),
@@ -2402,6 +2374,25 @@ class VerifyReportRule(unittest.TestCase):
         data = self.workflow()
         data["jobs"]["report"].pop("concurrency")
         self.assert_fails(data, "no shared per-tag concurrency group")
+
+    def test_a_report_group_cannot_depend_on_the_dispatch_ref(self):
+        data = self.workflow()
+        group = data["jobs"]["report"]["concurrency"]
+        group["group"] += "-${{ github.ref_name }}"
+        self.assert_fails(data, "is not keyed on the release tag")
+
+    def test_each_completion_stamp_must_run_after_verification_even_on_failure(self):
+        for job in ("verify", "verify-windows"):
+            for change in ("missing guard", "before verification"):
+                with self.subTest(job=job, change=change):
+                    check_workflows.problems.clear()
+                    data = self.workflow()
+                    steps = data["jobs"][job]["steps"]
+                    if change == "missing guard":
+                        steps[-1].pop("if")
+                    else:
+                        steps.insert(0, steps.pop())
+                    self.assert_fails(data, "after its verification steps")
 
     def test_a_report_job_that_cancels_a_running_report_fails(self):
         data = self.workflow()
@@ -4230,6 +4221,13 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
         self.require_newest_reporter()
         data = self.workflow(env=self.token())
         del data["jobs"]["audit"]["concurrency"]
+        self.assert_fails(data, "no shared concurrency group")
+
+    def test_a_shared_issue_group_cannot_depend_on_the_ref(self):
+        self.require_newest_reporter()
+        data = self.workflow(env=self.token())
+        group = data["jobs"]["audit"]["concurrency"]
+        group["group"] += "-${{ github.ref_name }}"
         self.assert_fails(data, "no shared concurrency group")
 
     def test_a_job_without_queue_max_fails(self):
@@ -9174,6 +9172,26 @@ class DispatcherIssueRule(unittest.TestCase):
             for step in job.get("steps") or []
             if self.is_drill(step)
         )
+
+    def test_log_producers_must_precede_the_reporter_in_its_job(self):
+        for producer in ("reader", "drill"):
+            for move in ("later", "different job"):
+                with self.subTest(producer=producer, move=move):
+                    data = self.shipped()
+                    reporter = self.step(data)
+                    steps = next(job["steps"] for job in data["jobs"].values()
+                                 if reporter in job.get("steps", []))
+                    step = (self.drill(data) if producer == "drill" else
+                            next(step for step in steps
+                                 if "Tools/check-dispatcher.py" in step.get("run", "")))
+                    steps.remove(step)
+                    if move == "later":
+                        steps.append(step)
+                    else:
+                        data["jobs"]["elsewhere"] = {"steps": [step]}
+                    check_workflows.problems.clear()
+                    self.assertEqual(len(self.failures(data)), 1)
+                    self.assertIn("before the issue step in its job", check_workflows.problems[0])
 
     def test_a_drill_gated_on_success_fails(self):
         # The drill writes the log the issue step reads on a run that asked for it, so a

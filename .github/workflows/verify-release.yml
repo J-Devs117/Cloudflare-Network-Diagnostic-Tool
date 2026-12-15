@@ -228,7 +228,7 @@ jobs:
     # stage on a published tag. A dispatch can ask for a canned failure instead — the
     # `simulate_failure` drill in the Linux job below — and this reporter asks the same
     # input before it claims a verification failed, so a drilled issue says on its first
-    # line that no release was read and the next passing verification of this tag closes it.
+    # line that no release was read and a newer passing verification of this tag closes it.
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -250,6 +250,88 @@ jobs:
       # One title for both steps. Each finds the issue by it, so a second copy in a step
       # could drift by a character and leave the closer looking for nothing.
       AUDIT_ISSUE: 'Verify release: ${{ github.event.release.tag_name || inputs.tag }} failed verification'
+      # This bot-owned record survives when no failure issue is open. Keep the two
+      # pass orders in its body and update them under the same per-tag report lock.
+      VERIFY_STATE: |
+        init_state() {
+          tag_key=$(jq -rn --arg tag "$RELEASE_TAG" '$tag | @uri')
+          journal="Verify release: $RELEASE_TAG verification history"
+        }
+
+        result_marker() {
+          printf '<!-- verify-release result=%s tag=%s platform=%s order=%s%s -->\n' \
+            "$1" "$tag_key" "$2" "$3" "${4:+ run=$4}"
+        }
+
+        latest_order() {
+          awk -v result="result=$1" -v tag="tag=$tag_key" -v platform="platform=$2" '
+            /^<!-- / && $1 == "<!--" && $2 == "verify-release" && $3 == result && $4 == tag &&
+            ($5 == platform || (result == "result=failure" && $5 ~ /^order=[0-9]+$/)) {
+              field = ($5 == platform ? $6 : $5)
+              if (field ~ /^order=[0-9]+$/ && $NF == "-->") {
+                sub(/^order=/, "", field)
+                print field
+              }
+            }' | sort -n | tail -1
+        }
+
+        read_passes() {
+          local journal_title journal_body=''
+          journal_title=$(jq -cn --arg title "$journal" '$title')
+          journal_number=$(gh api --paginate "repos/$GH_REPO/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100" --jq ".[] | select(.title == $journal_title and .user.login == \"github-actions[bot]\") | .number" | tail -1)
+          if [ -n "$journal_number" ]; then
+            journal_body=$(gh issue view "$journal_number" --json body --jq '.body')
+          fi
+          linux_pass=$(latest_order pass linux <<< "$journal_body")
+          windows_pass=$(latest_order pass windows <<< "$journal_body")
+        }
+
+        record_passes() {
+          local linux='' windows='' body
+          read_passes
+          if [ "$VERIFY_RESULT" = success ] && [ -n "$VERIFY_ORDER" ] &&
+             [ "$VERIFY_ORDER" -gt "${linux_pass:-0}" ]; then
+            linux=$VERIFY_ORDER
+          fi
+          if [ "$VERIFY_WINDOWS_RESULT" = success ] && [ -n "$VERIFY_WINDOWS_ORDER" ] &&
+             [ "$VERIFY_WINDOWS_ORDER" -gt "${windows_pass:-0}" ]; then
+            windows=$VERIFY_WINDOWS_ORDER
+          fi
+          if [ -z "$linux$windows" ]; then
+            return
+          fi
+          linux_pass=${linux:-$linux_pass}
+          windows_pass=${windows:-$windows_pass}
+          body=$(
+            printf 'Latest successful release verification on each platform.\n\n'
+            if [ -n "$linux_pass" ]; then result_marker pass linux "$linux_pass"; fi
+            if [ -n "$windows_pass" ]; then result_marker pass windows "$windows_pass"; fi
+          )
+          if [ -z "$journal_number" ]; then
+            journal_number=$(gh api "repos/$GH_REPO/issues" -f title="$journal" -f body="$body" --jq .number)
+          fi
+          gh api --method PATCH "repos/$GH_REPO/issues/$journal_number" -f body="$body" -f state=closed --silent
+        }
+
+        failure_is_current() {
+          { [ -n "$linux_failure" ] && [ "$linux_failure" -gt "${linux_pass:--1}" ]; } ||
+            { [ -n "$windows_failure" ] && [ "$windows_failure" -gt "${windows_pass:--1}" ]; }
+        }
+
+        issue_has_current_failure() {
+          local issue_body issue_comments results linux_failure windows_failure linux_pass windows_pass
+          linux_pass=$1
+          windows_pass=$2
+          issue_body=$(gh issue view "$number" --json body --jq '.body')
+          issue_comments=$(gh api --paginate "repos/$GH_REPO/issues/$number/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions") | .body')
+          results=$(printf '%s\n%s\n' "$issue_body" "$issue_comments")
+          linux_pass=$( { printf '%s\n' "$linux_pass"; latest_order pass linux <<< "$issue_comments"; } | sort -n | tail -1 )
+          windows_pass=$( { printf '%s\n' "$windows_pass"; latest_order pass windows <<< "$issue_comments"; } | sort -n | tail -1 )
+          linux_failure=$(latest_order failure linux <<< "$results")
+          windows_failure=$(latest_order failure windows <<< "$results")
+          # An API error must abort the report, rather than look like no current failure.
+          if failure_is_current; then current_failure=true; else current_failure=false; fi
+        }
     steps:
       - name: Checkout the reporter
         uses: *checkout
@@ -266,30 +348,45 @@ jobs:
           GH_REPO: ${{ github.repository }}
           VERIFY_ORDER: ${{ needs.verify.outputs.verified_at }}
           VERIFY_WINDOWS_ORDER: ${{ needs.verify-windows.outputs.verified_at }}
+          VERIFY_RESULT: ${{ needs.verify.result }}
+          VERIFY_WINDOWS_RESULT: ${{ needs.verify-windows.result }}
         run: |
           set -o errexit
           # The issue lookup below pipes `gh` into `head`, and a pipeline reports the status
           # of its last command: without pipefail a failed lookup reads as "no issue", so
           # this step would file a second issue instead of commenting on the open one.
           set -o pipefail
-          run_id=${{ github.run_id }}
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          order=${VERIFY_ORDER:-}
-          windows_order=${VERIFY_WINDOWS_ORDER:-}
-          if [ -n "$windows_order" ] && { [ -z "$order" ] || [ "$windows_order" -gt "$order" ]; }; then
-            order=$windows_order
+          # shellcheck disable=SC1090
+          source <(printf "%s\n" "$VERIFY_STATE")
+          run_id=${{ github.run_id }}
+          init_state
+          # Zero denotes a failed job with no completion stamp. It can alert when
+          # there is no recorded pass, but cannot establish that a pass is stale.
+          linux_failure=''
+          windows_failure=''
+          if [ "$VERIFY_RESULT" = failure ]; then
+            linux_failure=${VERIFY_ORDER:-0}
           fi
-          if [ -z "$order" ]; then
-            order=$(date -u +%s%N)
+          if [ "$VERIFY_WINDOWS_RESULT" = failure ]; then
+            windows_failure=${VERIFY_WINDOWS_ORDER:-0}
           fi
-          marker="<!-- verify-release result=failure tag=$RELEASE_TAG order=$order run=$run_id -->"
+          record_passes
+          if ! failure_is_current; then
+            printf 'A newer pass already covers each failed platform for %s.\n' "$RELEASE_TAG"
+            exit 0
+          fi
+          marker=$(
+            if [ -n "$linux_failure" ]; then result_marker failure linux "$linux_failure" "$run_id"; fi
+            if [ -n "$windows_failure" ]; then result_marker failure windows "$windows_failure" "$run_id"; fi
+          )
           # A drilled run is not a fault, so it must not read like one: this branch comes
           # first, before the sentence that names what concluded red, and says that no
           # release was verified. The input is empty on a `release: published` event, so
           # neither claim below is ever reached by one.
           if [ "${{ inputs.simulate_failure }}" = 'true' ]; then
             drilled='true'
-            opening=$(printf 'Verifying %s was drilled on run %s by workflow_dispatch (simulate_failure). No release was verified, so nothing is known to be wrong with it: this issue exists to exercise these steps, and the next passing verification of this tag closes it.' "$RELEASE_TAG" "$run_url")
+            opening=$(printf 'Verifying %s was drilled on run %s by workflow_dispatch (simulate_failure). No release was verified, so nothing is known to be wrong with it: this issue exists to exercise these steps, and a newer passing verification of this tag closes it.' "$RELEASE_TAG" "$run_url")
           else
             drilled='false'
             # `gh workflow run` asks for the run and learns nothing, so the issue has to say
@@ -370,48 +467,21 @@ jobs:
           } > verify-report-issue.md
           # Encode the title as data before using it in the jq expression.
           issue_title=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')
-          # The lookup reads open issues first: a failure with no open issue files a fresh
-          # open one, so a closed thread is never reopened by trusting what comments say
-          # about passing runs. A passing run can close the open issue while this report
-          # is composed, so the state is read after the comment: a report left on a
-          # closed issue files its own open issue rather than staying hidden there. Both
-          # creation paths check the latest authenticated passing result for this tag
-          # first: a late report of a failure a pass already cleared creates no alert.
+          # A failure left on a closed issue needs a fresh alert. Recheck the
+          # independent pass record before replacing it.
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == $issue_title and .author.login == \"app/github-actions\") | .number" | head -1)
           if [ -n "$number" ]; then
-            issue_body=$(gh issue view "$number" --json body --jq '.body')
-            issue_comments=$(gh api --paginate "repos/$GH_REPO/issues/$number/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions") | .body')
-            results=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -oE '<!-- verify-release result=(failure|pass) tag=[^ ]+ order=[0-9]+ run=[0-9]+ -->' || true)
-            latest_pass=$(printf '%s\n' "$results" | grep -F " result=pass tag=$RELEASE_TAG " | grep -o 'order=[0-9]*' | cut -d= -f2 | sort -n | tail -1 || true)
-            if [ -n "$latest_pass" ] && [ "$order" -le "$latest_pass" ]; then
-              printf 'verification result for %s at order %s is superseded by a pass at order %s on issue #%s, so no report is posted\n' "$RELEASE_TAG" "$order" "$latest_pass" "$number"
-            else
-              gh issue comment "$number" --body-file verify-report-issue.md
-              state=$(gh issue view "$number" --json state --jq '.state')
-              if [ "$state" = 'CLOSED' ]; then
-                issue_body=$(gh issue view "$number" --json body --jq '.body')
-                issue_comments=$(gh api --paginate "repos/$GH_REPO/issues/$number/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions") | .body')
-                results=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -oE '<!-- verify-release result=(failure|pass) tag=[^ ]+ order=[0-9]+ run=[0-9]+ -->' || true)
-                latest_pass=$(printf '%s\n' "$results" | grep -F " result=pass tag=$RELEASE_TAG " | grep -o 'order=[0-9]*' | cut -d= -f2 | sort -n | tail -1 || true)
-                if [ -z "$latest_pass" ] || [ "$order" -gt "$latest_pass" ]; then
-                  gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md
-                else
-                  printf 'a passing verification at order %s already closed issue #%s, so no replacement is filed\n' "$latest_pass" "$number"
-                fi
+            gh issue comment "$number" --body-file verify-report-issue.md
+            state=$(gh issue view "$number" --json state --jq '.state')
+            if [ "$state" = 'CLOSED' ]; then
+              read_passes
+              if failure_is_current; then
+                gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md
               fi
             fi
           else
-            number=$(gh issue list --state all --limit 1000 --json number,title,author --jq ".[] | select(.title == $issue_title and .author.login == \"app/github-actions\") | .number" | head -1)
-            latest_pass=''
-            if [ -n "$number" ]; then
-              issue_body=$(gh issue view "$number" --json body --jq '.body')
-              issue_comments=$(gh api --paginate "repos/$GH_REPO/issues/$number/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions") | .body')
-              results=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -oE '<!-- verify-release result=(failure|pass) tag=[^ ]+ order=[0-9]+ run=[0-9]+ -->' || true)
-              latest_pass=$(printf '%s\n' "$results" | grep -F " result=pass tag=$RELEASE_TAG " | grep -o 'order=[0-9]*' | cut -d= -f2 | sort -n | tail -1 || true)
-            fi
-            if [ -n "$latest_pass" ] && [ "$order" -le "$latest_pass" ]; then
-              printf 'a passing verification at order %s already cleared %s on issue #%s, so no issue is filed\n' "$latest_pass" "$RELEASE_TAG" "$number"
-            else
+            read_passes
+            if failure_is_current; then
               gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md
             fi
           fi
@@ -426,52 +496,40 @@ jobs:
           GH_REPO: ${{ github.repository }}
           VERIFY_ORDER: ${{ needs.verify.outputs.verified_at }}
           VERIFY_WINDOWS_ORDER: ${{ needs.verify-windows.outputs.verified_at }}
+          VERIFY_RESULT: ${{ needs.verify.result }}
+          VERIFY_WINDOWS_RESULT: ${{ needs.verify-windows.result }}
         run: |
           set -o errexit
           # `head` is the last command of the pipeline, so on its own it decides its status:
           # a refused lookup would look like "no issue open", and the issue would stay open
           # over a release that verifies again.
           set -o pipefail
-          run_id=${{ github.run_id }}
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          order=${VERIFY_ORDER:-}
-          windows_order=${VERIFY_WINDOWS_ORDER:-}
-          if [ -n "$windows_order" ] && { [ -z "$order" ] || [ "$windows_order" -gt "$order" ]; }; then
-            order=$windows_order
-          fi
-          if [ -z "$order" ]; then
-            order=$(date -u +%s%N)
-          fi
-          marker="<!-- verify-release result=pass tag=$RELEASE_TAG order=$order run=$run_id -->"
-          # Encode the title as data before using it in the jq expression.
+          # shellcheck disable=SC1090
+          source <(printf "%s\n" "$VERIFY_STATE")
+          run_id=${{ github.run_id }}
+          init_state
+          record_passes
+          marker=$(
+            if [ -n "$VERIFY_ORDER" ]; then result_marker pass linux "$VERIFY_ORDER" "$run_id"; fi
+            if [ -n "$VERIFY_WINDOWS_ORDER" ]; then result_marker pass windows "$VERIFY_WINDOWS_ORDER" "$run_id"; fi
+          )
           issue_title=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == $issue_title and .author.login == \"app/github-actions\") | .number" | head -1)
           if [ -n "$number" ]; then
-            # An older pass must leave a newer failure report open. Read every page of
-            # bot-authored comments and compare the verification orders recorded in the
-            # markers, not the run ids.
-            issue_body=$(gh issue view "$number" --json body --jq '.body')
-            issue_comments=$(gh api --paginate "repos/$GH_REPO/issues/$number/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions") | .body')
-            results=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -oE '<!-- verify-release result=(failure|pass) tag=[^ ]+ order=[0-9]+ run=[0-9]+ -->' || true)
-            latest_failure=$(printf '%s\n' "$results" | grep -F " result=failure tag=$RELEASE_TAG " | grep -o 'order=[0-9]*' | cut -d= -f2 | sort -n | tail -1 || true)
-            if [ -n "$latest_failure" ] && [ "$latest_failure" -gt "$order" ]; then
-              printf 'verification at order %s reported a failure on issue #%s after this pass at order %s, so the issue stays open\n' "$latest_failure" "$number" "$order"
+            issue_has_current_failure "$linux_pass" "$windows_pass"
+            if [ "$current_failure" = true ]; then
+              printf 'A newer verification failure for %s keeps issue #%s open.\n' "$RELEASE_TAG" "$number"
             else
-              gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again as of run $run_url, so both jobs applied the release contract to the bytes GitHub serves. The next failure opens this again. $marker"
-              # A failing run for this tag can record its report between the read above
-              # and this close, and the close would hide it. Read the body and every page
-              # of bot-authored comments again after the close, then reopen only when the
-              # newest failure is newer than the newest passing result, including the
-              # pass marker this close just posted.
-              issue_body=$(gh issue view "$number" --json body --jq '.body')
-              issue_comments=$(gh api --paginate "repos/$GH_REPO/issues/$number/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions") | .body')
-              results=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -oE '<!-- verify-release result=(failure|pass) tag=[^ ]+ order=[0-9]+ run=[0-9]+ -->' || true)
-              latest_failure=$(printf '%s\n' "$results" | grep -F " result=failure tag=$RELEASE_TAG " | grep -o 'order=[0-9]*' | cut -d= -f2 | sort -n | tail -1 || true)
-              latest_pass=$(printf '%s\n' "$results" | grep -F " result=pass tag=$RELEASE_TAG " | grep -o 'order=[0-9]*' | cut -d= -f2 | sort -n | tail -1 || true)
-              if [ -n "$latest_failure" ] && [ -n "$latest_pass" ] && [ "$latest_failure" -gt "$latest_pass" ]; then
+              gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again as of run $run_url, so both jobs applied the release contract to the bytes GitHub serves. The next failure opens a fresh alert."$'\n\n'"$marker"
+              # Recheck both sources after the close, in case a newer result arrived
+              # while the issue was being closed.
+              read_passes
+              issue_has_current_failure "$linux_pass" "$windows_pass"
+              if [ "$current_failure" = true ]; then
                 state=$(gh issue view "$number" --json state --jq '.state')
                 if [ "$state" = 'CLOSED' ]; then
-                  gh issue reopen "$number" --comment "Order $latest_failure reported a failure for $RELEASE_TAG after the newest passing verification at order $latest_pass, so the issue stays open."
+                  gh issue reopen "$number" --comment "A newer verification failure for $RELEASE_TAG keeps this issue open."
                 fi
               fi
             fi
