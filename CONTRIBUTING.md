@@ -226,7 +226,7 @@ must be in a family, named in `NOT_HERE` with the workflow that runs it, or name
 belongs to the release procedure, `version_sites.py` is a module the version tools
 import, and `validate-json.py` is a skip because `ci.yml` runs it with a path.
 
-`Tools/check-workflows.py` uses the same pinned PyYAML and asserts 30 things that fail
+`Tools/check-workflows.py` uses the same pinned PyYAML and asserts 31 things that fail
 silently on GitHub. A `branches:` filter on `pull_request` only matches a pull request whose
 base is listed, so with `main` as the one long-lived branch it still skips a pull request
 opened from a fork against its own branch; in `ci.yml`, `codeql.yml`, `dependency-review.yml`
@@ -1279,6 +1279,55 @@ nothing will open a pull request when a new release lands. Bump one by hand:
    thing.
 3. Run the `lint` job: a sha256 that does not match the asset fails that step by name,
    rather than linting with a binary no pin names.
+
+## Merging a pull request
+
+Every pull request lands on `main` as one squash commit, and a reader meets that message
+later in `git log`, with no pull request to open beside it. Write it in five parts.
+
+- **Subject.** What the change does, in one line, ending with the pull request's number:
+  `Print both character counts in the pin tool's summary (#398)`. The merge keeps the pull
+  request's title, so the number is the only thing added.
+- **Why, then what.** Two or three paragraphs: what was wrong, naming the file and the
+  line, then what the change does about it and what now fails if the fault comes back.
+- **`Changes:`** Each file this merge touches with its `+N/−M` counts.
+- **`Checks:`** What was read, on which commit, and what a red row means. The rules below
+  keep it true.
+- **Footer.** `🤖 Generated with Codebuff`, then
+  `Co-Authored-By: Codebuff <noreply@codebuff.com>`, as the last two lines.
+
+The `Checks:` paragraph has one job: to let a reader judge the commit without opening it.
+So it names the commit its rows were read on, names every row the ruleset requires as the
+ruleset spells it, and gives each red row a sentence saying whether anything requires it.
+`The two Workers Builds: rows are failure, which this repo never requires, and they are the
+only red rows` is that sentence. A grouped phrase is not a name: `both Validate legs` leaves
+the reader to guess which two, and a third `Validate` row sits beside them. A count is not
+enough either, since it cannot show that a required row is missing from the list. Ruleset
+`27486599` names the required rows, and this file lists them under **Checks** above.
+
+Read the rows on the commit the message will be attached to. For a pull request that is the
+head; for `main` it is the merge commit, and that commit's run lists a different set. A push
+to `main` adds the audits that run only there — the pinned-action, release verification and
+ruleset audits and two rows that judge the tip of `main` — and drops `CodeQL`,
+`dependency-review` and the review apps, which read pull requests only. On #398 the head
+and its merge `1255323` held different sets, so a count taken from the head is not the
+merge's count. When you write the paragraph before the merge, name the head and say that
+the merge's own run adds the rows that only a push to `main` starts.
+
+The second `Checks:` paragraph is the local run on the same commit: how many files
+`Tools/run-tests.py` passed and how many it left elsewhere, any focused test by name, and
+each gate that exits 0. It is not a copy of the CI rows, and it is the only place a check
+that CI cannot run is recorded.
+
+`Tools/check-merge-message.py <commit>` reads that commit's rows and says when the
+paragraph names another commit without saying the merge's own run adds the rows only a
+push to `main` starts, which required row it leaves out and which red row it does not
+call out as not required, so a message is judged by a command rather than by a
+reader's memory. `--message` takes a draft,
+`--rows` a saved answer, and the self-test beside the script holds what the judgement
+means. The message has no file in the tree, so no run reads a draft before the merge.
+`main-health-audit.yml` judges the message on the tip of `main` on every run, and files
+one issue when its paragraph does not match its rows.
 
 ## Version bumps
 

@@ -72,6 +72,11 @@ NOT_HERE = {
         "asks the GitHub API for the tip of main; main-health-audit.yml judges it on "
         "every push to main and on demand, and dates its cron in its header"
     ),
+    "check-merge-message.py": (
+        "judges a squash-merge message against the check rows on its commit; "
+        "main-health-audit.yml judges the message of the tip of main on every run and "
+        "files an issue when it does not match, and a merger runs it on a draft"
+    ),
     "check-pins.py": "asks GitHub and Docker Hub; pin-audit.yml runs it daily",
     "check-workflow-keys.py": (
         "reads actions/runner's workflow schema over the network; key-drift-audit.yml "

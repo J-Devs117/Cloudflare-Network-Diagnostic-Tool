@@ -14,6 +14,20 @@ entries have been removed. The first version in this repository is `1.0.0`.
 ## [Unreleased]
 
 ### Added
+- `Tools/check-merge-message.py` judges the `Checks:` paragraph of a squash-merge message
+  against the check rows on its commit: it fails when the paragraph names neither the
+  commit the rows were read on nor the head with a sentence saying the merge's own run
+  adds the rows only a push to `main` starts, when a required row is not named as the
+  ruleset spells it, or when a red row is not called out in a sentence as not required,
+  and it reports a required row that concluded red. The rows come from the same API read
+  `Tools/check-workers-builds.py` makes, a saved answer can stand in for it, and
+  `Tools/test_check_merge_message.py` pins each judgement without a network. The message
+  has no file in the tree, so no run reads a draft before the merge:
+  `.github/workflows/main-health-audit.yml` judges the message on the tip of `main` on
+  every run and files one issue when it does not match its rows, and `CONTRIBUTING.md`
+  gives the command. `Tools/check-workflows.py` holds both steps there as its 31st rule,
+  with a self-test case for each way they can stop reporting. The self-test beside the
+  script pins the `state: ` line the issue step reads.
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
   `infra/main-health-dispatch/` last started it with `workflow_dispatch`, and files one
   issue when that is older than three hours, rather than leaving the fault in the Worker's
@@ -49,7 +63,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   green and nothing under it happens. It also reports a mapping that writes one key twice
   at the line of the repeat, because the loader keeps the last and drops the first
   without a word. `Tools/test_check_workflows.py` covers each level, the repeated keys
-  and the shipped workflows. This takes the workflow-check count from 27 to 30.
+  and the shipped workflows. This takes the workflow-check count from 27 to 31.
 - `Tools/check-workflows.py` now holds the keys under `on:` and under a job's `strategy` to
   the same rule. A misspelled event (`pull_requests:`), a filter GitHub does not read
   (`pull_request: {branch: main}`), a `workflow_dispatch` input key, a `workflow_call`
@@ -130,6 +144,15 @@ entries have been removed. The first version in this repository is `1.0.0`.
   workflow. `Tools/test_check_workflows.py` pins both directions: the step that runs the
   file passes, and a dropped step, a comment that names the file, a workflow that is gone
   and a file the runner does not have each fail.
+- `CONTRIBUTING.md` now says how a squash-merge message is written: the subject ending in
+  `(#N)`, the why and what, the `Changes:` and `Checks:` paragraphs, and the footer. It
+  holds `Checks:` to three rules: name the commit the rows were read on, name every row
+  the ruleset requires as the ruleset spells it, and give the local run on that commit its
+  own paragraph. The two lists differ in both directions — the head of #398 carried
+  `CodeQL`, `dependency-review`, `CodeRabbit` and `cubic`, and its merge `1255323` carried
+  rows the head never got — so the 16 rows that paragraph named were the head's, while the
+  merge listed 20. Every required row was in both lists, but four were named only as
+  `both Validate legs` or `both Core checks legs`, which the rule refuses.
 - `Tools/pin-runbook.py`'s docstring said the record's character count is the app's
   `totalChars`, and that holds only while the read holds no character past `U+FFFF`. That
   count is UTF-16 code units, so the `🪵` marker in the 2026-12-10 build log takes two of
@@ -1426,7 +1449,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   which are clean today so any finding fails the job. `shellcheck` is installed in the
   job from its pinned release tarball and checked against the asset's SHA-256, so the
   runner image cannot move it
-- `Tools/check-workflows.py` plus a `Validate` step, asserting the 30 rules that fail
+- `Tools/check-workflows.py` plus a `Validate` step, asserting the 31 rules that fail
   silently on GitHub. It fails when `ci.yml`, `codeql.yml`, `dependency-review.yml` or
   `security-scan.yml` puts a `branches`/`branches-ignore` filter back on `pull_request` or
   drops the trigger (a filter only matches a listed base branch, so it skips a pull request
