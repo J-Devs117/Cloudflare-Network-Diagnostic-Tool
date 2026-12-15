@@ -367,12 +367,15 @@ three times and, if every try fails, reopens the issue, comments that the next p
 read it, and exits nonzero; `read_runs` returns failure when the body or comments request
 fails, so a failed read is not read as an empty history. `ISSUE_READ_AFTER_CLOSE` and
 `ISSUE_READ_AFTER_CLOSE_LINES` pin that call, the retry helper and those failure returns.
-`Tools/check-workflows.py` also holds each failure reporter to reconciling after its body
-edit or marker comment: `reconcile_issue "$number"` reads the issue state, and when a pass
-closed it, reads resolution history in a statement whose failure stops the step and reopens
-only when no newer resolution supersedes this run. After reopening it reads that history
-again and closes the issue back when a newer pass recorded its resolution in between.
-`ISSUE_RECONCILE_CALL` and `ISSUE_RECONCILE_LINES` pin the call and the helper.
+`Tools/check-workflows.py` also holds each scheduled audit's failure reporter to
+reconciling after its body edit or marker comment: `reconcile_issue "$number"` reads the
+issue state, and when a pass closed it, reads resolution history in a statement whose
+failure stops the step and reopens only when no newer resolution supersedes this run.
+After reopening it reads that history again and closes the issue back when a newer pass
+recorded its resolution in between. `verify-release.yml` records reports and resolutions
+without changing state, and its per-tag serialized `reconcile` job owns the close and
+reopen. `ISSUE_RECONCILE_CALL` and `ISSUE_RECONCILE_LINES` pin the scheduled audits' call
+and the helper.
 The reporter also names `GH_REPO: ${{ github.repository }}` in
 its own env: a failed checkout leaves `gh` no `origin` to infer the repository from, and that
 reporter is the step such a run reaches, so without it the body is written and nothing is
@@ -1261,35 +1264,36 @@ the report job's own status and is green under `always()`: the first drill again
 published tag found the filing step skipped on the run it exists for, with the closer
 running instead. The body quotes the download's error through `Tools/cap-issue-body.sh`,
 since a `gh` error is the one input nobody here bounds. A later verification of the same
-tag closes the issue from the step guarded on both jobs having concluded `success`, so the
-report is not left open over a release that is fine again. That step cannot close on what
-it read: GitHub has no close that is conditional on the state a read saw, so an older
-verification can read the issue, a newer failure can comment, and the older one then close
-over that report. The step therefore reads the newest run again after the close and reopens
-the issue when a newer id is there, with a comment saying why it came back, and the rule
-requires that second read and the reopen after it. The read counts failure reports marked
+tag records a resolution from the step guarded on both jobs having concluded `success`,
+so the report is not left open over a release that is fine again. Neither report step
+changes issue state: the failure reporter records its report as a comment or a new issue,
+and the passing step records a tag-scoped resolution comment on the open issue, or on the
+newest closed issue with the same title when none is open. A separate `reconcile` job is
+the only writer of open and closed. It needs the report job, uses `if: always()`, and has
+a concurrency group keyed on the release tag with `cancel-in-progress: false`, so one
+reconciliation per tag changes state at a time. Every report and resolution is recorded
+before the reconcile job queues. A pending reconcile job that GitHub replaces therefore
+loses no report: the newest reconcile reads the whole recorded history and closes an open
+issue when a resolution is newer than every failure, or reopens a closed issue when a
+failure is newer than every resolution. The read counts failure reports marked
 `<!-- failure-report: <run url> -->` and resolutions marked `<!-- resolution: <run url> -->`
-separately, and reopens only when the newest failure is newer than the resolution, so a
-newer passing run supersedes an older failure. The comments lookup keeps only the app
-logins. The same rule holds every audit named in
+separately, keeps only the app logins, and fails closed when the body or comments request
+fails. The top-level concurrency group stays per run so verification and report runs are
+never replaced while they wait. The same read-and-reopen rule holds every audit named in
 `REOPENING_AUDITS` — `pin-audit.yml`, `ruleset-audit.yml`, `main-health-audit.yml`,
 `verify-release-audit.yml` and `key-drift-audit.yml` — because the race is the same one:
-each close there is followed by the read again and the reopen. The reporter
-closes the other half of that race: a pass can close the issue between the reporter's
-lookup and its comment, so the
-reporter reads the issue's state after the comment, reads the resolution history in a
-statement whose failure stops the step, and reopens only in the branch for no newer
-resolution. After reopening, it reads the resolution history again and closes the issue
-back if a newer pass recorded its resolution while it reopened, so the snapshot it acted
-on cannot outlive a completed resolution. When a passing verification finds no open issue,
-the closer records a tag-scoped resolution comment on the newest closed issue with the
-same title, so a delayed failure sees that pass and stays closed. The rule requires that
-closed-issue record and the reporter's second read and close-back. Either step alone
-leaves a window where a report lands on a closed issue.
+each close there is followed by the read again and the reopen. `verify-release.yml` uses
+the per-tag serialized `reconcile` job described above instead, so a stale read cannot
+outlive a completed resolution. When a passing verification finds no open issue, its
+record step writes the resolution comment on the newest closed issue with the same title,
+so a delayed failure sees that pass and stays closed.
 `Tools/check-workflows.py` fails a `verify-release.yml` that drops the reporter, the
 `always()` job or its two guards, either verification from `needs`, `issues: write`, the
 title, the tag, a token or repository, pipefail, either asset, the digest comparison, the
-pinned lookup, the cap or the closer, and `Tools/test_check_workflows.py` pins each half.
+pinned lookup, the cap, the pass recorder, the closed-issue resolution, the per-tag
+reconcile job, its concurrency group or `cancel-in-progress: false`, or its fail-closed
+history reads and conditional close and reopen branches, and `Tools/test_check_workflows.py`
+pins each part.
 
 That reading is held generally, not only in this reporter: any step in a job with `needs`
 and an `if:` holding `always()` must read `needs.<job>.result`, because `failure()` and

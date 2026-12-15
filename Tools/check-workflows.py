@@ -3204,7 +3204,7 @@ def check_verify_report(label, data):
     if not isinstance(jobs, dict) or not jobs:
         return fail(f"{label} has no jobs mapping")
 
-    filers, closers = [], []
+    filers, state_steps, record_steps = [], [], []
     for name, job in jobs.items():
         if not isinstance(job, dict):
             continue
@@ -3216,8 +3216,10 @@ def check_verify_report(label, data):
                 continue
             if "gh issue create" in script:
                 filers.append((name, job, step))
-            if ISSUE_CLOSE in script and "gh issue create" not in script:
-                closers.append((name, job, step))
+            if ISSUE_CLOSE in script or ISSUE_REOPEN in script:
+                state_steps.append((name, job, step))
+            if "<!-- resolution: %s -->" in script:
+                record_steps.append((name, job, step))
     if not filers:
         return fail(
             f"{label} files no issue when a verification fails: a red run on a tag is a "
@@ -3245,7 +3247,20 @@ def check_verify_report(label, data):
         waited = list(needs)
     else:
         waited = []
-    missing = [other for other in jobs if other != name and other not in waited]
+    downstream = set()
+    for other, entry in jobs.items():
+        if other == name or not isinstance(entry, dict):
+            continue
+        entry_needs = entry.get("needs")
+        if isinstance(entry_needs, str):
+            entry_needs = [entry_needs]
+        if isinstance(entry_needs, (list, tuple)) and name in entry_needs:
+            downstream.add(other)
+    missing = [
+        other
+        for other in jobs
+        if other != name and other not in waited and other not in downstream
+    ]
     if missing:
         return fail(
             f"{label}: job '{name}' does not wait on {', '.join(missing)}: a report that "
@@ -3306,74 +3321,15 @@ def check_verify_report(label, data):
             f"instead of reading `${AUDIT_TITLE}`, so a title edited in one place leaves "
             "the closer looking for an issue nobody filed"
         )
-    # A pass can close the issue between this step's lookup and its comment, so the state is
-    # read after the comment — the one the lookup saw is not the one the comment lands on —
-    # and a closed issue is reopened. The closer covers the other half of that race. The
-    # resolution history is read in its own statement so a failed request stops the step:
-    # a failed read must not look like an empty history and reopen a resolved issue.
-    commented = script.find(ISSUE_COMMENT)
-    state_seen = script.find(ISSUE_REPORTED_STATE, max(commented, 0))
-    closed_seen = script.find(ISSUE_REPORTED_CLOSED, max(state_seen, 0))
-    comments_seen = script.find(ISSUE_REPORTER_COMMENTS, max(closed_seen, 0))
-    comments_line = next(
-        (
-            line.strip()
-            for line in script.splitlines()
-            if ISSUE_REPORTER_COMMENTS in line
-        ),
-        "",
-    )
-    resolved_seen = script.find(ISSUE_REPORTER_RESOLVED, max(comments_seen, 0))
-    reopened = script.find(ISSUE_REOPEN, max(closed_seen, 0))
-    if commented < 0 or state_seen < 0 or closed_seen < 0 or reopened < 0:
+    # State transitions live only in the reconcile job, which is serialized per tag.
+    # A report step that reopened or closed an issue itself could race a newer pass that
+    # resolved the issue between the report's read and its transition.
+    if ISSUE_REOPEN in script or ISSUE_CLOSE in script:
         return fail(
-            f"{label}: the step that files the issue does not read the issue's state after "
-            "its comment and reopen an issue it finds closed, so a report written between "
-            "its lookup and that comment lands on an issue a pass closed and stays there"
-        )
-    if comments_seen < 0 or comments_line != ISSUE_REPORTER_COMMENTS:
-        return fail(
-            f"{label}: the step that files the issue does not read the resolution history "
-            "in a request whose failure stops the reopen, so a failed read looks like an "
-            "empty history and reopens an issue a newer passing run resolved"
-        )
-    if resolved_seen < 0:
-        return fail(
-            f"{label}: the step that files the issue reopens a closed issue without "
-            "reading whether a newer passing run resolved it, so a delayed failure undoes "
-            "a recovery"
-        )
-    guard_seen = script.find(ISSUE_REPORTER_NEWER_RESOLUTION, max(resolved_seen, 0))
-    reopen_branch = branch_else_body(script, ISSUE_REPORTER_NEWER_RESOLUTION)
-    if (
-        guard_seen < 0
-        or reopen_branch is None
-        or ISSUE_REOPEN not in reopen_branch
-    ):
-        return fail(
-            f"{label}: the step that files the issue does not gate its reopen on the "
-            "newer-resolution comparison, so a delayed failure can undo a recovery"
-        )
-    reopen_at = script.find(ISSUE_REOPEN, max(closed_seen, 0))
-    after_comments = script.find(ISSUE_REPORTER_COMMENTS, reopen_at)
-    after_resolved = (
-        script.find(ISSUE_REPORTER_RESOLVED, after_comments) if after_comments >= 0 else -1
-    )
-    after_guard = (
-        script.find(ISSUE_REPORTER_NEWER_RESOLUTION, after_resolved)
-        if after_resolved >= 0
-        else -1
-    )
-    if (
-        after_comments < 0
-        or after_resolved < 0
-        or after_guard < 0
-        or ISSUE_CLOSE not in script[after_guard:]
-    ):
-        return fail(
-            f"{label}: the step that files the issue does not read the resolution "
-            "history again after reopening and close the issue back when a newer pass "
-            "recorded its resolution in between"
+            f"{label}: the step that files the issue changes issue state itself, so a "
+            "newer passing run can resolve the issue between this step's read and its "
+            "transition; reports must only record the failure and leave state changes "
+            "to the per-tag serialized reconcile job"
         )
     if (step.get("env") or {}).get("GH_TOKEN") != AUDIT_TOKEN:
         return fail(
@@ -3438,73 +3394,236 @@ def check_verify_report(label, data):
             "characters and GitHub refuses it with a 422 that files nothing"
         )
 
-    if not closers:
+    if not record_steps:
         return fail(
-            f"{label} never closes the report issue: a passing verification leaves an "
+            f"{label} records no passing verification: a passing verification leaves an "
             "issue open over a release that is fine again, where it reads as current"
         )
-    closed_step = closers[0][2]
-    closed = closed_step["run"]
-    close_guard = str(closed_step.get("if") or "")
-    unclosed = [
+    if len(record_steps) > 1:
+        return fail(
+            f"{label}: {len(record_steps)} steps write a resolution marker; one record is "
+            "what a passing verification leaves"
+        )
+    record_name, record_job, record_step = record_steps[0]
+    recorded = record_step["run"]
+    if record_job is not job:
+        return fail(
+            f"{label}: the passing verification is recorded in job '{record_name}' instead "
+            f"of the report job '{name}', so it can run before the failure report is filed"
+        )
+    record_guard = str(record_step.get("if") or "")
+    unrecorded = [
         other
         for other in waited
-        if f"needs.{other}.result == 'success'" not in close_guard
+        if f"needs.{other}.result == 'success'" not in record_guard
     ]
-    if unclosed:
-        names = ", ".join(f"'needs.{other}.result'" for other in unclosed)
+    if unrecorded:
+        names = ", ".join(f"'needs.{other}.result'" for other in unrecorded)
         return fail(
-            f"{label}: the step that closes the issue is guarded by "
-            f"{close_guard.strip()!r} and never reads {names}: `success()` reports the "
-            "report job's own status, which `if: always()` leaves green, so the closer runs "
-            "on a failed verification and closes the report of the fault it describes"
+            f"{label}: the step that records the passing verification is guarded by "
+            f"{record_guard.strip()!r} and never reads {names}: `success()` reports the "
+            "report job's own status, which `if: always()` leaves green, so the recorder "
+            "runs on a failed verification and resolves the report of the fault it describes"
         )
-    if not AUDIT_TITLE_USE.search(closed):
+    if not AUDIT_TITLE_USE.search(recorded):
         return fail(
-            f"{label}: the step that closes the issue names its own copy of the title "
-            f"instead of reading `${AUDIT_TITLE}`"
+            f"{label}: the step that records the passing verification names its own copy of "
+            f"the title instead of reading `${AUDIT_TITLE}`"
         )
-    if (closed_step.get("env") or {}).get("GH_TOKEN") != AUDIT_TOKEN:
+    if (record_step.get("env") or {}).get("GH_TOKEN") != AUDIT_TOKEN:
         return fail(
-            f"{label}: the step that closes the issue does not set `GH_TOKEN: "
-            f"{AUDIT_TOKEN}`, so `gh issue close` is refused and the issue outlives the "
-            "fault"
+            f"{label}: the step that records the passing verification does not set "
+            f"`GH_TOKEN: {AUDIT_TOKEN}`, so `gh issue comment` is refused and the resolution "
+            "is lost"
         )
-    if not PIPEFAIL_SET.search(closed):
+    if (record_step.get("env") or {}).get("GH_REPO") != REPO_CONTEXT:
         return fail(
-            f"{label}: the step that closes the issue does not run under `set -o "
-            "pipefail`, so a failed lookup reads as \"no issue open\" and the issue stays "
-            "open while the step exits 0"
+            f"{label}: the step that records the passing verification does not name "
+            f"`GH_REPO: {REPO_CONTEXT}`"
         )
-    if RELEASE_TITLE_JSON + "\n" + RELEASE_ISSUE_LOOKUP not in closed:
+    if not PIPEFAIL_SET.search(recorded):
         return fail(
-            f"{label}: the step that closes the issue does not read the issue through the "
-            "one lookup pinned as `RELEASE_ISSUE_LOOKUP` (--limit 1000), so a full issue list "
-            "leaves the report open"
+            f"{label}: the step that records the passing verification does not run under "
+            "`set -o pipefail`, so a failed lookup reads as \"no issue open\" and the "
+            "resolution is recorded nowhere"
         )
-    if "<!-- resolution: %s -->" not in closed:
+    if RELEASE_TITLE_JSON + "\n" + RELEASE_ISSUE_LOOKUP not in recorded:
         return fail(
-            f"{label}: the step that closes the issue writes no resolution marker, so a "
-            "delayed failure cannot tell that a newer passing run resolved the issue"
+            f"{label}: the step that records the passing verification does not read the "
+            "open issue through the one lookup pinned as `RELEASE_ISSUE_LOOKUP` (--limit "
+            "1000), so a full issue list leaves the report unresolved"
         )
-    # The read above and each close below are two calls, and the API cannot make the close
-    # conditional on what the read saw: a report can land between them, and the close then
-    # closes over it. Every close is followed by the read again and the reopen.
-    record_branch = branch_body(closed, 'if [ -z "$number" ]; then')
+    if "gh issue list --state closed" not in recorded or "gh issue comment \"$number\"" not in recorded:
+        return fail(
+            f"{label}: the step that records the passing verification does not also record "
+            "the resolution on a closed tag issue when no issue is open, so a delayed "
+            "failure has no resolution to compare against"
+        )
+    if "<!-- resolution: %s -->" not in recorded:
+        return fail(
+            f"{label}: the step that records the passing verification writes no resolution "
+            "marker, so a delayed failure cannot tell that a newer passing run resolved the issue"
+        )
+    if ISSUE_REOPEN in recorded or ISSUE_CLOSE in recorded:
+        return fail(
+            f"{label}: the step that records the passing verification changes issue state "
+            "itself; state changes belong to the per-tag serialized reconcile job"
+        )
+
+    if not state_steps:
+        return fail(
+            f"{label} never reconciles the report issue's state: a passing verification "
+            "leaves an issue open over a release that is fine again, where it reads as current"
+        )
+    if len(state_steps) > 1:
+        return fail(
+            f"{label}: {len(state_steps)} steps change issue state; one per-tag serialized "
+            "reconcile step must be the only writer of open and closed"
+        )
+    reconcile_name, reconcile_job, reconcile_step = state_steps[0]
+    if reconcile_job is job:
+        return fail(
+            f"{label}: the state-changing step lives in report job '{name}', whose runs "
+            "are not serialized per tag; state changes must run in a per-tag serialized "
+            "reconcile job"
+        )
+    reconcile_needs = reconcile_job.get("needs")
+    if isinstance(reconcile_needs, str):
+        reconcile_needs = [reconcile_needs]
+    if not isinstance(reconcile_needs, (list, tuple)) or name not in reconcile_needs:
+        return fail(
+            f"{label}: reconcile job '{reconcile_name}' does not wait on report job "
+            f"'{name}', so it can run before the failure or resolution is recorded"
+        )
+    if "always()" not in str(reconcile_job.get("if") or ""):
+        return fail(
+            f"{label}: reconcile job '{reconcile_name}' does not use `if: always()`, so "
+            "a failed report job leaves the recorded state unreconciled"
+        )
+    concurrency = reconcile_job.get("concurrency")
+    if not isinstance(concurrency, dict):
+        return fail(
+            f"{label}: reconcile job '{reconcile_name}' has no concurrency group; two "
+            "reconciles for the same tag can read the same state and then race their "
+            "close and reopen calls"
+        )
+    group = str(concurrency.get("group") or "")
     if (
-        record_branch is None
-        or "gh issue list --state closed" not in record_branch
-        or 'gh issue comment "$record_issue"' not in record_branch
-        or "<!-- resolution: %s -->" not in record_branch
+        "event.release.tag_name" not in group
+        or "inputs.tag" not in group
+        or "github.run_id" in group
     ):
         return fail(
-            f"{label}: the step that closes the issue records no tag-scoped resolution "
-            "when no issue is open, so a delayed failure can reopen an issue that a newer "
-            "pass already resolved"
+            f"{label}: reconcile job '{reconcile_name}' has concurrency.group {group!r}; "
+            "it must serialize per tag using both github.event.release.tag_name and "
+            "inputs.tag, not per run"
         )
-    checks = [*newest_run_problems(closed, NEWEST_RUN), *close_reopen_problems(closed)]
-    for problem in checks:
-        return fail(f"{label}: the step that closes the issue {problem}")
+    if concurrency.get("cancel-in-progress") is not False:
+        return fail(
+            f"{label}: reconcile job '{reconcile_name}' does not set "
+            "`cancel-in-progress: false`, so a new reconciliation cancels one already "
+            "changing the issue"
+        )
+    reconcile_permissions = reconcile_job.get("permissions")
+    if not isinstance(reconcile_permissions, dict) or reconcile_permissions.get("issues") != "write":
+        return fail(
+            f"{label}: reconcile job '{reconcile_name}' does not grant `issues: write`, "
+            "so its close and reopen are refused and the issue outlives the fault"
+        )
+    reconcile_env = reconcile_job.get("env")
+    if not isinstance(reconcile_env, dict) or AUDIT_TITLE not in reconcile_env:
+        return fail(
+            f"{label}: reconcile job '{reconcile_name}' keeps no `{AUDIT_TITLE}` title, "
+            "so it cannot find the issue the report job wrote"
+        )
+    reconcile_tag = str(reconcile_env.get("RELEASE_TAG") or "")
+    if "event.release.tag_name" not in reconcile_tag or "inputs.tag" not in reconcile_tag:
+        return fail(
+            f"{label}: reconcile job '{reconcile_name}' does not carry the tag from both "
+            "`github.event.release.tag_name` and `inputs.tag` in `RELEASE_TAG`"
+        )
+    reconcile_script = reconcile_step["run"]
+    if (reconcile_step.get("env") or {}).get("GH_TOKEN") != AUDIT_TOKEN:
+        return fail(
+            f"{label}: the reconcile step does not set `GH_TOKEN: {AUDIT_TOKEN}`, so "
+            "`gh issue close` and `gh issue reopen` are refused"
+        )
+    if (reconcile_step.get("env") or {}).get("GH_REPO") != REPO_CONTEXT:
+        return fail(
+            f"{label}: the reconcile step does not name `GH_REPO: {REPO_CONTEXT}`"
+        )
+    if not PIPEFAIL_SET.search(reconcile_script):
+        return fail(
+            f"{label}: the reconcile step does not run under `set -o pipefail`, so a "
+            "failed lookup reads as no issue and the state is never reconciled"
+        )
+    if not AUDIT_TITLE_USE.search(reconcile_script) or RELEASE_TITLE_JSON not in reconcile_script:
+        return fail(
+            f"{label}: the reconcile step does not encode `${AUDIT_TITLE}` through "
+            "`RELEASE_TITLE_JSON`, so it searches for a different title than the reporter"
+        )
+    if (
+        "gh issue list --state open" not in reconcile_script
+        or "gh issue list --state closed" not in reconcile_script
+        or "--limit 1000" not in reconcile_script
+    ):
+        return fail(
+            f"{label}: the reconcile step does not look up both open and closed tag "
+            "issues with --limit 1000, so it cannot find the issue to reopen or close"
+        )
+    if (
+        'body=$(gh issue view "$number" --json body --jq \'.body\') || exit 1'
+        not in reconcile_script
+        or 'comments=$(gh api --paginate' not in reconcile_script
+        or not any(
+            line.strip().startswith("comments=$(gh api --paginate")
+            and line.strip().endswith("|| exit 1")
+            for line in reconcile_script.splitlines()
+        )
+    ):
+        return fail(
+            f"{label}: the reconcile step does not make a failed body or comments read "
+            "stop the step, so a failed read can look like an empty history and close or "
+            "reopen on a guess"
+        )
+    if ISSUE_LAST_RUN not in reconcile_script:
+        return fail(
+            f"{label}: the reconcile step does not compute the newest failure and "
+            "resolution runs from the issue body and app comments through ISSUE_LAST_RUN"
+        )
+    resolved_guard = 'if [ -n "$resolved" ] && { [ -z "$reported" ] || [ "$resolved" -gt "$reported" ]; }; then'
+    resolution_branch = branch_body(reconcile_script, resolved_guard)
+    if resolution_branch is None or 'if [ "$state" = OPEN ]; then' not in resolution_branch:
+        return fail(
+            f"{label}: the reconcile step does not close an open issue only when a "
+            "resolution is newer than every failure"
+        )
+    close_branch = branch_body(resolution_branch, 'if [ "$state" = OPEN ]; then')
+    if close_branch is None or ISSUE_CLOSE not in close_branch:
+        return fail(
+            f"{label}: the reconcile step does not close the open issue in the newer "
+            "resolution branch"
+        )
+    failed_guard = 'elif [ -n "$reported" ] && { [ -z "$resolved" ] || [ "$reported" -gt "$resolved" ]; }; then'
+    failure_branch = branch_body(
+        reconcile_script, failed_guard.removeprefix("elif ")
+    )
+    if (
+        failed_guard not in reconcile_script
+        or failure_branch is None
+        or 'if [ "$state" = CLOSED ]; then' not in failure_branch
+    ):
+        return fail(
+            f"{label}: the reconcile step does not reopen a closed issue only when a "
+            "failure is newer than every resolution"
+        )
+    reopen_branch = branch_body(failure_branch, 'if [ "$state" = CLOSED ]; then')
+    if reopen_branch is None or ISSUE_REOPEN not in reopen_branch:
+        return fail(
+            f"{label}: the reconcile step does not reopen the closed issue in the newer "
+            "failure branch"
+        )
+
 
     # The drill is what makes the two steps above reachable on GitHub at all, since the
     # other way is a real broken release on a published tag. It is held to the shape that

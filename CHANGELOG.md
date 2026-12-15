@@ -77,25 +77,28 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 
 ### Changed
-- Failure reporters now reconcile an issue after a body edit or marker comment: they read
-  its state, and when a pass closed it they reopen only if no newer resolution supersedes
-  this run, re-reading history after the reopen and closing back if a newer pass resolved
-  it in between. Every closer retries its post-close read three times, then reopens the
-  issue with a comment and exits nonzero if the read still fails. The `verify-release.yml`
-  closer records a tag-scoped resolution on the newest closed issue when no issue is open,
-  and its reporter re-reads history after reopening and closes back on a newer resolution.
+- `verify-release.yml` now serializes issue reconciliation per tag without dropping queued
+  reports. The report job records a failure as a comment or new issue and records a pass
+  as a resolution comment on the open or newest closed tag issue, without changing issue
+  state. A new `reconcile` job needs the report job, runs under `if: always()`, and has a
+  concurrency group keyed on the release tag with `cancel-in-progress: false`. Every report
+  and resolution is recorded before the reconcile job queues, so replacing a pending
+  reconcile loses no report: the newest reconcile reads the whole recorded history and
+  closes an open issue when a resolution is newer than every failure, or reopens a closed
+  issue when a failure is newer than every resolution. This closes the stale-snapshot
+  reopen race. `Tools/check-workflows.py` requires the split, the per-tag concurrency
+  group, the fail-closed history reads, and the conditional close and reopen branches;
+  `Tools/test_check_workflows.py` covers the interleaving where a newer pass stays closed
+  after an older reconcile runs.
+- Scheduled audit failure reporters now reconcile an issue after a body edit or marker
+  comment: they read its state, and when a pass closed it they reopen only if no newer
+  resolution supersedes this run, re-reading history after the reopen and closing back if
+  a newer pass resolved it in between. Every closer retries its post-close read three
+  times, then reopens the issue with a comment and exits nonzero if the read still fails.
   The `main-health-audit.yml` pull-request drill clear now checks for a newer report before
   closing. `Tools/check-workflows.py` pins each rule and `Tools/test_check_workflows.py`
   covers each mutation and behavior, including comments that hide a read and lookups whose
   spacing differs from the pinned line.
-- `verify-release.yml`'s closer now puts back a report that lands between its read and its
-  close. GitHub has no close that is conditional on the state a read saw, so an older
-  verification could read the issue, a newer failure could comment, and the older one then
-  close over that report. The step reads the newest run again after the close and reopens
-  the issue when a newer id is there, with a comment saying why it came back.
-  The reporter closes the other half: a pass can close the issue between the reporter's
-  lookup and its comment, so the reporter reads the issue's state after the comment and
-  reopens an issue it found closed.
 - The other audits' closers now do the same because they have the same race:
   `pin-audit.yml`, `ruleset-audit.yml`, `verify-release-audit.yml`, `key-drift-audit.yml`
   and the four closing steps of `main-health-audit.yml` read the issue again after every

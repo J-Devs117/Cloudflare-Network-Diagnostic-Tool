@@ -1800,25 +1800,6 @@ class VerifyReportRule(unittest.TestCase):
                 check_workflows.RELEASE_ISSUE_MISS_LOGINS,
                 'if [ -n "$number" ]; then',
                 '  gh issue comment "$number" --body-file verify-report-issue.md',
-                # A pass can close the issue between the lookup and that comment, so the
-                # fixture reads the state after it and reopens a closed issue.
-                "  " + check_workflows.ISSUE_REPORTED_STATE,
-                "  " + check_workflows.ISSUE_REPORTED_CLOSED,
-                "    " + check_workflows.ISSUE_REPORTER_COMMENTS,
-                "    " + check_workflows.ISSUE_REPORTER_RESOLVED,
-                "    " + check_workflows.ISSUE_REPORTER_NEWER_RESOLUTION,
-                "      printf 'a newer pass already resolved this issue\\n'",
-                "    else",
-                '      gh issue reopen "$number"',
-                "      " + check_workflows.ISSUE_REPORTER_COMMENTS,
-                "      " + check_workflows.ISSUE_REPORTER_RESOLVED,
-                "      " + check_workflows.ISSUE_REPORTER_NEWER_RESOLUTION,
-                '        gh issue close "$number"',
-                "      else",
-                "        printf 'a newer pass already resolved this issue\\n'",
-                "      fi",
-                "    fi",
-                "  fi",
                 "else",
                 '  gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md',
                 "fi",
@@ -1826,42 +1807,67 @@ class VerifyReportRule(unittest.TestCase):
         )
 
     def closing(self):
-        # The closer carries the newest-run read and its guard, as every closer in the
-        # repository does: a report a newer verification wrote on stays open here too.
         return "\n".join(
             [
                 "set -o errexit",
                 "set -o pipefail",
+                'run_url="https://github.com/o/r/actions/runs/${{ github.run_id }}"',
                 check_workflows.RELEASE_TITLE_JSON,
                 check_workflows.RELEASE_ISSUE_LOOKUP,
-                check_workflows.ISSUE_RUN_ID,
-                'run_url="https://github.com/o/r/actions/runs/${{ github.run_id }}"',
-                read_runs_helper(),
                 'if [ -z "$number" ]; then',
-                '  record_issue=$(gh issue list --state closed --limit 1000 '
+                '  number=$(gh issue list --state closed --limit 1000 '
                 '--json number,title,author --jq ".[] | select(.title == $title_json) '
                 '| .number" | head -1)',
-                '  if [ -n "$record_issue" ]; then',
-                "    gh issue comment \"$record_issue\" --body \"$(printf "
-                "'<!-- resolution: %s -->' \"$run_url\")\"",
-                "  fi",
                 "fi",
                 'if [ -n "$number" ]; then',
-                '  read_runs "$number"',
-                "  " + check_workflows.ISSUE_NEWER_REPORT,
-                "    printf 'a newer run reported, so the report stays open\\n'",
+                '  gh issue comment "$number" --body "$(printf '
+                "'Verifying %s passed again\\n\\n<!-- resolution: %s -->' "
+                '"$RELEASE_TAG" "$run_url")"',
+                "fi",
+            ]
+        )
+
+    def reconcile(self):
+        return "\n".join(
+            [
+                "set -o errexit",
+                "set -o pipefail",
+                check_workflows.ISSUE_RUN_ID,
+                check_workflows.RELEASE_TITLE_JSON,
+                "state=OPEN",
+                'number=$(gh issue list --state open --limit 1000 --json number,title,author '
+                '--jq ".[] | select(.title == $title_json) | .number" | head -1)',
+                'if [ -z "$number" ]; then',
+                "  state=CLOSED",
+                '  number=$(gh issue list --state closed --limit 1000 --json number,title,author '
+                '--jq ".[] | select(.title == $title_json) | .number" | head -1)',
+                "fi",
+                'if [ -z "$number" ]; then',
+                "  printf 'no issue\\n'",
+                "  exit 0",
+                "fi",
+                'body=$(gh issue view "$number" --json body --jq \'.body\') || exit 1',
+                'comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$number/comments" '
+                '--jq \'.[] | select(.user.login == "github-actions[bot]") | .body\') || exit 1',
+                check_workflows.ISSUE_LAST_RUN,
+                'if [ -n "$resolved" ] && { [ -z "$reported" ] || '
+                '[ "$resolved" -gt "$reported" ]; }; then',
+                '  if [ "$state" = OPEN ]; then',
+                "    printf 'resolution %s closes issue #%s\\n' \"$resolved\" \"$number\"",
+                '    gh issue close "$number"',
                 "  else",
-                '    close_comment=$(printf \'%s\\n\\n<!-- resolution: %s -->\' "Verifying $RELEASE_TAG passes again" "$run_url")',
-                '    gh issue close "$number" --comment "$close_comment"',
-                # A read and a close are two calls, so the fixture puts back a report
-                # that landed between them, as the shipped step does.
-                "    " + check_workflows.ISSUE_READ_AFTER_CLOSE,
-                "    " + check_workflows.ISSUE_NEWER_REPORT,
-                '      gh issue reopen "$number"',
-                '      gh issue comment "$number" --body "Run $reported reported while '
-                'this pass was closing it, so it is open again."',
-                "    fi",
+                "    printf 'issue #%s stays closed\\n' \"$number\"",
                 "  fi",
+                'elif [ -n "$reported" ] && { [ -z "$resolved" ] || '
+                '[ "$reported" -gt "$resolved" ]; }; then',
+                '  if [ "$state" = CLOSED ]; then',
+                "    printf 'failure %s reopens issue #%s\\n' \"$reported\" \"$number\"",
+                '    gh issue reopen "$number"',
+                "  else",
+                "    printf 'issue #%s stays open\\n' \"$number\"",
+                "  fi",
+                "else",
+                "  printf 'issue #%s has no newer report\\n' \"$number\"",
                 "fi",
             ]
         )
@@ -1898,7 +1904,35 @@ class VerifyReportRule(unittest.TestCase):
             ],
         }
 
-    def workflow(self, filing=None, closing=None, drill=None, inputs=None, **fields):
+    def reconcile_job(self):
+        return {
+            "needs": ["report"],
+            "if": "always()",
+            "concurrency": {
+                "group": "verify-release-reconcile-${{ github.event.release.tag_name || inputs.tag }}",
+                "cancel-in-progress": False,
+            },
+            "permissions": {"contents": "read", "issues": "write"},
+            "env": {
+                "RELEASE_TAG": "${{ github.event.release.tag_name || inputs.tag }}",
+                "AUDIT_ISSUE": "Verify release: a published release failed verification "
+                "(${{ github.event.release.tag_name || inputs.tag }})",
+            },
+            "steps": [
+                {
+                    "name": "Reconcile the issue state with the recorded runs",
+                    "env": {
+                        "GH_TOKEN": check_workflows.AUDIT_TOKEN,
+                        "GH_REPO": check_workflows.REPO_CONTEXT,
+                    },
+                    "run": self.reconcile(),
+                }
+            ],
+        }
+
+    def workflow(
+        self, filing=None, closing=None, drill=None, inputs=None, reconcile=None, **fields
+    ):
         report = self.reporter(filing, closing)
         report.update(fields)
         if inputs is None:
@@ -1908,12 +1942,16 @@ class VerifyReportRule(unittest.TestCase):
             "if": "${{ inputs.simulate_failure }}",
             "run": self.drill() if drill is None else drill,
         }
+        reconcile_job = self.reconcile_job()
+        if reconcile is not None:
+            reconcile_job["steps"][0]["run"] = reconcile
         return {
             "on": {"workflow_dispatch": {"inputs": inputs}},
             "jobs": {
                 "verify": {"steps": [drill_step]},
                 "verify-windows": {"steps": []},
                 "report": report,
+                "reconcile": reconcile_job,
             },
         }
 
@@ -2068,88 +2106,6 @@ class VerifyReportRule(unittest.TestCase):
             "prints no line when its lookup finds nothing",
         )
 
-    def test_a_report_that_never_reopens_a_closed_issue_fails(self):
-        # A pass can close the issue between the lookup and this step's comment, and the
-        # report would sit on a closed issue nobody reads.
-        block = (
-            "\n  "
-            + check_workflows.ISSUE_REPORTED_STATE
-            + "\n  "
-            + check_workflows.ISSUE_REPORTED_CLOSED
-            + "\n    "
-            + check_workflows.ISSUE_REPORTER_COMMENTS
-            + "\n    "
-            + check_workflows.ISSUE_REPORTER_RESOLVED
-            + "\n    "
-            + check_workflows.ISSUE_REPORTER_NEWER_RESOLUTION
-            + "\n      printf 'a newer pass already resolved this issue\\n'"
-            + "\n    else\n      gh issue reopen \"$number\""
-            + "\n      " + check_workflows.ISSUE_REPORTER_COMMENTS
-            + "\n      " + check_workflows.ISSUE_REPORTER_RESOLVED
-            + "\n      " + check_workflows.ISSUE_REPORTER_NEWER_RESOLUTION
-            + '\n        gh issue close "$number"'
-            + "\n      else\n        printf 'a newer pass already resolved this issue\\n'"
-            + "\n      fi\n    fi\n  fi"
-        )
-        script = self.filing().replace(block, "", 1)
-        self.assertNotIn(check_workflows.ISSUE_REPORTED_STATE, script)
-        self.assert_fails(
-            self.workflow(filing=script),
-            "does not read the issue's state after its comment",
-        )
-
-    def test_a_report_that_reads_the_state_before_commenting_fails(self):
-        # The state the lookup saw is not the one the comment lands on: read before the
-        # comment, the test always finds the issue open.
-        lines = self.filing().splitlines()
-        at = lines.index("  " + check_workflows.ISSUE_REPORTED_STATE)
-        end = lines.index("  fi", at) + 1
-        block = lines[at:end]
-        del lines[at:end]
-        comment = lines.index('  gh issue comment "$number" --body-file verify-report-issue.md')
-        lines[comment:comment] = block
-        script = "\n".join(lines)
-        self.assertLess(
-            script.index(check_workflows.ISSUE_REPORTED_STATE),
-            script.index(check_workflows.ISSUE_COMMENT),
-        )
-        self.assert_fails(
-            self.workflow(filing=script),
-            "does not read the issue's state after its comment",
-        )
-
-    def test_a_report_that_ignores_a_newer_resolution_fails(self):
-        script = self.filing().replace(
-            check_workflows.ISSUE_REPORTER_RESOLVED + "\n", ""
-        )
-        self.assert_fails(
-            self.workflow(filing=script),
-            "without reading whether a newer passing run resolved it",
-        )
-
-    def test_a_report_whose_resolution_read_cannot_fail_fails(self):
-        # A failed history request must stop the step, not look like an empty history
-        # and reopen an issue a newer passing run resolved.
-        script = self.filing().replace(
-            check_workflows.ISSUE_REPORTER_COMMENTS,
-            check_workflows.ISSUE_REPORTER_COMMENTS + " || true",
-        )
-        self.assert_fails(
-            self.workflow(filing=script),
-            "does not read the resolution history in a request whose failure stops",
-        )
-
-    def test_a_report_that_reopens_without_the_resolution_guard_fails(self):
-        # Keeping the resolution read but reopening unconditionally within the CLOSED
-        # branch lets a delayed failure undo a newer recovery.
-        script = self.filing().replace(
-            check_workflows.ISSUE_REPORTER_NEWER_RESOLUTION,
-            "if true; then",
-        )
-        self.assert_fails(
-            self.workflow(filing=script),
-            "does not gate its reopen on the newer-resolution comparison",
-        )
     def test_a_report_that_prints_the_miss_line_before_the_lookup_fails(self):
         # The line tests `$number`, so one placed above the lookup always reads an empty
         # value: it says the title was missing when the listing was never asked.
@@ -2170,12 +2126,23 @@ class VerifyReportRule(unittest.TestCase):
             self.workflow(filing=script), "without capping it"
         )
 
-    def test_a_workflow_with_no_closer_fails(self):
+    def test_a_reporter_that_changes_issue_state_fails(self):
+        script = self.filing().replace(
+            '  gh issue comment "$number" --body-file verify-report-issue.md',
+            '  gh issue comment "$number" --body-file verify-report-issue.md\n'
+            '  gh issue reopen "$number"',
+            1,
+        )
+        self.assert_fails(
+            self.workflow(filing=script), "changes issue state itself"
+        )
+
+    def test_a_workflow_with_no_record_step_fails(self):
         data = self.workflow()
         del data["jobs"]["report"]["steps"][1]
-        self.assert_fails(data, "never closes the report issue")
+        self.assert_fails(data, "records no passing verification")
 
-    def test_a_closer_without_a_result_guard_fails(self):
+    def test_a_record_step_without_a_result_guard_fails(self):
         data = self.workflow()
         data["jobs"]["report"]["steps"][1].pop("if")
         self.assert_fails(
@@ -2183,150 +2150,7 @@ class VerifyReportRule(unittest.TestCase):
             "never reads 'needs.verify.result', 'needs.verify-windows.result'",
         )
 
-    def test_a_closer_without_the_newest_run_read_fails(self):
-        closing = self.closing().replace(check_workflows.ISSUE_LAST_RUN + "\n", "")
-        self.assert_fails(
-            self.workflow(closing=closing), "does not read the newest run"
-        )
-
-    def test_a_closer_without_a_resolution_marker_fails(self):
-        closing = self.closing().replace("<!-- resolution: %s -->", "closed")
-        self.assert_fails(
-            self.workflow(closing=closing), "writes no resolution marker"
-        )
-
-    def test_a_closer_without_an_id_of_its_own_fails(self):
-        closing = self.closing().replace(check_workflows.ISSUE_RUN_ID + "\n", "")
-        self.assert_fails(
-            self.workflow(closing=closing), "compares the newest report with no id"
-        )
-
-    def test_a_closer_that_never_compares_the_run_fails(self):
-        closing = self.closing().replace(
-            check_workflows.ISSUE_NEWER_REPORT, "if true; then"
-        )
-        self.assert_fails(
-            self.workflow(closing=closing), "without comparing that run"
-        )
-
-    def test_a_closer_that_never_calls_the_read_fails(self):
-        # The read is a function; a closer that defines it and never calls it compares a
-        # value it never read, and closes over the report a newer run wrote.
-        closing = self.closing().replace(
-            "  " + check_workflows.ISSUE_READ_RUNS + "\n", ""
-        )
-        self.assert_fails(
-            self.workflow(closing=closing),
-            "without calling the read of the newest run",
-        )
-
-    def test_a_closer_that_compares_any_number_fails(self):
-        # The id comes from text anyone can write on the issue. `-gt` compares 64-bit
-        # integers and errors on a value past them, and a test that errors is false, so
-        # the guard takes its close branch: one comment naming a 20-digit number would
-        # close the report a newer failure wrote.
-        closing = self.closing().replace(check_workflows.ISSUE_REPORTED_RANGE + " ", "", 1)
-        self.assert_fails(self.workflow(closing=closing), "past its integer range")
-
-    def test_a_closer_that_counts_passing_run_urls_fails(self):
-        # A passing run's close comment names that run URL too. A read that scans every
-        # run URL treats a newer passing run as a failure report and reopens the issue,
-        # so the read keeps only text inside the failure-report marker.
-        closing = self.closing().replace(
-            "/" + check_workflows.ISSUE_REPORT_MARKER + "/", "", 1
-        )
-        self.assertNotIn(check_workflows.ISSUE_REPORT_MARKER, closing)
-        self.assert_fails(
-            self.workflow(closing=closing),
-            "only the failure-report marker",
-        )
-
-    def test_a_closer_that_ignores_successful_resolutions_fails(self):
-        # A closer that reads only failure markers can reopen an issue a newer passing run
-        # already resolved; the read keeps resolutions separately and compares them.
-        closing = self.closing().replace(
-            check_workflows.ISSUE_LAST_RUN,
-            check_workflows.ISSUE_LAST_RUN.split("; resolved=", 1)[0],
-        )
-        self.assert_fails(
-            self.workflow(closing=closing),
-            "without also reading successful resolutions",
-        )
-
-    def test_a_closer_that_never_reads_again_after_closing_fails(self):
-        # The read before the close cannot see a report written after it, and GitHub has no
-        # close conditional on what that read saw, so the step reads again after closing.
-        # Without the second read a newer report stays closed and nothing puts it back.
-        closing = self.closing().replace(
-            "\n    " + check_workflows.ISSUE_READ_AFTER_CLOSE, "", 1
-        )
-        self.assert_fails(
-            self.workflow(closing=closing),
-            "closes an issue without reading the newest run again after the close",
-        )
-
-    def test_a_report_that_does_not_reread_resolution_history_after_reopen_fails(self):
-        script = self.filing()
-        marker = '      gh issue reopen "$number"\n'
-        at = script.index(marker) + len(marker)
-        block = (
-            "      " + check_workflows.ISSUE_REPORTER_COMMENTS + "\n"
-            "      " + check_workflows.ISSUE_REPORTER_RESOLVED + "\n"
-            "      " + check_workflows.ISSUE_REPORTER_NEWER_RESOLUTION + "\n"
-        )
-        script = script[:at] + script[at:].replace(block, "", 1)
-        self.assert_fails(
-            self.workflow(filing=script),
-            "does not read the resolution history again after reopening and close the "
-            "issue back",
-        )
-
-    def test_a_report_that_does_not_close_back_after_reopen_fails(self):
-        script = self.filing().replace('        gh issue close "$number"\n', '        true\n', 1)
-        self.assert_fails(
-            self.workflow(filing=script),
-            "does not read the resolution history again after reopening and close the "
-            "issue back",
-        )
-
-    def test_a_closer_without_the_post_close_retry_fails(self):
-        helper = "\n".join(check_workflows.ISSUE_READ_AFTER_CLOSE_LINES) + "\n"
-        closing = self.closing().replace(helper, "", 1)
-        self.assert_fails(
-            self.workflow(closing=closing),
-            "does not retry the read after closing",
-        )
-
-    def test_a_closer_that_does_not_fail_on_a_failed_read_fails(self):
-        closing = self.closing().replace(".body') || return 1", ".body')", 1)
-        self.assert_fails(
-            self.workflow(closing=closing),
-            "reads the issue after closing through a helper that does not return "
-            "failure",
-        )
-
-    def test_a_closer_without_the_closed_issue_resolution_fails(self):
-        closing = self.closing().replace("--state closed", "--state open", 1)
-        self.assert_fails(
-            self.workflow(closing=closing),
-            "records no tag-scoped resolution",
-        )
-
-    def test_a_commented_out_first_read_fails(self):
-        closing = self.closing().replace(
-            'if [ -n "$number" ]; then\n  read_runs "$number"\n',
-            'if [ -n "$number" ]; then\n  # read_runs "$number"\n',
-            1,
-        )
-        self.assert_fails(
-            self.workflow(closing=closing),
-            "closes the issue without calling the read of the newest run after the "
-            "lookup",
-        )
-
-    def test_a_closer_guarded_by_success_fails(self):
-        # The same mistake from the other side: `success()` is green under `always()`, so
-        # the closer closes the report of a verification that just failed.
+    def test_a_record_step_guarded_by_success_fails(self):
         data = self.workflow()
         data["jobs"]["report"]["steps"][1]["if"] = "success()"
         self.assert_fails(
@@ -2334,10 +2158,109 @@ class VerifyReportRule(unittest.TestCase):
             "never reads 'needs.verify.result', 'needs.verify-windows.result'",
         )
 
-    def test_a_closer_without_pipefail_fails(self):
+    def test_a_record_step_without_a_resolution_marker_fails(self):
+        closing = self.closing().replace("<!-- resolution: %s -->", "closed")
+        self.assert_fails(
+            self.workflow(closing=closing), "records no passing verification"
+        )
+
+    def test_a_record_step_without_the_closed_issue_resolution_fails(self):
+        closing = self.closing().replace("--state closed", "--state open", 1)
+        self.assert_fails(
+            self.workflow(closing=closing),
+            "does not also record the resolution on a closed tag issue",
+        )
+
+    def test_a_record_step_without_pipefail_fails(self):
         script = self.closing().replace("set -o pipefail\n", "")
         self.assert_fails(
             self.workflow(closing=script), "does not run under `set -o pipefail`"
+        )
+
+    def test_a_record_step_that_changes_issue_state_fails(self):
+        closing = self.closing().replace(
+            "fi\n", "fi\ngh issue close \"$number\"\n", 1
+        )
+        self.assert_fails(
+            self.workflow(closing=closing), "changes issue state itself"
+        )
+
+    def test_a_workflow_with_no_reconcile_job_fails(self):
+        data = self.workflow()
+        del data["jobs"]["reconcile"]
+        self.assert_fails(data, "never reconciles the report issue's state")
+
+    def test_a_reconcile_job_without_concurrency_fails(self):
+        data = self.workflow()
+        data["jobs"]["reconcile"].pop("concurrency")
+        self.assert_fails(data, "has no concurrency group")
+
+    def test_a_reconcile_group_keyed_on_run_id_fails(self):
+        data = self.workflow()
+        data["jobs"]["reconcile"]["concurrency"]["group"] = (
+            "verify-release-reconcile-${{ github.run_id }}"
+        )
+        self.assert_fails(data, "must serialize per tag")
+
+    def test_a_reconcile_job_that_cancels_in_progress_fails(self):
+        data = self.workflow()
+        data["jobs"]["reconcile"]["concurrency"]["cancel-in-progress"] = True
+        self.assert_fails(data, "does not set `cancel-in-progress: false`")
+
+    def test_a_reconcile_job_without_issues_write_fails(self):
+        data = self.workflow()
+        data["jobs"]["reconcile"]["permissions"].pop("issues")
+        self.assert_fails(data, "does not grant `issues: write`")
+
+    def test_a_reconcile_step_that_does_not_fail_on_a_failed_read_fails(self):
+        reconcile = self.reconcile().replace(".body') || exit 1", ".body')", 1)
+        self.assert_fails(
+            self.workflow(reconcile=reconcile),
+            "failed body or comments read",
+        )
+
+    def test_a_reconcile_step_without_the_newest_run_read_fails(self):
+        reconcile = self.reconcile().replace(
+            check_workflows.ISSUE_LAST_RUN + "\n", ""
+        )
+        self.assert_fails(
+            self.workflow(reconcile=reconcile), "ISSUE_LAST_RUN"
+        )
+
+    def test_a_reconcile_step_without_a_close_fails(self):
+        reconcile = self.reconcile().replace(
+            '    gh issue close "$number"\n', "    true\n", 1
+        )
+        self.assert_fails(
+            self.workflow(reconcile=reconcile),
+            "does not close the open issue in the newer resolution branch",
+        )
+
+    def test_a_reconcile_step_without_a_reopen_fails(self):
+        reconcile = self.reconcile().replace(
+            '    gh issue reopen "$number"\n', "    true\n", 1
+        )
+        self.assert_fails(
+            self.workflow(reconcile=reconcile),
+            "does not reopen the closed issue in the newer failure branch",
+        )
+
+    def test_a_reconcile_step_without_the_open_state_guard_fails(self):
+        reconcile = self.reconcile().replace(
+            '  if [ "$state" = OPEN ]; then', "  if true; then", 1
+        )
+        self.assert_fails(
+            self.workflow(reconcile=reconcile),
+            "does not close an open issue only when a resolution is newer",
+        )
+
+    def test_a_reconcile_step_without_the_closed_state_guard_fails(self):
+        reconcile = self.reconcile().replace(
+            '  if [ "$state" = CLOSED ]; then', "  if true; then", 1
+        )
+        self.assert_fails(
+            self.workflow(reconcile=reconcile),
+            "does not reopen a closed issue only when a failure is newer",
         )
 
     def test_a_missing_tag_input_fails(self):
@@ -4628,11 +4551,17 @@ gh() {
         import yaml
 
         path = TOOL.parent.parent / ".github/workflows/verify-release.yml"
-        report = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["report"]
+        jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+        report = jobs["report"]
         cls.title = report["env"]["AUDIT_ISSUE"].replace(
             "${{ github.event.release.tag_name || inputs.tag }}", cls.TAG
         )
-        cls.steps = {step["name"]: step["run"] for step in report["steps"] if "run" in step}
+        cls.steps = {
+            step["name"]: step["run"]
+            for job in (report, jobs["reconcile"])
+            for step in job["steps"]
+            if "run" in step
+        }
 
     def issue(self, number=42, login="app/github-actions", title=None):
         return {
@@ -4657,7 +4586,8 @@ gh() {
     ):
         name = {
             "report": "File the failure against the tag",
-            "close": "Close the issue when the release verifies",
+            "record": "Record the passing verification against the tag",
+            "reconcile": "Reconcile the issue state with the recorded runs",
         }[action]
         expressions = {
             "github.run_id": self.RUN_ID if run_id is None else run_id,
@@ -4774,11 +4704,11 @@ gh() {
         self.assertIn(self.title.replace("##[", "##%5B"), diagnostic)
         self.assertEqual(action, "create: --title")
         self.assertEqual(title, f"title: {self.title}")
-        self.assertEqual(self.output("close", issues=[other_tag]), "")
+        self.assertEqual(self.output("record", issues=[other_tag]), "")
 
     def test_closer_skips_an_issue_with_the_right_title_but_the_wrong_author(self):
         self.assertEqual(
-            self.output("close", issues=[self.issue(login="example-github-actions")]), ""
+            self.output("record", issues=[self.issue(login="example-github-actions")]), ""
         )
 
     def test_failed_diagnostic_still_files_and_explains_the_list_error(self):
@@ -4791,8 +4721,11 @@ gh() {
 
     def test_failed_reads_prevent_issue_mutation(self):
         for action, read in (
-            ("report", "lookup"), ("close", "lookup"),
-            ("close", "body"), ("close", "comments"),
+            ("report", "lookup"),
+            ("record", "lookup"),
+            ("reconcile", "lookup"),
+            ("reconcile", "body"),
+            ("reconcile", "comments"),
         ):
             with self.subTest(action=action, read=read):
                 result = self.execute(action, fail_read=read)
@@ -4800,183 +4733,178 @@ gh() {
                 self.assertEqual(result.returncode, expected, result.stderr)
                 self.assertEqual(result.stdout, "")
 
-    def test_newest_app_comment_can_keep_issue_open_even_on_a_later_page(self):
+    def test_reconcile_keeps_an_open_issue_open_for_a_newer_failure_on_a_later_page(self):
         for login in self.APP_LOGINS:
             with self.subTest(login=login):
                 pages = [
                     [(login, self.report("101"))],
                     [(login, self.report("999999999999999999")), (login, self.report("99"))],
                 ]
-                result = self.output("close", body=self.report("102"), pages=pages)
+                result = self.output("reconcile", body=self.report("102"), pages=pages)
                 self.assertEqual(
                     result,
-                    "run 999999999999999999 reported on issue #42 after this pass "
-                    "started, so the report stays open\n",
+                    "issue #42 stays open: failure 999999999999999999 is newer "
+                    "than resolution none\n",
                 )
 
     def test_invalid_ids_do_not_mask_a_newer_valid_run_in_the_issue_body(self):
         invalid = ("99999999999999999999", "9999999999999999999", "0103", "0", "")
         pages = [[("app/github-actions", self.report(value)) for value in invalid]]
-        result = self.output("close", body=self.report("101"), pages=pages)
+        result = self.output("reconcile", body=self.report("101"), pages=pages)
         self.assertEqual(
             result,
-            "run 101 reported on issue #42 after this pass started, so the report stays open\n",
+            "issue #42 stays open: failure 101 is newer than resolution none\n",
         )
 
-    def test_same_older_or_missing_run_closes_despite_newer_participant_comments(self):
+    def test_newer_resolution_closes_an_open_issue(self):
         pages = [[
-            ("example-github-actions", self.report("999")),
-            ("contributor", self.report("998")),
+            ("app/github-actions", self.report("101")),
+            ("app/github-actions", self.resolution("102")),
         ]]
-        for body in (self.report("100"), self.report("99"), "No run was linked"):
-            with self.subTest(body=body):
-                self.assertEqual(self.output("close", body=body, pages=pages), "close: 42\n")
+        result = self.output("reconcile", body=self.report("99"), pages=pages)
+        self.assertEqual(
+            result,
+            "run 100 closes issue #42: resolution 102 is newer than failure 101\n"
+            "close: 42\n",
+        )
 
-    def test_a_newer_passing_comment_does_not_keep_the_issue_open(self):
-        # A later passing run closes the same issue with a comment that names its run.
-        # Only a failure report may keep or reopen the issue, so that comment is ignored.
+    def test_a_passing_comment_without_the_resolution_marker_changes_nothing(self):
         pages = [[("app/github-actions", self.passing("200"))]]
-        result = self.output("close", body=self.report("99"), pages=pages)
-        self.assertEqual(result, "close: 42\n")
-
-    def test_a_passing_comment_after_the_close_does_not_reopen_the_issue(self):
-        late = [[("app/github-actions", self.passing("200"))]]
-        result = self.output("close", body=self.report("99"), late_pages=late)
-        self.assertEqual(result, "close: 42\n")
-
-    def test_a_failure_report_after_the_close_reopens_the_issue(self):
-        late = [[("app/github-actions", self.report("200"))]]
-        result = self.output("close", body=self.report("99"), late_pages=late)
-        self.assertEqual(result, "close: 42\nreopen: 42\ncomment: 42\n")
-
-    def test_a_retried_post_close_read_succeeds_without_reopening(self):
         result = self.output(
-            "close", body=self.report("99"), fail_after_close="once"
+            "reconcile",
+            issues=[],
+            closed_issues=[self.issue()],
+            pages=pages,
         )
-        self.assertEqual(result, "close: 42\n")
-
-    def test_a_failed_post_close_read_reopens_and_reports_the_failure(self):
-        result = self.execute(
-            "close", body=self.report("99"), fail_after_close="body"
-        )
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(result.stdout, "close: 42\nreopen: 42\ncomment: 42\n")
-        self.assertIn(
-            "could not read this issue after closing it", result.comment_body
+        self.assertEqual(
+            result, "issue #42 has no newer failure or resolution to apply\n"
         )
 
     def test_an_unmarked_run_url_does_not_count_as_a_failure_report(self):
         result = self.output(
-            "close",
+            "reconcile",
+            issues=[],
+            closed_issues=[self.issue()],
             body="actions/runs/200",
             pages=[[("app/github-actions", "actions/runs/201")]],
         )
-        self.assertEqual(result, "close: 42\n")
+        self.assertEqual(
+            result, "issue #42 has no newer failure or resolution to apply\n"
+        )
 
-    def test_newer_resolution_supersedes_a_newer_failure_report(self):
-        # Pass 100 closes while a failure 101 and a resolution 102 land. The resolution
-        # is newer, so the second read does not reopen the issue over failure 101.
-        late = [[
-            ("app/github-actions", self.report("101")),
-            ("app/github-actions", self.resolution("102")),
-        ]]
-        result = self.output("close", body=self.report("99"), late_pages=late)
-        self.assertEqual(result, "close: 42\n")
-
-    def test_resolution_older_than_a_newer_failure_still_reopens(self):
-        late = [[
+    def test_resolution_older_than_a_newer_failure_reopens_a_closed_issue(self):
+        pages = [[
             ("app/github-actions", self.resolution("98")),
             ("app/github-actions", self.report("101")),
         ]]
-        result = self.output("close", body=self.report("99"), late_pages=late)
-        self.assertEqual(result, "close: 42\nreopen: 42\ncomment: 42\n")
-
-    def test_failed_resolution_read_does_not_reopen_a_closed_issue(self):
-        # A failed history request must stop the reporter, not read as an empty history.
-        result = self.execute(
-            "report", state="CLOSED", fail_read="comments"
+        result = self.output(
+            "reconcile",
+            issues=[],
+            closed_issues=[self.issue()],
+            body=self.report("99"),
+            pages=pages,
         )
-        self.assertEqual(result.returncode, 9, result.stderr)
-        self.assertEqual(result.stdout, "comment: 42\n")
+        self.assertEqual(
+            result,
+            "run 100 reopens issue #42: failure 101 is newer than resolution 98\n"
+            "reopen: 42\n",
+        )
 
     def test_newer_resolution_keeps_a_closed_issue_closed(self):
         pages = [[("app/github-actions", self.resolution("102"))]]
+        result = self.output(
+            "reconcile",
+            issues=[],
+            closed_issues=[self.issue()],
+            body=self.report("101"),
+            pages=pages,
+        )
         self.assertEqual(
-            self.output("report", state="CLOSED", pages=pages),
-            "comment: 42\n"
-            "run 102 already resolved issue #42 after this failure started, so it "
-            "stays closed\n",
+            result, "issue #42 stays closed: resolution 102 is newer than failure 101\n"
         )
 
-    def test_reporter_reopens_a_closed_issue_when_its_run_is_newer(self):
-        pages = [[("app/github-actions", self.resolution("98"))]]
+    def test_a_newer_pass_stays_closed_when_an_older_reconcile_runs_after_it(self):
+        # Pass 102 records its resolution while pass 100 waits to reconcile. The
+        # per-tag concurrency group runs pass 100 after pass 102, and every reconcile
+        # reads the recorded history fresh: no stale snapshot can reopen the issue that
+        # pass 102 closed.
+        pages = [[
+            ("app/github-actions", self.report("101")),
+            ("app/github-actions", self.resolution("102")),
+        ]]
+        first = self.output("reconcile", body=self.report("99"), pages=pages)
         self.assertEqual(
-            self.output("report", state="CLOSED", pages=pages),
-            "comment: 42\nreopen: 42\n"
-            "run 100 reported on issue #42 as a pass closed it, so it is open again\n",
+            first,
+            "run 100 closes issue #42: resolution 102 is newer than failure 101\n"
+            "close: 42\n",
         )
-
-    def test_reporter_closes_back_when_a_newer_resolution_lands_during_reopen(self):
-        old = [[("app/github-actions", self.resolution("98"))]]
-        late = [[("app/github-actions", self.resolution("102"))]]
+        queued_older = self.output(
+            "reconcile",
+            issues=[],
+            closed_issues=[self.issue()],
+            body=self.report("99"),
+            pages=pages,
+        )
         self.assertEqual(
-            self.output("report", state="CLOSED", pages=old, late_pages=late),
-            "comment: 42\nreopen: 42\nclose: 42\n"
-            "run 102 already resolved issue #42 after this failure started, so it "
-            "stays closed\n",
+            queued_older,
+            "issue #42 stays closed: resolution 102 is newer than failure 101\n",
         )
+        self.assertNotIn("reopen:", queued_older)
 
-    def test_closer_records_resolution_on_closed_issue_when_no_issue_is_open(self):
+    def test_record_writes_resolution_on_an_open_issue(self):
+        result = self.execute("record")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "comment: 42\n")
+        self.assertIn(self.resolution(self.RUN_ID), result.comment_body)
+        self.assertIn(self.TAG, result.comment_body)
+
+    def test_record_records_resolution_on_closed_issue_when_no_issue_is_open(self):
         result = self.execute(
-            "close", issues=[], closed_issues=[self.issue()]
+            "record", issues=[], closed_issues=[self.issue()]
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "comment: 42\n")
         self.assertIn(self.resolution(self.RUN_ID), result.comment_body)
         self.assertIn(self.TAG, result.comment_body)
 
-    def test_closer_writes_the_resolution_marker_the_reporter_reads(self):
-        closed = self.execute("close", body=self.report("99"))
-        self.assertEqual(closed.returncode, 0, closed.stderr)
-        self.assertEqual(closed.stdout, "close: 42\n")
-        self.assertIn(self.resolution(self.RUN_ID), closed.close_comment)
-        # Use the shipped closer's own comment as the resolution a later failure sees.
-        pages = [[("app/github-actions", closed.close_comment)]]
-        late = self.execute(
-            "report",
-            state="CLOSED",
+    def test_record_writes_the_resolution_marker_the_reconcile_reads(self):
+        recorded = self.execute("record")
+        self.assertEqual(recorded.returncode, 0, recorded.stderr)
+        self.assertEqual(recorded.stdout, "comment: 42\n")
+        pages = [[("app/github-actions", recorded.comment_body)]]
+        reconciled = self.execute(
+            "reconcile",
+            issues=[],
+            closed_issues=[self.issue()],
+            body=self.report("99"),
             pages=pages,
             run_id="101",
         )
-        self.assertEqual(late.returncode, 0, late.stderr)
+        self.assertEqual(reconciled.returncode, 0, reconciled.stderr)
         self.assertEqual(
-            late.stdout,
-            "comment: 42\nreopen: 42\n"
-            "run 101 reported on issue #42 as a pass closed it, so it is open again\n",
+            reconciled.stdout,
+            "issue #42 stays closed: resolution 100 is newer than failure 99\n",
         )
 
-    def test_an_unmarked_legacy_body_report_keeps_the_issue_open(self):
+    def test_an_unmarked_legacy_body_report_reopens_a_closed_issue(self):
         body = (
             "The pin audit failed on run "
             "https://github.com/example/repo/actions/runs/101: "
             "1 pin(s) could not be confirmed."
         )
-        result = self.output("close", body=body)
+        result = self.output(
+            "reconcile",
+            issues=[],
+            closed_issues=[self.issue()],
+            body=body,
+        )
         self.assertEqual(
             result,
-            "run 101 reported on issue #42 after this pass started, so the report "
-            "stays open\n",
+            "run 100 reopens issue #42: failure 101 is newer than resolution none\n"
+            "reopen: 42\n",
         )
 
-    def test_an_unmarked_legacy_older_body_report_still_closes(self):
-        body = (
-            "The pin audit failed on run "
-            "https://github.com/example/repo/actions/runs/99: "
-            "1 pin(s) could not be confirmed."
-        )
-        self.assertEqual(self.output("close", body=body), "close: 42\n")
-
-    def test_an_unmarked_legacy_failure_comment_keeps_the_issue_open(self):
+    def test_an_unmarked_legacy_failure_comment_reopens_a_closed_issue(self):
         for comment in (
             "The key audit failed on run "
             "https://github.com/example/repo/actions/runs/101: "
@@ -4986,22 +4914,34 @@ gh() {
         ):
             with self.subTest(comment=comment):
                 pages = [[("app/github-actions", comment)]]
-                result = self.output("close", body=self.report("99"), pages=pages)
+                result = self.output(
+                    "reconcile",
+                    issues=[],
+                    closed_issues=[self.issue()],
+                    pages=pages,
+                )
                 self.assertEqual(
                     result,
-                    "run 101 reported on issue #42 after this pass started, so the "
-                    "report stays open\n",
+                    "run 100 reopens issue #42: failure 101 is newer than "
+                    "resolution none\nreopen: 42\n",
                 )
 
-    def test_a_participant_legacy_failure_comment_does_not_keep_the_issue_open(self):
+    def test_a_participant_legacy_failure_comment_changes_nothing(self):
         comment = (
             "The key audit failed on run "
             "https://github.com/example/repo/actions/runs/101: "
             "1 difference(s) between the schema and the rule."
         )
         pages = [[("contributor", comment)]]
-        result = self.output("close", body=self.report("99"), pages=pages)
-        self.assertEqual(result, "close: 42\n")
+        result = self.output(
+            "reconcile",
+            issues=[],
+            closed_issues=[self.issue()],
+            pages=pages,
+        )
+        self.assertEqual(
+            result, "issue #42 has no newer failure or resolution to apply\n"
+        )
 
 
 class MainHealthMissLineRule(unittest.TestCase):
