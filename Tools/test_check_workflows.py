@@ -1945,7 +1945,7 @@ class VerifyReportRule(unittest.TestCase):
     def reconcile_job(self):
         return {
             "needs": ["report"],
-            "if": "always()",
+            "if": "success()",
             "concurrency": {
                 "group": check_workflows.RECONCILE_GROUP,
                 "cancel-in-progress": False,
@@ -2232,6 +2232,22 @@ class VerifyReportRule(unittest.TestCase):
         data = self.workflow()
         data["jobs"]["reconcile"].pop("concurrency")
         self.assert_fails(data, "has no concurrency group")
+
+    def test_a_reconcile_job_that_can_run_after_a_failed_report_fails(self):
+        for guard in (
+            "always()",
+            "${{ always() }}",
+            "failure()",
+            "success() || failure()",
+        ):
+            with self.subTest(guard=guard):
+                check_workflows.problems.clear()
+                data = self.workflow()
+                data["jobs"]["reconcile"]["if"] = guard
+                self.assert_fails(
+                    data,
+                    "must run only after report job 'report' succeeds",
+                )
 
     def test_a_reconcile_group_keyed_on_run_id_fails(self):
         data = self.workflow()
@@ -3066,9 +3082,7 @@ class ScheduledAuditRule:
         if closer is not False:
             steps.append(self.closer() if closer is True else closer)
         job = {"runs-on": "ubuntu-latest", "steps": steps}
-        serial_group = check_workflows.ISSUE_BODY_JOB_GROUPS.get(
-            self.AUDIT["workflow"]
-        )
+        serial_group = check_workflows.issue_body_group(self.AUDIT)
         if serial_group is not None:
             job["concurrency"] = {
                 "group": serial_group,
@@ -3126,8 +3140,8 @@ class ScheduledAuditRule:
         self.assertEqual(self.failures(data), [])
 
     def serial_group(self):
-        """The audit's fixed group; skip when this audit has no shared issue body."""
-        group = check_workflows.ISSUE_BODY_JOB_GROUPS.get(self.AUDIT["workflow"])
+        """The audit's serialized group; skip when this audit has no shared issue body."""
+        group = check_workflows.issue_body_group(self.AUDIT)
         if group is None:
             self.skipTest("this audit does not replace a shared issue body")
         return group
@@ -3155,6 +3169,24 @@ class ScheduledAuditRule:
         data = self.workflow(env=self.token())
         del data["jobs"]["audit"]["concurrency"]["cancel-in-progress"]
         self.assert_fails(data, "does not set `cancel-in-progress: false`")
+
+    def test_an_issue_body_audit_keeps_drills_out_of_the_real_group(self):
+        self.serial_group()
+        base = check_workflows.ISSUE_BODY_JOB_GROUPS[self.AUDIT["workflow"]]
+        data = self.workflow(env=self.token())
+        data["jobs"]["audit"]["concurrency"]["group"] = base
+        self.assert_fails(data, "a drill can replace a waiting real audit")
+
+    def test_an_issue_body_audit_group_names_every_drill_input(self):
+        group = self.serial_group()
+        for name in self.drill_inputs():
+            with self.subTest(drill=name):
+                check_workflows.problems.clear()
+                data = self.workflow(env=self.token())
+                data["jobs"]["audit"]["concurrency"]["group"] = group.replace(
+                    f"inputs.{name}", "inputs.another_drill"
+                )
+                self.assert_fails(data, "a drill can replace a waiting real audit")
 
     def test_missing_file_fails(self):
         problems = self.failures(None)

@@ -378,12 +378,15 @@ jobs:
   # job is the only writer of issue state, serialized per tag: GitHub keeps one running
   # and one pending job per group, and replacing a pending reconcile job loses no report
   # because every report and resolution is already recorded on the issue and the newest
-  # reconcile reads the whole history. The top-level group stays per run so verification
-  # and report runs are never replaced while they wait.
+  # reconcile reads the whole history. It runs only when the report job succeeds: if a
+  # failure report could not be saved, the recorded history lacks the current finding, and
+  # reconciling from it could apply an older resolution and close the open issue. The
+  # top-level group stays per run so verification and report runs are never replaced while
+  # they wait.
   reconcile:
     name: Reconcile the tag issue state
     needs: report
-    if: ${{ always() }}
+    if: success()
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:

@@ -661,13 +661,47 @@ RULESET_AUDIT_SCRIPT = "Tools/check-ruleset.py"
 KEY_AUDIT_WORKFLOW = "key-drift-audit.yml"
 KEY_AUDIT_SCRIPT = "Tools/check-workflow-keys.py"
 # The scheduled audits whose failure reporter replaces the issue body in place. Their
-# audit job serializes per issue with cancel-in-progress: false, so two runs cannot both
-# read the same body and let the older edit replace newer findings; GitHub has no
-# conditional issue edit. Each group is the one fixed group for that audit's issue.
+# audit job serializes per effective issue title with cancel-in-progress: false, so two
+# runs cannot both read the same body and let the older edit replace newer findings, and
+# a drill waits in its own group instead of replacing a pending real audit; GitHub has no
+# conditional issue edit and keeps only one pending job per group. The group name is the
+# audit's base name followed by `-drill` or `-real`, selected by whether any drill input
+# is true.
 ISSUE_BODY_JOB_GROUPS = {
     RULESET_AUDIT_WORKFLOW: "ruleset-audit-issue",
     VERIFY_AUDIT_WORKFLOW: "verify-release-audit-issue",
 }
+
+
+def audit_drill_inputs(audit):
+    """The dispatch inputs that select a drill, in the order the group expression names."""
+    spec = audit.get("drill") or {}
+    names = []
+    if spec.get("input"):
+        names.append(spec["input"])
+    if spec.get("drift"):
+        names.append(spec["drift"]["input"])
+    for shape in (spec.get("shapes") or {}).values():
+        names.append(shape["input"])
+    return tuple(names)
+
+
+def issue_body_group(audit):
+    """The job concurrency group for an audit that replaces its issue body in place.
+
+    A drill files under its own title and skips the audit, so it gets a group of its own:
+    GitHub keeps only one pending job per group, and a drill queued behind a real audit
+    would otherwise replace the real audit waiting there.
+    """
+    base = ISSUE_BODY_JOB_GROUPS.get(audit["workflow"])
+    if base is None:
+        return None
+    names = audit_drill_inputs(audit)
+    if not names:
+        return base
+    tests = [f"inputs.{name}" for name in names]
+    condition = tests[0] if len(tests) == 1 else "(" + " || ".join(tests) + ")"
+    return base + "-${{ " + condition + " && 'drill' || 'real' }}"
 # The third scheduled audit: the checks required on `main`, judged against its tip, which
 # no other run watches once a pull request has merged.
 MAIN_HEALTH_WORKFLOW = "main-health-audit.yml"
@@ -3250,10 +3284,13 @@ def check_verify_report(label, data):
     leaves the issue open over a release that verifies again.
 
     The title carries the tag, so one release's failure files a report of its own and a
-    pass on another release cannot close it. The closer also reads the newest run the
-    report's body and comments name and closes only when that run is not newer than its
-    own, since an older verification of the same tag can finish after a newer one has
-    reported a failure, and the report that failure left behind must stay open.
+    pass on another release cannot close it. The reconcile job runs only after the report
+    job succeeds (`if: success()`): if a failure report write is rejected, the recorded
+    history lacks the current finding, and an `always()` guard would let reconciliation
+    apply an older resolution and close the open issue. The closer also reads the newest
+    run the report's body and comments name and closes only when that run is not newer
+    than its own, since an older verification of the same tag can finish after a newer one
+    has reported a failure, and the report that failure left behind must stay open.
 
     The lookup keeps only the app's three logins, so a report filed as any other one is
     dropped and a second issue is filed. The filing step must print what the listing
@@ -3617,10 +3654,13 @@ def check_verify_report(label, data):
             f"{label}: reconcile job '{reconcile_name}' does not wait on report job "
             f"'{name}', so it can run before the failure or resolution is recorded"
         )
-    if "always()" not in str(reconcile_job.get("if") or ""):
+    reconcile_guard = str(reconcile_job.get("if") or "").strip()
+    if reconcile_guard not in ("success()", "${{ success() }}"):
         return fail(
-            f"{label}: reconcile job '{reconcile_name}' does not use `if: always()`, so "
-            "a failed report job leaves the recorded state unreconciled"
+            f"{label}: reconcile job '{reconcile_name}' must run only after report job "
+            f"'{name}' succeeds (`if: success()`), not {reconcile_guard!r}; an "
+            "`always()` guard lets it apply an older resolution and close an issue after "
+            "the current failure report failed to save"
         )
     concurrency = reconcile_job.get("concurrency")
     if not isinstance(concurrency, dict):
@@ -4833,9 +4873,10 @@ past 65,536 characters is refused with a 422 that files nothing.
     leave its branch empty and write beside it.
 
     An audit whose failure reporter replaces the issue body in place must also set a
-    job-level concurrency group named by `ISSUE_BODY_JOB_GROUPS`, with
-    `cancel-in-progress: false`, so two overlapping runs cannot both read the same body
-    and let the older edit replace the newer findings.
+    job-level concurrency group named by `ISSUE_BODY_JOB_GROUPS`, keyed on every drill
+    input so a drill waits in its own group instead of replacing a pending real audit,
+    with `cancel-in-progress: false`, so two overlapping runs cannot both read the same
+    body and let the older edit replace the newer findings.
 
     Either way the body has to be written before it is posted, and the rule holds that
     on its own: every `--body-file` the reporter hands `gh` must name a file the same
@@ -4898,7 +4939,7 @@ past 65,536 characters is refused with a 422 that files nothing.
     if not isinstance(jobs, dict) or not jobs:
         return fail(f"{label} has no jobs mapping, so the audit cannot be checked")
 
-    serial_group = ISSUE_BODY_JOB_GROUPS.get(audit["workflow"])
+    serial_group = issue_body_group(audit)
     if serial_group is not None:
         for name, job in jobs.items():
             if not isinstance(job, dict):
@@ -4918,7 +4959,8 @@ past 65,536 characters is refused with a 422 that files nothing.
                 fail(
                     f"{label}: job {name!r} does not set job-level concurrency.group "
                     f"{serial_group!r}, so overlapping runs can both edit the same "
-                    "issue body and an older edit can replace newer findings"
+                    "issue body, an older edit can replace newer findings, and a drill "
+                    "can replace a waiting real audit"
                 )
             elif concurrency.get("cancel-in-progress") is not False:
                 fail(

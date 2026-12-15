@@ -117,10 +117,12 @@ jobs:
       # in the step below before it looks the issue up.
       AUDIT_DRILL_ISSUE: 'Ruleset audit: a drill of the audit issue steps (nothing was judged)'
     # The body guard reads the issue body and then edits it, and GitHub has no conditional
-    # edit. Serializing the job per audit issue stops two failures from reading the same
-    # body and letting the older edit replace the newer findings.
+    # edit. Serializing the job per effective issue title stops two failures from reading
+    # the same body and letting the older edit replace the newer findings, while a drill
+    # files under the drill title and waits in its own group instead of replacing a
+    # pending real audit that would have read the ruleset.
     concurrency:
-      group: ruleset-audit-issue
+      group: ruleset-audit-issue-${{ (inputs.simulate_failure || inputs.simulate_drift || inputs.simulate_silence || inputs.simulate_traceback) && 'drill' || 'real' }}
       cancel-in-progress: false
     steps:
       - name: Check out the repository

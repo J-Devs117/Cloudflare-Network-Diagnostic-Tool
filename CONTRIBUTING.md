@@ -1269,11 +1269,12 @@ so the report is not left open over a release that is fine again. Neither report
 changes issue state: the failure reporter records its report as a comment or a new issue,
 and the passing step records a tag-scoped resolution comment on the open issue, or on the
 newest closed issue with the same title when none is open. A separate `reconcile` job is
-the only writer of open and closed. It needs the report job, uses `if: always()`, and has
-a concurrency group keyed on a SHA-256 hash of the exact tag published by the report job
-with `cancel-in-progress: false`, so tags that differ only in case do not share a
-reconciliation queue and one reconciliation per tag changes state at a time. For a tag
-that has an issue, every report and resolution is recorded before the reconcile job
+the only writer of open and closed. It needs the report job, uses `if: success()` so a
+rejected failure write stops reconciliation before an older resolution can close the
+issue, and has a concurrency group keyed on a SHA-256 hash of the exact tag published by
+the report job with `cancel-in-progress: false`, so tags that differ only in case do not
+share a reconciliation queue and one reconciliation per tag changes state at a time. For
+a tag that has an issue, every report and resolution is recorded before the reconcile job
 queues. A pending reconcile job that GitHub replaces therefore loses no recorded report:
 the newest reconcile reads every open and closed app-authored issue with the tag title
 and compares the combined history by run id and then run attempt, closing every open
@@ -1289,20 +1290,22 @@ runs are never replaced while they wait. The same read-and-reopen rule holds eve
 named in `REOPENING_AUDITS` — `pin-audit.yml`, `ruleset-audit.yml`,
 `main-health-audit.yml`, `verify-release-audit.yml` and `key-drift-audit.yml` — because
 the race is the same one: each close there is followed by the read again and the reopen.
-The ruleset and verify-release audits serialize their audit job per issue with
-`cancel-in-progress: false`, because their body guard reads the issue body before it
-edits it and GitHub has no conditional edit. `verify-release.yml` uses
-the per-tag serialized `reconcile` job described above instead, so a stale read cannot
-outlive a completed resolution. When a passing verification finds no open issue, its
-record step writes the resolution comment on the newest closed issue with the same title,
-so a delayed failure sees that pass and stays closed.
+The ruleset and verify-release audits serialize their audit job per effective issue title
+with `cancel-in-progress: false`, because their body guard reads the issue body before it
+edits it and GitHub has no conditional edit. Their concurrency groups also separate real
+audits from drills using the drill inputs, so a drill cannot replace a pending real audit.
+`verify-release.yml` uses the per-tag serialized `reconcile` job described above
+instead, so a stale read cannot outlive a completed resolution. When a passing
+verification finds no open issue, its record step writes the resolution comment on the
+newest closed issue with the same title, so a delayed failure sees that pass and stays
+closed.
 `Tools/check-workflows.py` fails a `verify-release.yml` that drops the reporter, the
 `always()` job or its two guards, either verification from `needs`, `issues: write`, the
 title, the tag, a token or repository, pipefail, either asset, the digest comparison, the
 pinned lookup, the cap, the pass recorder, the closed-issue resolution, the per-tag
-reconcile job, its concurrency group or `cancel-in-progress: false`, or its fail-closed
-history reads and conditional close and reopen branches, and `Tools/test_check_workflows.py`
-pins each part.
+reconcile job, its success-only guard, its concurrency group or `cancel-in-progress: false`,
+or its fail-closed history reads and conditional close and reopen branches, and
+`Tools/test_check_workflows.py` pins each part.
 
 That reading is held generally, not only in this reporter: any step in a job with `needs`
 and an `if:` holding `always()` must read `needs.<job>.result`, because `failure()` and

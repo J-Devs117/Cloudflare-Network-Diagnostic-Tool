@@ -83,11 +83,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
   issue, without changing issue state. Failure and resolution markers carry the run
   attempt, and reconciliation orders history by run id and then run attempt, so a rerun
   of the same run id can supersede an earlier attempt. A new `reconcile` job needs the
-  report job, runs under `if: always()`, and has a concurrency group keyed on a SHA-256
-  hash of the exact tag published by the report job with `cancel-in-progress: false`;
-  tags that differ only in case do not share a queue. For a tag that already has an
-  issue, every report and resolution is recorded before the reconcile job queues, so a
-  pending reconcile replaced by GitHub loses no recorded report. The newest reconcile
+  report job, runs under `if: success()` so a rejected failure write stops reconciliation
+  before an older resolution can close the issue, and has a concurrency group keyed on a
+  SHA-256 hash of the exact tag published by the report job with
+  `cancel-in-progress: false`; tags that differ only in case do not share a queue. For a
+  tag that already has an issue, every report and resolution is recorded before the
+  reconcile job queues, so a pending reconcile replaced by GitHub loses no recorded
+  report. The newest reconcile
   reads every open and closed app-authored issue with the tag title, keeps only the exact
   app logins, fails closed on a body, state or comments read error, and compares the
   combined history: it closes every open issue when the newest resolution is newer than
@@ -102,10 +104,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
   closed after an older reconcile runs and a failure on a closed predecessor keeping an
   open successor from closing.
 - `ruleset-audit.yml` and `verify-release-audit.yml` now serialize their audit job per
-  audit issue with `cancel-in-progress: false`, so two overlapping failures cannot both
-  read the same body and let the older edit replace the newer findings. The retry loop
-  variable in every `read_after_close` helper is now `_`, so ShellCheck no longer fails
-  the workflow lint step.
+  effective issue title with `cancel-in-progress: false`, so two overlapping failures
+  cannot both read the same body and let the older edit replace the newer findings, and
+  their concurrency groups separate real audits from drills using the drill inputs so a
+  drill cannot replace a pending real audit. The retry loop variable in every
+  `read_after_close` helper is now `_`, so ShellCheck no longer fails the workflow lint
+  step.
 - Scheduled audit failure reporters now reconcile an issue after a body edit or marker
   comment: they read its state, and when a pass closed it they reopen only if no newer
   resolution supersedes this run, re-reading history after the reopen and closing back if
