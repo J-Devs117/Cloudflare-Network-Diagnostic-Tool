@@ -459,7 +459,7 @@ ACTIONS_CONTEXT = (
     "GITHUB_EVENT_NAME",
     "GITHUB_REF",
     "GITHUB_SHA",
-    "GITHUB_HEAD_SHA",
+    "PR_HEAD_SHA",
     "GITHUB_STEP_SUMMARY",
 )
 
@@ -4596,7 +4596,7 @@ class Rollback(unittest.TestCase):
     """A rollback pull request whose Pin review ran its pin check while Pin audit is stale."""
 
     HEAD = "c" * 40
-    PR = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_HEAD_SHA": HEAD}
+    PR = {"GITHUB_EVENT_NAME": "pull_request", "PR_HEAD_SHA": HEAD}
 
     def jobs(self, conclusion):
         """A Pin review run whose pin check step ended with `conclusion`."""
@@ -4624,6 +4624,13 @@ class Rollback(unittest.TestCase):
         path = TOOLS.parent / ".github" / "workflows" / "pin-review.yml"
         self.assertIn(
             f"name: {check_audit_runs.PIN_CHECK_STEP}",
+            path.read_text(encoding="utf-8"),
+        )
+
+    def test_ci_passes_the_pull_request_head_to_the_check(self):
+        path = TOOLS.parent / ".github" / "workflows" / "ci.yml"
+        self.assertIn(
+            "PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}",
             path.read_text(encoding="utf-8"),
         )
 

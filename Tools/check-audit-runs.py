@@ -1764,6 +1764,23 @@ def ask(url, token=None):
         return None, f"api.github.com returned something this cannot read ({error})"
 
 
+def pin_review_checked(repo, head, token=None, request=None):
+    """Whether Pin review ran its pin check and passed on a pull request head.
+
+    The review reports green on every pull request and skips its pin check unless the
+    change touches a workflow, so a green run alone proves nothing: the step's own
+    conclusion is the proof, read through the run's jobs. Any answer short of a successful
+    step refuses the rollback exception.
+    """
+    body, problem = (request or ask)(review_runs_url(repo, head), token)
+    run = newest_success(body) if problem is None else None
+    run_id = run.get("id") if isinstance(run, dict) else None
+    if not isinstance(run_id, int) or isinstance(run_id, bool):
+        return False
+    jobs, problem = (request or ask)(review_jobs_url(repo, run_id), token)
+    return problem is None and pin_check_ran(jobs)
+
+
 def open_runs_url(repo, workflow, ref):
     """The lookup a dispatch would be added to: the runs of `ref`, whatever state.
 
@@ -2311,30 +2328,17 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
                 and name == PIN_AUDIT
                 and not args.dispatch_stale
                 and os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
-                and os.environ.get("GITHUB_HEAD_SHA")
+                and os.environ.get("PR_HEAD_SHA")
             ):
-                head = os.environ["GITHUB_HEAD_SHA"]
-                review_body, review_problem = (request or ask)(
-                    review_runs_url(args.repo, head), token
-                )
-                review = newest_success(review_body)
-                review_id = review.get("id") if review else None
-                if (
-                    review_problem is None
-                    and isinstance(review_id, int)
-                    and not isinstance(review_id, bool)
-                ):
-                    jobs_body, jobs_problem = (request or ask)(
-                        review_jobs_url(args.repo, review_id), token
+                head = os.environ["PR_HEAD_SHA"]
+                if pin_review_checked(args.repo, head, token, request):
+                    state = True
+                    message = (
+                        f"{name} last succeeded on {MAIN} more than the "
+                        f"{args.max_age_hours:g}h bound ago, but {PIN_REVIEW}'s pin "
+                        f"check passed on this pull request's head {head[:7]}: the "
+                        f"merge runs Pin audit on {MAIN}"
                     )
-                    if jobs_problem is None and pin_check_ran(jobs_body):
-                        state = True
-                        message = (
-                            f"{name} last succeeded on {MAIN} more than the "
-                            f"{args.max_age_hours:g}h bound ago, but {PIN_REVIEW}'s pin "
-                            f"check passed on this pull request's head {head[:7]}: the "
-                            f"merge runs Pin audit on {MAIN}"
-                        )
         # The count the documentation points at instead of writing down, asked for every
         # audit on every judged run and printed whatever the audit's own state is: it
         # records what the trigger has done rather than judging the audit. An answer that
