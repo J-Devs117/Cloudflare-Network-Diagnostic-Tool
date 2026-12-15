@@ -204,6 +204,8 @@ jobs:
     # input before it claims a verification failed, so a drilled issue says on its first
     # line that no release was read and the next run without the input closes it.
     if: always()
+    outputs:
+      tag_key: ${{ steps.tag_key.outputs.tag_key }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -239,7 +241,6 @@ jobs:
           # this step would file a second issue instead of commenting on the open one.
           set -o pipefail
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          run_id=${{ github.run_id }}
           # A drilled run is not a fault, so it must not read like one: this branch comes
           # first, before the sentence that names what concluded red, and says that no
           # release was verified. The input is empty on a `release: published` event, so
@@ -323,8 +324,9 @@ jobs:
             else
               printf '\nReplace the assets on the release so the served archive matches its checksum — or delete the release and publish the tag again — then verify it with gh workflow run verify-release.yml -f tag=%s: the verifier is checked out from the default branch, so a fixed one applies to a release already published. The release is at %s and a verification that passes closes this issue.\n' "$RELEASE_TAG" "${{ github.server_url }}/${{ github.repository }}/releases/tag/$RELEASE_TAG"
             fi
-            # The closer counts only text inside this marker as a failure report.
-            printf '<!-- failure-report: %s -->\n' "$run_url"
+            # The closer counts only text inside this marker as a failure report, and
+            # records the attempt so a rerun of the same run id can be ordered.
+            printf '<!-- failure-report: %s attempt=%s -->\n' "$run_url" "${{ github.run_attempt }}"
           } > verify-report-issue.md
           title_json=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == $title_json and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number" | head -1)
@@ -359,8 +361,18 @@ jobs:
             number=$(gh issue list --state closed --limit 1000 --json number,title,author --jq ".[] | select(.title == $title_json and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number" | head -1)
           fi
           if [ -n "$number" ]; then
-            gh issue comment "$number" --body "$(printf 'Verifying %s passed again as of run %s, so both jobs applied the release contract to the bytes GitHub serves.\n\n<!-- resolution: %s -->' "$RELEASE_TAG" "$run_url" "$run_url")"
+            gh issue comment "$number" --body "$(printf 'Verifying %s passed again as of run %s, so both jobs applied the release contract to the bytes GitHub serves.\n\n<!-- resolution: %s attempt=%s -->' "$RELEASE_TAG" "$run_url" "$run_url" "${{ github.run_attempt }}")"
           fi
+
+      # The reconcile group is case-insensitive, while the issue lookup matches the tag
+      # exactly. A hash of the exact tag keeps tags that differ only in case in separate
+      # queues, so one tag's pending reconcile cannot replace another tag's job.
+      - name: Publish a case-safe key for the tag
+        if: ${{ always() }}
+        id: tag_key
+        run: |
+          tag_key=$(printf '%s' "$RELEASE_TAG" | sha256sum | cut -d' ' -f1)
+          echo "tag_key=$tag_key" >> "$GITHUB_OUTPUT"
 
   # Reports and resolutions are recorded by the report job before this job queues. This
   # job is the only writer of issue state, serialized per tag: GitHub keeps one running
@@ -375,7 +387,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
-      group: verify-release-reconcile-${{ github.event.release.tag_name || inputs.tag }}
+      group: verify-release-reconcile-${{ needs.report.outputs.tag_key }}
       cancel-in-progress: false
     permissions:
       contents: read
@@ -393,34 +405,76 @@ jobs:
           set -o pipefail
           run_id=${{ github.run_id }}
           title_json=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')
-          state=OPEN
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == $title_json and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number" | head -1)
-          if [ -z "$number" ]; then
-            state=CLOSED
-            number=$(gh issue list --state closed --limit 1000 --json number,title,author --jq ".[] | select(.title == $title_json and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number" | head -1)
-          fi
-          if [ -z "$number" ]; then
+          open_numbers=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == $title_json and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number")
+          closed_numbers=$(gh issue list --state closed --limit 1000 --json number,title,author --jq ".[] | select(.title == $title_json and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number")
+          numbers=$(printf '%s\n%s\n' "$open_numbers" "$closed_numbers" | grep -E '^[0-9]+$' | sort -n | uniq || true)
+          if [ -z "$numbers" ]; then
             printf 'no issue holds the report title for %s\n' "$RELEASE_TAG"
             exit 0
           fi
-          # A read that fails stops the step: a failed request is not an empty history and
-          # must not close or reopen an issue on a guess.
-          body=$(gh issue view "$number" --json body --jq '.body') || exit 1
-          comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$number/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body') || exit 1
-          reported=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* (failed|was drilled) on run|The key audit (failed|was drilled) on run|The .* key audit (failed|was drilled) on run)/ { print }' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true); resolved=$(printf '%s\n%s\n' "$body" "$comments" | grep -o '^<!-- resolution: [^>]*-->$' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
-          if [ -n "$resolved" ] && { [ -z "$reported" ] || [ "$resolved" -gt "$reported" ]; }; then
-            if [ "$state" = OPEN ]; then
-              printf 'run %s closes issue #%s: resolution %s is newer than failure %s\n' "$run_id" "$number" "$resolved" "${reported:-none}"
-              gh issue close "$number"
-            else
-              printf 'issue #%s stays closed: resolution %s is newer than failure %s\n' "$number" "$resolved" "${reported:-none}"
+          number=$(printf '%s\n' "$open_numbers" | head -1)
+          if [ -z "$number" ]; then
+            number=$(printf '%s\n' "$closed_numbers" | head -1)
+          fi
+          primary=$number
+          release_key() {
+            grep -o 'actions/runs/[0-9]*\( attempt=[0-9]*\)\?' | awk '{
+              run=$1; sub("actions/runs/", "", run)
+              att=$2; sub("attempt=", "", att)
+              if (att == "") att=1
+              if (length(run) <= 18 && run ~ /^[1-9][0-9]*$/ && length(att) <= 9 && att ~ /^[1-9][0-9]*$/) printf "%18s %9s %s %s\n", run, att, run, att
+            }' | sort | tail -1 || true
+          }
+          is_newer() {
+            [ -n "$1" ] && { [ -z "$3" ] || [ "$1" -gt "$3" ] || { [ "$1" -eq "$3" ] && [ "$2" -gt "$4" ]; }; }
+          }
+          best_reported=''
+          best_reported_attempt=1
+          best_resolved=''
+          best_resolved_attempt=1
+          reported_issue=''
+          reported_state=OPEN
+          while IFS= read -r number; do
+            body=$(gh issue view "$number" --json body --jq '.body') || exit 1
+            state=$(gh issue view "$number" --json state --jq '.state') || exit 1
+            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$number/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body') || exit 1
+            reports=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* (failed|was drilled) on run|The key audit (failed|was drilled) on run|The .* key audit (failed|was drilled) on run)/ { print }')
+            resolutions=$(printf '%s\n%s\n' "$body" "$comments" | grep -o '^<!-- resolution: [^>]*-->$' || true)
+            reported_key=$(printf '%s\n' "$reports" | release_key)
+            resolved_key=$(printf '%s\n' "$resolutions" | release_key)
+            reported=$(printf '%s\n' "$reported_key" | awk '{print $3}')
+            reported_attempt=$(printf '%s\n' "$reported_key" | awk '{print $4}')
+            if [ -z "$reported_attempt" ]; then reported_attempt=1; fi
+            resolved=$(printf '%s\n' "$resolved_key" | awk '{print $3}')
+            resolved_attempt=$(printf '%s\n' "$resolved_key" | awk '{print $4}')
+            if [ -z "$resolved_attempt" ]; then resolved_attempt=1; fi
+            if is_newer "$reported" "$reported_attempt" "$best_reported" "$best_reported_attempt"; then
+              best_reported=$reported
+              best_reported_attempt=$reported_attempt
+              reported_issue=$number
+              reported_state=$state
             fi
-          elif [ -n "$reported" ] && { [ -z "$resolved" ] || [ "$reported" -gt "$resolved" ]; }; then
-            if [ "$state" = CLOSED ]; then
-              printf 'run %s reopens issue #%s: failure %s is newer than resolution %s\n' "$run_id" "$number" "$reported" "${resolved:-none}"
-              gh issue reopen "$number"
+            if is_newer "$resolved" "$resolved_attempt" "$best_resolved" "$best_resolved_attempt"; then
+              best_resolved=$resolved
+              best_resolved_attempt=$resolved_attempt
+            fi
+          done <<< "$numbers"
+          number=$primary
+          if [ -n "$best_resolved" ] && { [ -z "$best_reported" ] || is_newer "$best_resolved" "$best_resolved_attempt" "$best_reported" "$best_reported_attempt"; }; then
+            if [ -n "$open_numbers" ]; then
+              printf 'run %s closes issue #%s: resolution %s is newer than failure %s\n' "$run_id" "$number" "$best_resolved" "${best_reported:-none}"
+              while IFS= read -r open_number; do
+                gh issue close "$open_number"
+              done <<< "$open_numbers"
             else
-              printf 'issue #%s stays open: failure %s is newer than resolution %s\n' "$number" "$reported" "${resolved:-none}"
+              printf 'issue #%s stays closed: resolution %s is newer than failure %s\n' "$number" "$best_resolved" "${best_reported:-none}"
+            fi
+          elif [ -n "$best_reported" ] && { [ -z "$best_resolved" ] || is_newer "$best_reported" "$best_reported_attempt" "$best_resolved" "$best_resolved_attempt"; }; then
+            if [ "$reported_state" = CLOSED ]; then
+              printf 'run %s reopens issue #%s: failure %s is newer than resolution %s\n' "$run_id" "$reported_issue" "$best_reported" "${best_resolved:-none}"
+              gh issue reopen "$reported_issue"
+            else
+              printf 'issue #%s stays open: failure %s is newer than resolution %s\n' "$number" "$best_reported" "${best_resolved:-none}"
             fi
           else
             printf 'issue #%s has no newer failure or resolution to apply\n' "$number"

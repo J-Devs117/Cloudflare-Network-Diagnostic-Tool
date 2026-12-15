@@ -116,8 +116,12 @@ jobs:
       # issue that finding is reported in. So a drill files under a title of its own, chosen
       # in the step below before it looks the issue up.
       AUDIT_DRILL_ISSUE: 'Ruleset audit: a drill of the audit issue steps (nothing was judged)'
-    # No concurrency group: a dispatch and a scheduled run are not two attempts at one
-    # commit, and neither replaces the other while it waits.
+    # The body guard reads the issue body and then edits it, and GitHub has no conditional
+    # edit. Serializing the job per audit issue stops two failures from reading the same
+    # body and letting the older edit replace the newer findings.
+    concurrency:
+      group: ruleset-audit-issue
+      cancel-in-progress: false
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -333,7 +337,7 @@ jobs:
             reported=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* (failed|was drilled) on run|The key audit (failed|was drilled) on run|The .* key audit (failed|was drilled) on run)/ { print }' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true); resolved=$(printf '%s\n%s\n' "$body" "$comments" | grep -o '^<!-- resolution: [^>]*-->$' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
           }
           read_after_close() {
-            for attempt in 1 2 3; do
+            for _ in 1 2 3; do
               if read_runs "$1"; then return 0; fi
             done
             gh issue reopen "$1"

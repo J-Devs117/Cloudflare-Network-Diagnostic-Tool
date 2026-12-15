@@ -255,7 +255,7 @@ jobs:
             reported=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* (failed|was drilled) on run|The key audit (failed|was drilled) on run|The .* key audit (failed|was drilled) on run)/ { print }' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true); resolved=$(printf '%s\n%s\n' "$body" "$comments" | grep -o '^<!-- resolution: [^>]*-->$' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
           }
           read_after_close() {
-            for attempt in 1 2 3; do
+            for _ in 1 2 3; do
               if read_runs "$1"; then return 0; fi
             done
             gh issue reopen "$1"

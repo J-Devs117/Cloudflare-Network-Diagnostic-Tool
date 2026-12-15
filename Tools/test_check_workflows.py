@@ -1782,6 +1782,7 @@ class VerifyReportRule(unittest.TestCase):
             [
                 "set -o errexit",
                 "set -o pipefail",
+                'run_url="https://github.com/o/r/actions/runs/${{ github.run_id }}"',
                 'if [ "${{ inputs.simulate_failure }}" = \'true\' ]; then',
                 "  drilled='true'",
                 "  opening=$(printf 'Verifying %s was drilled on run %s by workflow_dispatch "
@@ -1798,6 +1799,7 @@ class VerifyReportRule(unittest.TestCase):
                 check_workflows.RELEASE_TITLE_JSON,
                 check_workflows.RELEASE_ISSUE_LOOKUP,
                 check_workflows.RELEASE_ISSUE_MISS_LOGINS,
+                "printf '<!-- failure-report: %s attempt=%s -->\\n' \"$run_url\" \"${{ github.run_attempt }}\"",
                 'if [ -n "$number" ]; then',
                 '  gh issue comment "$number" --body-file verify-report-issue.md',
                 "else",
@@ -1815,14 +1817,10 @@ class VerifyReportRule(unittest.TestCase):
                 check_workflows.RELEASE_TITLE_JSON,
                 check_workflows.RELEASE_ISSUE_LOOKUP,
                 'if [ -z "$number" ]; then',
-                '  number=$(gh issue list --state closed --limit 1000 '
-                '--json number,title,author --jq ".[] | select(.title == $title_json) '
-                '| .number" | head -1)',
+                "  " + check_workflows.RELEASE_CLOSED_ISSUE_LOOKUP,
                 "fi",
                 'if [ -n "$number" ]; then',
-                '  gh issue comment "$number" --body "$(printf '
-                "'Verifying %s passed again\\n\\n<!-- resolution: %s -->' "
-                '"$RELEASE_TAG" "$run_url")"',
+                '  gh issue comment "$number" --body "$(printf \'Verifying %s passed again\\n\\n<!-- resolution: %s attempt=%s -->\' "$RELEASE_TAG" "$run_url" "${{ github.run_attempt }}")"',
                 "fi",
             ]
         )
@@ -1834,35 +1832,68 @@ class VerifyReportRule(unittest.TestCase):
                 "set -o pipefail",
                 check_workflows.ISSUE_RUN_ID,
                 check_workflows.RELEASE_TITLE_JSON,
-                "state=OPEN",
-                'number=$(gh issue list --state open --limit 1000 --json number,title,author '
-                '--jq ".[] | select(.title == $title_json) | .number" | head -1)',
-                'if [ -z "$number" ]; then',
-                "  state=CLOSED",
-                '  number=$(gh issue list --state closed --limit 1000 --json number,title,author '
-                '--jq ".[] | select(.title == $title_json) | .number" | head -1)',
-                "fi",
-                'if [ -z "$number" ]; then',
+                check_workflows.RELEASE_OPEN_NUMBERS,
+                check_workflows.RELEASE_CLOSED_NUMBERS,
+                'numbers=$(printf \'%s\\n%s\\n\' "$open_numbers" "$closed_numbers" | '
+                "grep -E '^[0-9]+$' | sort -n | uniq || true)",
+                'if [ -z "$numbers" ]; then',
                 "  printf 'no issue\\n'",
                 "  exit 0",
                 "fi",
-                'body=$(gh issue view "$number" --json body --jq \'.body\') || exit 1',
-                'comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$number/comments" '
-                '--jq \'.[] | select(.user.login == "github-actions[bot]") | .body\') || exit 1',
-                check_workflows.ISSUE_LAST_RUN,
-                'if [ -n "$resolved" ] && { [ -z "$reported" ] || '
-                '[ "$resolved" -gt "$reported" ]; }; then',
-                '  if [ "$state" = OPEN ]; then',
-                "    printf 'resolution %s closes issue #%s\\n' \"$resolved\" \"$number\"",
-                '    gh issue close "$number"',
+                'number=$(printf \'%s\\n\' $open_numbers | head -1)',
+                'if [ -z "$number" ]; then',
+                '  number=$(printf \'%s\\n\' $closed_numbers | head -1)',
+                "fi",
+                "primary=$number",
+                *check_workflows.RELEASE_KEY_LINES,
+                *check_workflows.RELEASE_IS_NEWER_LINES,
+                "best_reported=''",
+                "best_reported_attempt=1",
+                "best_resolved=''",
+                "best_resolved_attempt=1",
+                "reported_issue=''",
+                "reported_state=OPEN",
+                "for number in $numbers; do",
+                '  body=$(gh issue view "$number" --json body --jq \'.body\') || exit 1',
+                '  state=$(gh issue view "$number" --json state --jq \'.state\') || exit 1',
+                '  comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$number/comments" '
+                '--jq \'.[] | select(.user.login == "github-actions[bot]" or '
+                '.user.login == "app/github-actions" or .user.login == "github-actions") | .body\') || exit 1',
+                "  " + check_workflows.RELEASE_REPORT_READ,
+                "  " + check_workflows.RELEASE_RESOLUTION_READ,
+                "  " + check_workflows.RELEASE_REPORT_KEY,
+                "  " + check_workflows.RELEASE_RESOLUTION_KEY,
+                '  reported=$(printf \'%s\\n\' "$reported_key" | awk \'{print $3}\')',
+                '  reported_attempt=$(printf \'%s\\n\' "$reported_key" | awk \'{print $4}\')',
+                '  if [ -z "$reported_attempt" ]; then reported_attempt=1; fi',
+                '  resolved=$(printf \'%s\\n\' "$resolved_key" | awk \'{print $3}\')',
+                '  resolved_attempt=$(printf \'%s\\n\' "$resolved_key" | awk \'{print $4}\')',
+                '  if [ -z "$resolved_attempt" ]; then resolved_attempt=1; fi',
+                '  if is_newer "$reported" "$reported_attempt" "$best_reported" "$best_reported_attempt"; then',
+                "    best_reported=$reported",
+                "    best_reported_attempt=$reported_attempt",
+                "    reported_issue=$number",
+                "    reported_state=$state",
+                "  fi",
+                '  if is_newer "$resolved" "$resolved_attempt" "$best_resolved" "$best_resolved_attempt"; then',
+                "    best_resolved=$resolved",
+                "    best_resolved_attempt=$resolved_attempt",
+                "  fi",
+                "done",
+                "number=$primary",
+                check_workflows.RELEASE_RESOLVED_NEWER_GUARD,
+                '  if [ -n "$open_numbers" ]; then',
+                "    printf 'resolution %s closes issue #%s\\n' \"$best_resolved\" \"$number\"",
+                "    for open_number in $open_numbers; do",
+                '      gh issue close "$open_number"',
+                "    done",
                 "  else",
                 "    printf 'issue #%s stays closed\\n' \"$number\"",
                 "  fi",
-                'elif [ -n "$reported" ] && { [ -z "$resolved" ] || '
-                '[ "$reported" -gt "$resolved" ]; }; then',
-                '  if [ "$state" = CLOSED ]; then',
-                "    printf 'failure %s reopens issue #%s\\n' \"$reported\" \"$number\"",
-                '    gh issue reopen "$number"',
+                check_workflows.RELEASE_REPORTED_NEWER_GUARD,
+                '  if [ "$reported_state" = CLOSED ]; then',
+                "    printf 'failure %s reopens issue #%s\\n' \"$best_reported\" \"$reported_issue\"",
+                '    gh issue reopen "$reported_issue"',
                 "  else",
                 "    printf 'issue #%s stays open\\n' \"$number\"",
                 "  fi",
@@ -1880,6 +1911,7 @@ class VerifyReportRule(unittest.TestCase):
         return {
             "needs": ["verify", "verify-windows"],
             "if": "always()",
+            "outputs": {"tag_key": check_workflows.TAG_KEY_OUTPUT},
             "permissions": {"contents": "read", "issues": "write"},
             "env": {
                 "RELEASE_TAG": "${{ github.event.release.tag_name || inputs.tag }}",
@@ -1901,6 +1933,12 @@ class VerifyReportRule(unittest.TestCase):
                     "env": dict(step_env),
                     "run": self.closing() if closing is None else closing,
                 },
+                {
+                    "name": "Publish a case-safe key for the tag",
+                    "if": "${{ always() }}",
+                    "id": "tag_key",
+                    "run": "\n".join(check_workflows.TAG_KEY_LINES),
+                },
             ],
         }
 
@@ -1909,7 +1947,7 @@ class VerifyReportRule(unittest.TestCase):
             "needs": ["report"],
             "if": "always()",
             "concurrency": {
-                "group": "verify-release-reconcile-${{ github.event.release.tag_name || inputs.tag }}",
+                "group": check_workflows.RECONCILE_GROUP,
                 "cancel-in-progress": False,
             },
             "permissions": {"contents": "read", "issues": "write"},
@@ -2159,7 +2197,7 @@ class VerifyReportRule(unittest.TestCase):
         )
 
     def test_a_record_step_without_a_resolution_marker_fails(self):
-        closing = self.closing().replace("<!-- resolution: %s -->", "closed")
+        closing = self.closing().replace("<!-- resolution: %s attempt=%s -->", "closed")
         self.assert_fails(
             self.workflow(closing=closing), "records no passing verification"
         )
@@ -2200,7 +2238,74 @@ class VerifyReportRule(unittest.TestCase):
         data["jobs"]["reconcile"]["concurrency"]["group"] = (
             "verify-release-reconcile-${{ github.run_id }}"
         )
-        self.assert_fails(data, "must serialize per tag")
+        self.assert_fails(data, "must be exactly")
+
+    def test_a_reconcile_group_with_the_event_name_fails(self):
+        data = self.workflow()
+        data["jobs"]["reconcile"]["concurrency"]["group"] = (
+            check_workflows.RECONCILE_GROUP + "-${{ github.event_name }}"
+        )
+        self.assert_fails(data, "must be exactly")
+
+    def test_a_reconcile_group_using_the_raw_tag_fails(self):
+        data = self.workflow()
+        data["jobs"]["reconcile"]["concurrency"]["group"] = (
+            "verify-release-reconcile-${{"
+            " github.event.release.tag_name || inputs.tag }}"
+        )
+        self.assert_fails(data, "case-safe tag key")
+
+    def test_a_reconcile_job_with_a_different_title_fails(self):
+        data = self.workflow()
+        data["jobs"]["reconcile"]["env"]["AUDIT_ISSUE"] = (
+            "Verify release: failed ("
+            "${{ github.event.release.tag_name || inputs.tag }})"
+        )
+        self.assert_fails(data, "uses a different `AUDIT_ISSUE` title")
+
+    def test_a_report_job_without_a_tag_key_output_fails(self):
+        data = self.workflow()
+        del data["jobs"]["report"]["outputs"]
+        self.assert_fails(data, "case-safe `tag_key` output")
+
+    def test_a_record_step_without_the_author_on_the_closed_lookup_fails(self):
+        closing = self.closing().replace(
+            check_workflows.RELEASE_CLOSED_ISSUE_LOOKUP,
+            '  number=$(gh issue list --state closed --limit 1000 '
+            '--json number,title,author --jq ".[] | select(.title == $title_json) '
+            '| .number" | head -1)',
+        )
+        self.assert_fails(
+            self.workflow(closing=closing),
+            "closed tag issue when no issue is open through the author-filtered lookup",
+        )
+
+    def test_a_reconcile_step_without_the_author_on_either_lookup_fails(self):
+        for constant in (
+            check_workflows.RELEASE_OPEN_NUMBERS,
+            check_workflows.RELEASE_CLOSED_NUMBERS,
+        ):
+            with self.subTest(constant=constant):
+                check_workflows.problems.clear()
+                bare = constant.replace(
+                    " and " + check_workflows.ISSUE_AUTHOR, ""
+                )
+                self.assertNotEqual(bare, constant)
+                reconcile = self.reconcile().replace(constant, bare)
+                self.assert_fails(
+                    self.workflow(reconcile=reconcile),
+                    "author-filtered lookups",
+                )
+
+    def test_a_reconcile_step_with_the_wrong_comment_author_filter_fails(self):
+        reconcile = self.reconcile().replace(
+            check_workflows.ISSUE_APP_COMMENT_FILTER,
+            'select(.user.login == "github-actions[bot]") | .body',
+        )
+        self.assert_fails(
+            self.workflow(reconcile=reconcile),
+            "does not read only the exact app logins",
+        )
 
     def test_a_reconcile_job_that_cancels_in_progress_fails(self):
         data = self.workflow()
@@ -2221,42 +2326,69 @@ class VerifyReportRule(unittest.TestCase):
 
     def test_a_reconcile_step_without_the_newest_run_read_fails(self):
         reconcile = self.reconcile().replace(
-            check_workflows.ISSUE_LAST_RUN + "\n", ""
+            check_workflows.RELEASE_REPORT_READ + "\n", ""
         )
         self.assert_fails(
-            self.workflow(reconcile=reconcile), "ISSUE_LAST_RUN"
+            self.workflow(reconcile=reconcile),
+            "does not compute the newest failure and resolution",
         )
 
     def test_a_reconcile_step_without_a_close_fails(self):
         reconcile = self.reconcile().replace(
-            '    gh issue close "$number"\n', "    true\n", 1
+            '      gh issue close "$open_number"\n', "      true\n", 1
         )
         self.assert_fails(
             self.workflow(reconcile=reconcile),
-            "does not close the open issue in the newer resolution branch",
+            "does not close each open issue in the newer resolution branch",
         )
 
     def test_a_reconcile_step_without_a_reopen_fails(self):
         reconcile = self.reconcile().replace(
-            '    gh issue reopen "$number"\n', "    true\n", 1
+            '    gh issue reopen "$reported_issue"\n', "    true\n", 1
         )
         self.assert_fails(
             self.workflow(reconcile=reconcile),
             "does not reopen the closed issue in the newer failure branch",
         )
 
-    def test_a_reconcile_step_without_the_open_state_guard_fails(self):
+    def test_a_reconcile_step_with_a_commented_out_close_fails(self):
         reconcile = self.reconcile().replace(
-            '  if [ "$state" = OPEN ]; then', "  if true; then", 1
+            '      gh issue close "$open_number"\n',
+            '      # gh issue close "$open_number"\n',
+            1,
         )
         self.assert_fails(
             self.workflow(reconcile=reconcile),
-            "does not close an open issue only when a resolution is newer",
+            "does not close each open issue in the newer resolution branch with an "
+            "active command line",
+        )
+
+    def test_a_reconcile_step_with_a_commented_out_reopen_fails(self):
+        reconcile = self.reconcile().replace(
+            '    gh issue reopen "$reported_issue"\n',
+            '    # gh issue reopen "$reported_issue"\n',
+            1,
+        )
+        self.assert_fails(
+            self.workflow(reconcile=reconcile),
+            "does not reopen the closed issue in the newer failure branch with an "
+            "active command line",
+        )
+
+    def test_a_reconcile_step_without_the_open_state_guard_fails(self):
+        reconcile = self.reconcile().replace(
+            check_workflows.RELEASE_RESOLVED_NEWER_GUARD,
+            'if [ -n "$resolved" ]; then',
+            1,
+        )
+        self.assert_fails(
+            self.workflow(reconcile=reconcile),
+            "does not close open issues only when a resolution is newer",
         )
 
     def test_a_reconcile_step_without_the_closed_state_guard_fails(self):
         reconcile = self.reconcile().replace(
-            '  if [ "$state" = CLOSED ]; then', "  if true; then", 1
+            '  if [ "$reported_state" = CLOSED ]; then', "  if true; then", 1
         )
         self.assert_fails(
             self.workflow(reconcile=reconcile),
@@ -4486,6 +4618,7 @@ class VerifyReleaseIssueBehavior(unittest.TestCase):
     APP_LOGINS = ("github-actions[bot]", "app/github-actions", "github-actions")
     TAG = 'v2.0"preview\\build##[warning]'
     RUN_ID = "100"
+    ATTEMPT = "1"
     GH = r"""
 gh() {
     case "$1 $2" in
@@ -4502,18 +4635,32 @@ gh() {
             jq -cr "${@: -1}" <<< "$issues"
             ;;
         'issue view')
-            [ "$3" = 42 ] || return 8
+            if [ -n "${ISSUE_MAP:-}" ]; then
+                issue=$(jq -cr --arg n "$3" '.[$n]' <<< "$ISSUE_MAP")
+                [ -n "$issue" ] || return 8
+            else
+                [ "$3" = 42 ] || return 8
+                issue=$ISSUE
+            fi
             if [ -f "${CAPTURE_DIR:-}/fail-next-view" ]; then
                 rm -f "$CAPTURE_DIR/fail-next-view"
                 return 9
             fi
             [ "$FAIL_READ" != body ] || return 9
-            jq -cr "${@: -1}" <<< "$ISSUE"
+            jq -cr "${@: -1}" <<< "$issue"
             ;;
         'api --paginate')
-            [ "$3" = repos/example/repo/issues/42/comments ] || return 8
+            if [ -n "${COMMENT_MAP:-}" ]; then
+                issue_number=${3#repos/example/repo/issues/}
+                issue_number=${issue_number%/comments}
+                comments=$(jq -r --arg n "$issue_number" '.[$n] // empty' <<< "$COMMENT_MAP")
+                [ -n "$comments" ] || comments='[]'
+            else
+                [ "$3" = repos/example/repo/issues/42/comments ] || return 8
+                comments=$COMMENT_PAGES
+            fi
             [ "$FAIL_READ" != comments ] || return 9
-            jq -cr "${@: -1}" <<< "$COMMENT_PAGES"
+            jq -cr "${@: -1}" <<< "$comments"
             ;;
         'issue close')
             printf '%s: %s\n' "$2" "$3"
@@ -4581,8 +4728,11 @@ gh() {
         fail_read="",
         fail_after_close="",
         closed_issues=None,
-        state="OPEN",
+        state=None,
         run_id=None,
+        attempt=None,
+        issue_map=None,
+        comment_map=None,
     ):
         name = {
             "report": "File the failure against the tag",
@@ -4591,6 +4741,7 @@ gh() {
         }[action]
         expressions = {
             "github.run_id": self.RUN_ID if run_id is None else run_id,
+            "github.run_attempt": self.ATTEMPT if attempt is None else attempt,
             "github.server_url": "https://github.com",
             "github.repository": "example/repo",
             "inputs.simulate_failure": "false",
@@ -4602,6 +4753,8 @@ gh() {
             lambda match: expressions[match[1]],
             self.steps[name],
         )
+        if state is None:
+            state = "CLOSED" if closed_issues and not issues else "OPEN"
         env = {
             "PATH": os.environ.get("PATH", os.defpath),
             "LC_ALL": "C",
@@ -4616,6 +4769,8 @@ gh() {
             "CLOSED_ISSUES": (
                 "" if closed_issues is None else json.dumps(closed_issues)
             ),
+            "ISSUE_MAP": "" if issue_map is None else json.dumps(issue_map),
+            "COMMENT_MAP": "" if comment_map is None else json.dumps(comment_map),
         }
         with tempfile.TemporaryDirectory() as directory:
             env["CAPTURE_DIR"] = directory
@@ -4659,10 +4814,11 @@ gh() {
             for page in pages
         )
 
-    def report(self, run_id):
+    def report(self, run_id, attempt=1):
         return (
             "<!-- failure-report: "
-            f"https://github.com/example/repo/actions/runs/{run_id} -->"
+            f"https://github.com/example/repo/actions/runs/{run_id} "
+            f"attempt={attempt} -->"
         )
 
     def passing(self, run_id):
@@ -4672,10 +4828,11 @@ gh() {
             "applied the release contract to the bytes GitHub serves."
         )
 
-    def resolution(self, run_id):
+    def resolution(self, run_id, attempt=1):
         return (
             "<!-- resolution: "
-            f"https://github.com/example/repo/actions/runs/{run_id} -->"
+            f"https://github.com/example/repo/actions/runs/{run_id} "
+            f"attempt={attempt} -->"
         )
 
     def test_report_refreshes_each_app_login_for_the_exact_tag(self):
@@ -4941,6 +5098,60 @@ gh() {
         )
         self.assertEqual(
             result, "issue #42 has no newer failure or resolution to apply\n"
+        )
+
+    def test_a_newer_attempt_of_the_same_run_closes_an_open_issue(self):
+        pages = [[("app/github-actions", self.resolution("101", attempt=2))]]
+        result = self.output(
+            "reconcile", body=self.report("101", attempt=1), pages=pages
+        )
+        self.assertEqual(
+            result,
+            "run 100 closes issue #42: resolution 101 is newer than failure 101\n"
+            "close: 42\n",
+        )
+
+    def test_a_newer_attempt_of_the_same_run_reopens_a_closed_issue(self):
+        pages = [[("app/github-actions", self.resolution("101", attempt=1))]]
+        result = self.output(
+            "reconcile",
+            issues=[],
+            closed_issues=[self.issue()],
+            body=self.report("101", attempt=2),
+            pages=pages,
+        )
+        self.assertEqual(
+            result,
+            "run 100 reopens issue #42: failure 101 is newer than resolution 101\n"
+            "reopen: 42\n",
+        )
+
+    def test_newer_failure_on_a_closed_predecessor_keeps_the_open_successor_open(self):
+        # Pass 100 resolves the open successor #42, but a newer failure 101 landed on
+        # closed predecessor #41. Reading only #42 would close it and leave both closed.
+        issue_map = {
+            "41": {"body": self.report("101"), "state": "CLOSED"},
+            "42": {"body": self.report("99"), "state": "OPEN"},
+        }
+        comment_map = {
+            "41": self.comment_pages([]),
+            "42": self.comment_pages(
+                [[("app/github-actions", self.resolution("100"))]]
+            ),
+        }
+        result = self.output(
+            "reconcile",
+            issues=[self.issue(42)],
+            closed_issues=[self.issue(41)],
+            issue_map=issue_map,
+            comment_map=comment_map,
+            run_id="102",
+        )
+        self.assertNotIn("close:", result)
+        self.assertEqual(
+            result,
+            "run 102 reopens issue #41: failure 101 is newer than resolution 100\n"
+            "reopen: 41\n",
         )
 
 

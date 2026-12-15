@@ -77,19 +77,35 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 
 ### Changed
-- `verify-release.yml` now serializes issue reconciliation per tag without dropping queued
-  reports. The report job records a failure as a comment or new issue and records a pass
-  as a resolution comment on the open or newest closed tag issue, without changing issue
-  state. A new `reconcile` job needs the report job, runs under `if: always()`, and has a
-  concurrency group keyed on the release tag with `cancel-in-progress: false`. Every report
-  and resolution is recorded before the reconcile job queues, so replacing a pending
-  reconcile loses no report: the newest reconcile reads the whole recorded history and
-  closes an open issue when a resolution is newer than every failure, or reopens a closed
-  issue when a failure is newer than every resolution. This closes the stale-snapshot
-  reopen race. `Tools/check-workflows.py` requires the split, the per-tag concurrency
-  group, the fail-closed history reads, and the conditional close and reopen branches;
-  `Tools/test_check_workflows.py` covers the interleaving where a newer pass stays closed
-  after an older reconcile runs.
+- `verify-release.yml` now serializes issue reconciliation per tag without dropping
+  recorded reports on an existing issue. The report job records a failure as a comment or
+  new issue and records a pass as a resolution comment on the open or newest closed tag
+  issue, without changing issue state. Failure and resolution markers carry the run
+  attempt, and reconciliation orders history by run id and then run attempt, so a rerun
+  of the same run id can supersede an earlier attempt. A new `reconcile` job needs the
+  report job, runs under `if: always()`, and has a concurrency group keyed on a SHA-256
+  hash of the exact tag published by the report job with `cancel-in-progress: false`;
+  tags that differ only in case do not share a queue. For a tag that already has an
+  issue, every report and resolution is recorded before the reconcile job queues, so a
+  pending reconcile replaced by GitHub loses no recorded report. The newest reconcile
+  reads every open and closed app-authored issue with the tag title, keeps only the exact
+  app logins, fails closed on a body, state or comments read error, and compares the
+  combined history: it closes every open issue when the newest resolution is newer than
+  every failure, or reopens the closed issue holding the newest failure when it is newer
+  than every resolution. A pass that finds no issue records no resolution, so a delayed
+  older failure can create an issue that stays open until a newer pass records a
+  resolution. `Tools/check-workflows.py` requires the split, the case-safe concurrency
+  group, the matching report and reconcile titles, author-filtered open and closed
+  lookups, the exact app-login comment filter, run-attempt ordering, the fail-closed
+  history reads, and active close and reopen command lines;
+  `Tools/test_check_workflows.py` covers the interleavings, including a newer pass staying
+  closed after an older reconcile runs and a failure on a closed predecessor keeping an
+  open successor from closing.
+- `ruleset-audit.yml` and `verify-release-audit.yml` now serialize their audit job per
+  audit issue with `cancel-in-progress: false`, so two overlapping failures cannot both
+  read the same body and let the older edit replace the newer findings. The retry loop
+  variable in every `read_after_close` helper is now `_`, so ShellCheck no longer fails
+  the workflow lint step.
 - Scheduled audit failure reporters now reconcile an issue after a body edit or marker
   comment: they read its state, and when a pass closed it they reopen only if no newer
   resolution supersedes this run, re-reading history after the reopen and closing back if

@@ -1270,19 +1270,28 @@ changes issue state: the failure reporter records its report as a comment or a n
 and the passing step records a tag-scoped resolution comment on the open issue, or on the
 newest closed issue with the same title when none is open. A separate `reconcile` job is
 the only writer of open and closed. It needs the report job, uses `if: always()`, and has
-a concurrency group keyed on the release tag with `cancel-in-progress: false`, so one
-reconciliation per tag changes state at a time. Every report and resolution is recorded
-before the reconcile job queues. A pending reconcile job that GitHub replaces therefore
-loses no report: the newest reconcile reads the whole recorded history and closes an open
-issue when a resolution is newer than every failure, or reopens a closed issue when a
-failure is newer than every resolution. The read counts failure reports marked
-`<!-- failure-report: <run url> -->` and resolutions marked `<!-- resolution: <run url> -->`
-separately, keeps only the app logins, and fails closed when the body or comments request
-fails. The top-level concurrency group stays per run so verification and report runs are
-never replaced while they wait. The same read-and-reopen rule holds every audit named in
-`REOPENING_AUDITS` — `pin-audit.yml`, `ruleset-audit.yml`, `main-health-audit.yml`,
-`verify-release-audit.yml` and `key-drift-audit.yml` — because the race is the same one:
-each close there is followed by the read again and the reopen. `verify-release.yml` uses
+a concurrency group keyed on a SHA-256 hash of the exact tag published by the report job
+with `cancel-in-progress: false`, so tags that differ only in case do not share a
+reconciliation queue and one reconciliation per tag changes state at a time. For a tag
+that has an issue, every report and resolution is recorded before the reconcile job
+queues. A pending reconcile job that GitHub replaces therefore loses no recorded report:
+the newest reconcile reads every open and closed app-authored issue with the tag title
+and compares the combined history by run id and then run attempt, closing every open
+issue when the newest resolution is newer than every failure, or reopening the closed
+issue holding the newest failure when it is newer than every resolution. A pass that
+finds no issue records no resolution, so a delayed older failure can create an issue that
+stays open until a newer pass records one. The read counts failure reports marked
+`<!-- failure-report: <run url> attempt=<n> -->` and resolutions marked
+`<!-- resolution: <run url> attempt=<n> -->` separately, keeps only the exact app logins
+on the lookups and the comment read, and fails closed when any body, state or comments
+request fails. The top-level concurrency group stays per run so verification and report
+runs are never replaced while they wait. The same read-and-reopen rule holds every audit
+named in `REOPENING_AUDITS` — `pin-audit.yml`, `ruleset-audit.yml`,
+`main-health-audit.yml`, `verify-release-audit.yml` and `key-drift-audit.yml` — because
+the race is the same one: each close there is followed by the read again and the reopen.
+The ruleset and verify-release audits serialize their audit job per issue with
+`cancel-in-progress: false`, because their body guard reads the issue body before it
+edits it and GitHub has no conditional edit. `verify-release.yml` uses
 the per-tag serialized `reconcile` job described above instead, so a stale read cannot
 outlive a completed resolution. When a passing verification finds no open issue, its
 record step writes the resolution comment on the newest closed issue with the same title,
