@@ -639,6 +639,7 @@ VERIFY_READ_FAILURE = "issue_has_current_failure"
 VERIFY_ASSET_RECHECK = "served_assets_unchanged"
 VERIFY_RECHECK_REPORT = "recheck_served_assets_for_report"
 VERIFY_FAILURE_ORDER = "failure_order_is_current"
+VERIFY_RECLASSIFY = "refresh_current_failures"
 VERIFY_PENDING_NUMBER = "pending_reconcile_number"
 VERIFY_RECORD_PENDING = "record_pending_reconcile"
 VERIFY_CLEAR_PENDING = "clear_pending_reconcile"
@@ -3497,7 +3498,7 @@ def check_verify_report(label, data):
         (VERIFY_REPLACE_GUARD, "does not check the pass again before creating an issue"),
         ('result_marker failure linux "$linux_failure" "$linux_failure_assets" "$run_id"', "does not record the Linux failure order and asset identity"),
         ('result_marker failure windows "$windows_failure" "$windows_failure_assets" "$run_id"', "does not record the Windows failure order and asset identity"),
-        (VERIFY_FAILURE_ORDER, "does not check whether a failed platform's assets still match the served pair"),
+        (VERIFY_RECLASSIFY, "does not recompute failure currency from the refreshed covering passes"),
         (VERIFY_RECHECK_REPORT, "does not report an inconclusive asset recheck"),
         ('result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS"', "does not include the Linux pass marker in a failure report"),
         ('result_marker pass windows "$VERIFY_WINDOWS_ORDER" "$VERIFY_WINDOWS_ASSETS"', "does not include the Windows pass marker in a failure report"),
@@ -3518,26 +3519,32 @@ def check_verify_report(label, data):
             f"{label}: the step that files the issue must download and read the assets "
             "served now before it records or compares passes"
         )
-    before_lookup = script[:script.find(VERIFY_ISSUE_LOOKUP)]
-    suppressed = branch_body(before_lookup, VERIFY_FAILURE_PASS_GUARD) or ""
+    guard_at = script.find(VERIFY_FAILURE_PASS_GUARD)
+    suppressed = branch_body(script, VERIFY_FAILURE_PASS_GUARD) or ""
+    recheck_at = script.find(VERIFY_RECHECK_REPORT)
     if (
-        "record_passes" not in before_lookup
+        not 0 <= script.find("record_passes") < guard_at
         or "exit 0" not in suppressed
-        or VERIFY_RECHECK_REPORT not in suppressed
         or VERIFY_RECONCILE not in suppressed
     ):
         return fail(
-            f"{label}: the failure step must re-check served assets, record passes, "
-            "reconcile superseded alerts, and skip superseded reports"
+            f"{label}: the failure step must record passes, reconcile superseded "
+            "alerts, and skip superseded reports"
+        )
+    if not 0 <= recheck_at < guard_at:
+        return fail(
+            f"{label}: the failure step must re-check served assets before deciding "
+            "whether a failure is current"
         )
     if not (
         0 <= script.find("refresh_covering_passes")
-        < script.find(VERIFY_FAILURE_ORDER)
-        < script.find(VERIFY_FAILURE_PASS_GUARD)
+        < script.find(VERIFY_RECLASSIFY)
+        < guard_at
     ):
         return fail(
             f"{label}: the failure step does not compare each failed platform's asset "
-            "identity with the served pair before deciding whether the failure is current"
+            "identity with the refreshed covering passes before deciding whether the "
+            "failure is current"
         )
     if script.count(VERIFY_RECHECK_REPORT) < 3:
         return fail(
@@ -3547,12 +3554,19 @@ def check_verify_report(label, data):
     creates = command_count(script, "gh issue create")
     if creates != 2 or any(
         command_count(branch_body(path, VERIFY_REPLACE_GUARD) or "", "gh issue create") != 1
-        or not 0 <= path.find("read_passes") < path.find(VERIFY_RECHECK_REPORT) < path.find(VERIFY_REPLACE_GUARD)
+        or not (
+            0 <= path.find("read_passes")
+            < path.find(VERIFY_RECHECK_REPORT)
+            < path.find("refresh_covering_passes")
+            < path.find(VERIFY_RECLASSIFY)
+            < path.find(VERIFY_REPLACE_GUARD)
+        )
         for path in (closed_branch, branch_else_body(script, 'if [ -n "$number" ]; then') or "")
     ):
         return fail(
             f"{label}: the step that files the issue runs `gh issue create` outside the "
-            "branch that checks for a newer passing result in one of the two creation paths"
+            "branch that checks for a newer passing result after recomputing failure "
+            "currency from refreshed passes in one of the two creation paths"
         )
 
     if not closers:
@@ -3637,6 +3651,7 @@ def check_verify_report(label, data):
         (VERIFY_ASSET_RECHECK + "() {", "has no post-close served-asset recheck helper"),
         (VERIFY_RECHECK_REPORT + "() {", "has no reporter for an inconclusive asset recheck"),
         (VERIFY_FAILURE_ORDER + "() {", "has no per-failure currency check"),
+        (VERIFY_RECLASSIFY + "() {", "has no refreshed failure-currency helper"),
         ("latest_matching_pass_run", "does not read the run id of a matching pass"),
         (VERIFY_PENDING_NUMBER + "() {", "has no pending-reconciliation lookup"),
         (VERIFY_RECORD_PENDING + "() {", "does not record an alert as pending reconciliation"),
@@ -4904,7 +4919,7 @@ def argument_value(script, argument):
 
 
 WRITE_TARGET = re.compile(
-    r"(?:(?<![\w-])tee(?:\s+-a)?\s+|>>?\s*)([\"']?)([^\s\"'|;&]+)\1"
+    r"(?:(?<![\w-])tee(?:\s+-a)?\s+|>>?\s*)([\"']?)([^\s\"'|;&]+)\1(?=$|[\s|;&<>()])"
 )
 
 
@@ -5157,6 +5172,7 @@ past 65,536 characters is refused with a 422 that files nothing.
                         "condition": condition,
                         "env": step_env,
                         "name": str(step.get("name") or ""),
+                        "job": name,
                     }
                 )
             if not invocation.search(script):
@@ -6334,42 +6350,65 @@ past 65,536 characters is refused with a 422 that files nothing.
     # close it while a newer failure is reporting, and a reporter can read the open body
     # before another edits it. The group is shared and retains pending runs.
     if newest:
-        reporter_script = guarded[0]["script"]
-        job = next(
-            (
-                item
-                for item in jobs.values()
-                if isinstance(item, dict)
-                and any(
-                    isinstance(step, dict)
-                    and str(step.get("run") or "") == reporter_script
-                    for step in item.get("steps") or []
+        relevant = [
+            entry
+            for entry in reports
+            if any(
+                command in entry["script"]
+                for command in (
+                    "gh issue create",
+                    "gh issue comment",
+                    "gh issue edit",
+                    "gh issue close",
+                    "gh issue reopen",
                 )
-            ),
-            None,
-        )
-        serial = job.get("concurrency") if isinstance(job, dict) else None
-        group = serial.get("group") if isinstance(serial, dict) else None
-        if (
-            not isinstance(group, str)
-            or not group.strip()
-            or "${{" in group
-        ):
-            fail(
-                f"{label}: the job that reports a failure has no shared concurrency group, "
-                "so two failing runs can read the open body before either edits it and an "
-                "older report can replace a newer one"
             )
-        elif serial.get("cancel-in-progress"):
-            fail(
-                f"{label}: the job that reports a failure cancels a running audit, so a "
-                "failing run can be stopped before it reports"
-            )
-        elif serial.get("queue") != "max":
-            fail(
-                f"{label}: the job that reports a failure has no `queue: max`, so a later "
-                "run replaces a pending audit and its failure is never reported"
-            )
+        ]
+        scoped = [(guarded[0]["job"], "the job that reports a failure")]
+        for entry in relevant:
+            if entry["job"] not in {job_name for job_name, _ in scoped}:
+                scoped.append((entry["job"], "the job that writes or closes an issue"))
+        shared_group = None
+        for job_name, role in scoped:
+            scoped_job = jobs.get(job_name)
+            if not isinstance(scoped_job, dict):
+                serial = None
+            elif "concurrency" in scoped_job:
+                serial = scoped_job.get("concurrency")
+            else:
+                serial = data.get("concurrency")
+            group = serial.get("group") if isinstance(serial, dict) else None
+            if (
+                not isinstance(group, str)
+                or not group.strip()
+                or "${{" in group
+            ):
+                fail(
+                    f"{label}: {role} has no shared concurrency group, so two issue "
+                    "steps can run at once and race to create, reopen or close the same "
+                    "report"
+                )
+                break
+            if serial.get("cancel-in-progress"):
+                fail(
+                    f"{label}: {role} cancels a running audit, so a failing run can be "
+                    "stopped before it reports"
+                )
+                break
+            if serial.get("queue") != "max":
+                fail(
+                    f"{label}: {role} has no `queue: max`, so a later run replaces a "
+                    "pending audit and its failure is never reported"
+                )
+                break
+            if shared_group is None:
+                shared_group = group
+            elif group != shared_group:
+                fail(
+                    f"{label}: {role} uses concurrency group {group!r}, not the failure "
+                    f"reporter's {shared_group!r}, so the issue steps can overlap"
+                )
+                break
     if len(problems) == before:
         print(
             f"ok {label}: {audit['summary']}, with its own token, reporting its "

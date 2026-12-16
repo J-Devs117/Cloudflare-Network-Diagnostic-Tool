@@ -983,13 +983,14 @@ names the same failing checks, so the body always reads as the current state, le
 a passing run's close as a comment. The three that run daily used to keep their comments as
 the record of how long a fault lasted, and that record is now the edit history of one body
 plus the drill issues, because a second finding filed as a comment sat below a body that
-named only the first. The pin, ruleset and verify-release reporters each read the lines
-their body quotes and the open body's own, and rewrite the body only when the two differ,
-so a set that did not change writes nothing at all; main-health edits on every failing run
-instead. `Tools/check-workflows.py` names the form in each audit's `SCHEDULED_AUDITS`
-entry, holds each reporter to it and fails the other one, and holds an audit whose entry
-sets `body_compare` to that comparison, with its write inside it rather than beside it, so
-none drifts into the other's way of writing without a test saying so.
+named only the first. The pin, ruleset, verify-release and main-health reporters replace
+the body on every newer failure, even when the findings match: the body names the run that
+wrote it, and the closer reads that run id, so skipping the edit would leave an older run
+id in the body and let a delayed passing run close the issue over a newer failure.
+`Tools/check-workflows.py` names the form in each audit's `SCHEDULED_AUDITS` entry, holds
+each reporter to it and fails the other one, and rejects a reporter that compares its
+findings or the open body to skip an update, so none drifts into the other's way of
+writing without a test saying so.
 `Tools/test_check_main_health.py` pins the audit itself offline.
 
 `.github/workflows/pin-review.yml` runs the same audit on a pull request that changes a
@@ -1234,14 +1235,15 @@ since a `gh` error is the one input nobody here bounds. A later verification of 
 tag closes its report after both jobs conclude `success`, based on per-platform completion
 markers in the issue body and bot comments and on passes that match the served assets. A
 mixed run can also reconcile an alert when stored passes cover the remaining failures. An
-untimestamped failure (order `0`) is cleared only by a later pass on the same served pair
-whose run id is greater than the failure marker's run id; a failure on a replaced asset
-pair is suppressed once the served pair has passed, while a failure with no asset identity
-keeps the conservative order comparison. Before closing, the closer records the alert as
-pending reconciliation in the verification history; a retry resumes that alert even when it
-is closed, and clears the pending record only after the post-close asset recheck and any
-required reopen succeed. An inconclusive post-close recheck reopens the alert and fails the
-run so the operator retries. Both steps reject a tag that is not `vMAJOR.MINOR.PATCH`
+untimestamped failure (order `0`) on the served pair is cleared only by a pass on the same
+pair whose run id is greater than the failure marker's run id; a failure on a replaced
+asset pair is suppressed once the served replacement pair has a recorded pass, regardless
+of run id, while a failure with no asset identity keeps the conservative order comparison.
+Before closing, the closer records the alert as pending reconciliation in the verification
+history; a retry resumes that alert even when it is closed, and clears the pending record
+only after the post-close asset recheck and any required reopen succeed. An inconclusive
+post-close recheck reopens the alert and fails the run so the operator retries. Both
+steps reject a tag that is not `vMAJOR.MINOR.PATCH`
 before any `gh` call, so a dispatch tag starting with `-` cannot be parsed as an option,
 and both read the served asset hashes through one helper in the shared verification state.
 Both steps use a title that includes the tag and look up only issues filed by the bot.

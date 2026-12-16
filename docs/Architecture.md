@@ -232,11 +232,11 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   there, so an older pass cannot close a newer report, and the reporter refreshes
   it by replacing the body, because a comment per run would bury the set a reader comes
   for; `Tools/check-workflows.py` names each audit's form in its
-  `SCHEDULED_AUDITS` entry, fails the other one, and holds an entry that sets
-  `body_compare` to reading the lines its body quotes and the open body's own and writing
-  only when the two differ. That write has to sit inside the branch the comparison opens,
-  not beside it, since an edit made after the comparison runs on a run whose findings
-  already match the open body.
+  `SCHEDULED_AUDITS` entry, fails the other one, and rejects a reporter that compares its
+  findings or the open body to skip an update. Every newer failure must replace the body,
+  even when the findings match, because the body names the run that wrote it and the
+  closer reads that run id: a skipped edit leaves an older run id there and lets a delayed
+  passing run close the issue over a newer failure.
   `.github/workflows/ruleset-audit.yml` keeps the same steps for the same reason, since
   nothing gates on it either: a daily cron, `workflow_dispatch` and a timeout; a step that
   hands `Tools/check-ruleset.py` to an interpreter with

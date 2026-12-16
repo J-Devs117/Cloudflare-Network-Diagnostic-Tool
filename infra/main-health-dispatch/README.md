@@ -20,8 +20,9 @@ is on `main`. The Worker dispatches the workflow on `main`, and GitHub can rejec
 input that `main` does not declare with HTTP 422, so a Worker deployed first starts no
 run for that cron slot. An older Worker sends no marker. Before the first marked run
 exists, a recent unmarked dispatch leaves the timer unknown because it could be the
-older Worker or a hand press. Deploy promptly after the merge, so a marked run
-establishes the new history.
+older Worker or a hand press, and while it is unknown the next audit does not file a
+stopped-timer issue. Deploy promptly after the merge, so a marked run establishes the new
+history.
 
 ## Token
 
@@ -130,9 +131,12 @@ whose `display_title` is `Main health [main-health-dispatch]`, and files one iss
 the newest remaining run is older than three hours; a marked run inside the bound closes
 it. Three hours is twelve slots of the cron below. A hand dispatch of the audit creates
 the same event as the Worker's, but leaves `dispatched_by` empty and gets a title without
-the marker, so it never counts: no number of presses can clear a stop or hide it. A failed
-audit still files a stopped timer, but it never closes the dispatcher issue; only a passing
-audit whose run id is not older than the run named in the issue body can close it.
+the marker, so it never counts: after a marked run appears, no number of presses can
+clear a stop or hide it. Before a marked run appears in the listing, a recent hand dispatch
+leaves the timer state unknown, so the next audit does not file a stopped-timer issue even
+if it would otherwise file one. A failed audit still files a stopped timer, but it never
+closes the dispatcher issue; only a passing audit whose run id is not older than the run
+named in the issue body can close it.
 
 ## Check
 
