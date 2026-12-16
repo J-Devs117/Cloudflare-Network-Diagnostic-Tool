@@ -199,7 +199,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `console.log` holds exactly the `dispatched main-health-audit.yml on main at …` line,
   with the workflow, the ref and the time of a fixed `scheduledTime` in it. That is the
   line the README names, so a rename of the workflow, the ref or the wording fails here
-  rather than in a log nobody reads.
+  rather than in a log nobody reads. `infra/main-health-dispatch/package.json` sets
+  `"type": "module"`, so Node 18 reads `src/index.js` as an ES module; without it the
+  Node 18 leg of `Validate` failed with `SyntaxError: Unexpected token 'export'`.
 - `Tools/check-dispatcher.py` no longer reads a hand dispatch as the Cloudflare Worker
   starting the audit. A press of **Run workflow** and a drill create the same
   `workflow_dispatch` event the Worker's dispatch creates, and GitHub records no account on
