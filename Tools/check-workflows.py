@@ -620,7 +620,13 @@ VERIFY_ORDER_ENV = {
     "VERIFY_WINDOWS_RESULT": "${{ needs.verify-windows.result }}",
 }
 VERIFY_OUTPUT = "${{ steps.verified_at.outputs.at }}"
+VERIFY_ASSETS_OUTPUT = "${{ steps.verified_assets.outputs.id }}"
 VERIFY_REPORT_GROUP = "verify-release-report-${{ github.event.release.tag_name || inputs.tag }}"
+VERIFY_ASSET_ENV = {
+    "VERIFY_ASSETS": "${{ needs.verify.outputs.verified_assets }}",
+    "VERIFY_WINDOWS_ASSETS": "${{ needs.verify-windows.outputs.verified_assets }}",
+}
+VERIFY_RECONCILE = "reconcile_alert"
 VERIFY_CHECKS = {
     "verify": ("Tools/check-release-assets.sh",),
     "verify-windows": ("Tools/check-archive.py", "./Tools/check-installers.ps1"),
@@ -3154,6 +3160,15 @@ def check_release_dispatch(label, data):
     print(f"ok {label}: publishes the release, then dispatches {VERIFY_WORKFLOW}")
 
 
+def writes_github_output(run, key):
+    """Whether a step writes `key=...` to GITHUB_OUTPUT in bash or pwsh form."""
+    escaped = re.escape(key)
+    return bool(
+        re.search(r'(?m)^\s*echo\s+"' + escaped + r'=[^"]*"\s*>>\s*"\$GITHUB_OUTPUT"\s*$', run)
+        or re.search(r'(?m)^\s*"' + escaped + r'=[^"]*"\s*>>\s*\$env:GITHUB_OUTPUT\s*$', run)
+    )
+
+
 def has_verify_issue_lookup(script):
     """Both verification steps must encode the same tag-specific title before lookup."""
     lines = [line.strip() for line in script.splitlines()]
@@ -3229,7 +3244,9 @@ def check_verify_report(label, data):
                 continue
             if "gh issue create" in script:
                 filers.append((name, job, step))
-            if "gh issue close" in script:
+            if "gh issue close" in script or (
+                VERIFY_RECONCILE in script and "gh issue create" not in script
+            ):
                 closers.append((name, job, step))
     if not filers:
         return fail(
@@ -3274,18 +3291,38 @@ def check_verify_report(label, data):
                 f"finished as `verified_at`; without that output the report cannot order "
                 "a failure and a pass by when the release was actually verified"
             )
+        if outputs.get("verified_assets") != VERIFY_ASSETS_OUTPUT:
+            return fail(
+                f"{label}: job '{verifier}' does not export the identity of the "
+                "assets it checked as `verified_assets`; without it a slow pass on old "
+                "assets can clear a failure on their replacement"
+            )
         steps = [step for step in vjob.get("steps") or () if isinstance(step, dict)]
         stamp_positions = [
             i for i, step in enumerate(steps)
             if step.get("id") == "verified_at"
             and actions_expression(step.get("if")) == "always()"
-            and "GITHUB_OUTPUT" in str(step.get("run") or "")
+            and writes_github_output(str(step.get("run") or ""), "at")
+        ]
+        asset_positions = [
+            i for i, step in enumerate(steps)
+            if step.get("id") == "verified_assets"
+            and writes_github_output(str(step.get("run") or ""), "id")
         ]
         checks = VERIFY_CHECKS.get(verifier, ())
         stamped = len(stamp_positions) == 1 and all(
             any(check in str(step.get("run") or "") for step in steps[:stamp_positions[0]])
             and not any(check in str(step.get("run") or "") for step in steps[stamp_positions[0]:])
             for check in checks
+        )
+        assets_recorded = (
+            len(asset_positions) == 1
+            and len(stamp_positions) == 1
+            and asset_positions[0] < stamp_positions[0]
+            and any(
+                "gh release download" in str(step.get("run") or "")
+                for step in steps[:asset_positions[0]]
+            )
         )
         if not stamped or any(
             REPORT_DRILL_MARKER in str(step.get("run") or "")
@@ -3294,6 +3331,12 @@ def check_verify_report(label, data):
             return fail(
                 f"{label}: job '{verifier}' must write its `verified_at` output "
                 "under `if: always()` after its verification steps"
+            )
+        if not assets_recorded:
+            return fail(
+                f"{label}: job '{verifier}' must record the identity of the downloaded "
+                "assets as `verified_assets` before it finishes, so a pass on old assets "
+                "cannot clear a failure on their replacement"
             )
     serial = job.get("concurrency")
     group = serial.get("group") if isinstance(serial, dict) else None
@@ -3386,6 +3429,12 @@ def check_verify_report(label, data):
                 f"{label}: the step that files the issue does not set `{key}: {value}`, "
                 "so a failure report cannot carry the time its verification finished"
             )
+    for key, value in VERIFY_ASSET_ENV.items():
+        if filing_env.get(key) != value:
+            return fail(
+                f"{label}: the step that files the issue does not set `{key}: {value}`, "
+                "so a pass cannot carry the identity of the assets it checked"
+            )
     if not PIPEFAIL_SET.search(script):
         return fail(
             f"{label}: the step that files the issue does not run under `set -o "
@@ -3453,13 +3502,29 @@ def check_verify_report(label, data):
         ("result_marker failure linux", "does not record the Linux failure order"),
         ("result_marker failure windows", "does not record the Windows failure order"),
         ("printf '\\n%s\\n' \"$marker\"", "does not write the failure markers into the body"),
+        ("if ! record_passes; then", "does not continue reporting when pass history cannot be read or saved"),
+        ("unjudged_failure=true", "does not treat a failed job without a completion stamp as current"),
+        ("refresh_covering_passes", "does not require a pass to match the assets served now"),
+        (VERIFY_RECONCILE, "does not reconcile an alert after a mixed run records the last pass"),
     ):
         if line not in script:
             return fail(f"{label}: the step that files the issue {problem}")
+    if not 0 <= script.find("served_id=") < script.find("record_passes"):
+        return fail(
+            f"{label}: the step that files the issue must read the assets served now "
+            "before it records or compares passes"
+        )
     before_lookup = script[:script.find(VERIFY_ISSUE_LOOKUP)]
     suppressed = branch_body(before_lookup, VERIFY_FAILURE_PASS_GUARD) or ""
-    if "record_passes" not in before_lookup or "exit 0" not in suppressed:
-        return fail(f"{label}: the failure step must record passes and skip superseded reports")
+    if (
+        "record_passes" not in before_lookup
+        or "exit 0" not in suppressed
+        or VERIFY_RECONCILE not in suppressed
+    ):
+        return fail(
+            f"{label}: the failure step must record passes, reconcile superseded alerts, "
+            "and skip superseded reports"
+        )
     creates = command_count(script, "gh issue create")
     if creates != 2 or any(
         command_count(branch_body(path, VERIFY_REPLACE_GUARD) or "", "gh issue create") != 1
@@ -3492,9 +3557,10 @@ def check_verify_report(label, data):
             "report job's own status, which `if: always()` leaves green, so the closer runs "
             "on a failed verification and closes the report of the fault it describes"
         )
-    if not AUDIT_TITLE_USE.search(closed):
+    state_script = str(env.get("VERIFY_STATE") or "")
+    if not AUDIT_TITLE_USE.search(state_script):
         return fail(
-            f"{label}: the step that closes the issue names its own copy of the title "
+            f"{label}: the shared alert reconciliation names its own copy of the title "
             f"instead of reading `${AUDIT_TITLE}`"
         )
     if (closed_step.get("env") or {}).get("GH_TOKEN") != AUDIT_TOKEN:
@@ -3510,60 +3576,93 @@ def check_verify_report(label, data):
                 f"{label}: the step that closes the issue does not set `{key}: {value}`, "
                 "so a pass cannot be ordered against the failures it clears"
             )
+    for key, value in VERIFY_ASSET_ENV.items():
+        if closed_env.get(key) != value:
+            return fail(
+                f"{label}: the step that closes the issue does not set `{key}: {value}`, "
+                "so a pass cannot carry the identity of the assets it checked"
+            )
     if not PIPEFAIL_SET.search(closed):
         return fail(
             f"{label}: the step that closes the issue does not run under `set -o "
             "pipefail`, so a failed lookup reads as \"no issue open\" and the issue stays "
             "open while the step exits 0"
         )
-    if not has_verify_issue_lookup(closed):
+    if not has_verify_issue_lookup(state_script):
         return fail(
-            f"{label}: the step that closes the issue does not read the issue through the "
-            "one lookup pinned as `VERIFY_ISSUE_LOOKUP` (--limit 1000), so a full issue list "
-            "leaves the report open"
+            f"{label}: the shared release reporter state does not read the alert through "
+            "the one lookup pinned as `VERIFY_ISSUE_LOOKUP` (--limit 1000), so a full "
+            "issue list could leave the report open"
         )
-    state_script = str(env.get("VERIFY_STATE") or "")
     for line, problem in (
         (VERIFY_BODY_READ, "does not read the issue body"),
         (VERIFY_COMMENTS_READ, "does not read only bot-authored comments"),
         ("latest_order failure linux", "does not read the Linux failure order"),
         ("latest_order failure windows", "does not read the Windows failure order"),
-        ("latest_order pass linux", "does not read the Linux pass order"),
-        ("latest_order pass windows", "does not read the Windows pass order"),
+        ("latest_pass linux", "does not read the latest Linux pass"),
+        ("latest_pass windows", "does not read the latest Windows pass"),
+        ("latest_matching_pass linux", "does not read a Linux pass that matches the served assets"),
+        ("latest_matching_pass windows", "does not read a Windows pass that matches the served assets"),
+        ("linux_pass_assets", "does not record the assets a Linux pass checked"),
+        ("windows_pass_assets", "does not record the assets a Windows pass checked"),
         (r'select(.title == $journal_title and .user.login == \"github-actions[bot]\")', "does not authenticate the pass record"),
         ('-f state=closed --silent', "does not persist passing results in the pass record"),
+        (VERIFY_RECONCILE + "() {", "has no shared alert reconciliation"),
+        ("assets=$4", "does not write the checked asset identity into a marker"),
+        ("gh issue close", "does not close a cleared alert"),
+        ("gh issue reopen", "never reopens it when a newer failure arrives"),
+        (VERIFY_ISSUE_STATE, "does not reread the alert issue state"),
+        (VERIFY_CLOSED, "does not check that the alert issue is closed"),
     ):
         if line not in state_script:
             return fail(f"{label}: the shared release reporter state {problem}")
-    close_at = closed.find("gh issue close")
-    before, after = closed[:close_at], closed[close_at:]
-    if "$marker" not in after.splitlines()[0]:
-        return fail(f"{label}: the step that closes the issue does not include the pass marker")
-    if not (
-        0 <= before.find(VERIFY_STATE_SOURCE) < before.find("record_passes")
-        < before.find(VERIFY_ISSUE_LOOKUP)
+    if VERIFY_RECONCILE not in closed or not (
+        0 <= closed.find(VERIFY_STATE_SOURCE) < closed.find("record_passes")
+        < closed.find(VERIFY_RECONCILE)
     ):
-        return fail(f"{label}: the closer must record a pass even when no alert is open")
-    pre_else = branch_else_body(closed, VERIFY_NEWER_FAILURE) or ""
-    if VERIFY_READ_FAILURE not in before or "gh issue close" not in pre_else:
-        return fail(f"{label}: the step that closes the issue does not compare a newer failure before closing")
-    if not 0 <= after.find("read_passes") < after.find(VERIFY_READ_FAILURE) < after.find(VERIFY_NEWER_FAILURE):
-        return fail(f"{label}: the step that closes the issue does not reread the issue and pass record after the close")
-    if "gh issue reopen" not in after:
         return fail(
-            f"{label}: the step that closes the issue never reopens it when a newer "
-            "failure arrives after the close"
+            f"{label}: the closer must reconcile open alerts and must record a pass "
+            "even when no alert is open"
         )
+    if not (
+        closed.find("gh release download") >= 0
+        and closed.find("sha256sum") >= 0
+        and 0 <= closed.find("served_id=") < closed.find("record_passes")
+    ):
+        return fail(
+            f"{label}: the closer must read the assets served now before it records a pass"
+        )
+    if (
+        'result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS"' not in closed
+        or 'result_marker pass windows "$VERIFY_WINDOWS_ORDER" "$VERIFY_WINDOWS_ASSETS"' not in closed
+    ):
+        return fail(
+            f"{label}: the step that closes the issue must include the checked asset "
+            "identity in its pass markers"
+        )
+    helper_at = state_script.find(VERIFY_RECONCILE + "() {")
+    helper = state_script[helper_at:]
+    close_at = helper.find("gh issue close")
+    before, after = helper[:close_at], helper[close_at:]
+    if close_at < 0 or "$marker" not in after.splitlines()[0]:
+        return fail(f"{label}: the shared alert reconciliation does not include the pass marker")
+    if VERIFY_READ_FAILURE not in before or VERIFY_NEWER_FAILURE not in before:
+        return fail(f"{label}: the shared alert reconciliation does not compare a newer failure before closing")
+    pre_else = branch_else_body(helper, VERIFY_NEWER_FAILURE) or ""
+    if "gh issue close" not in pre_else:
+        return fail(f"{label}: the shared alert reconciliation does not close only when no failure is current")
+    if not 0 <= after.find("read_passes") < after.find(VERIFY_READ_FAILURE) < after.find(VERIFY_NEWER_FAILURE):
+        return fail(f"{label}: the shared alert reconciliation does not reread the issue and pass record after the close")
     outer = branch_body(after, VERIFY_NEWER_FAILURE) or ""
     if VERIFY_ISSUE_STATE not in outer or VERIFY_CLOSED not in outer:
         return fail(
-            f"{label}: the step that closes the issue does not reread the state and "
+            f"{label}: the shared alert reconciliation does not reread the state and "
             "check that it is closed inside the newer-failure branch"
         )
     inner = branch_body(outer, VERIFY_CLOSED) or ""
     if "gh issue reopen" not in inner:
         return fail(
-            f"{label}: the step that closes the issue does not reopen inside both the "
+            f"{label}: the shared alert reconciliation does not reopen inside both the "
             "newer-failure branch and the CLOSED branch"
         )
 
@@ -4468,11 +4567,14 @@ def check_dispatcher_issue(label, data, sources=None):
         return
     reporter = str(call.get("run") or "")
     require_issue_author(label, reporter, "the step that reports a stopped dispatcher")
+    reader_runner = re.compile(
+        r"(?m)^\s*(?:python3?|python)\s+Tools/check-dispatcher\.py(?=\s|$)"
+    )
     reader = next(
         (
             step
             for step in preceding
-            if "Tools/check-dispatcher.py" in str(step.get("run") or "")
+            if reader_runner.search(str(step.get("run") or ""))
         ),
         None,
     )

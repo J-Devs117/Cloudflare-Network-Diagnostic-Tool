@@ -53,6 +53,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       verified_at: ${{ steps.verified_at.outputs.at }}
+      verified_assets: ${{ steps.verified_assets.outputs.id }}
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
       # `gh release download` reads the API with this token; read access is enough.
@@ -104,6 +105,19 @@ jobs:
             --dir "dist/v${VERSION}"
           ls -l "dist/v${VERSION}"
 
+      # A pass can clear a failure only if it checked the same asset pair that is
+      # served now. Hash the two downloaded files and export that identity with the
+      # completion time so the report job can compare it across runs.
+      - name: Record the downloaded assets
+        id: verified_assets
+        shell: bash
+        run: |
+          archive="dist/v${VERSION}/mcp-installer-pack.tar.gz"
+          sums="dist/v${VERSION}/SHA256SUMS"
+          archive_sha=$(sha256sum "$archive" | cut -d ' ' -f 1)
+          sums_sha=$(sha256sum "$sums" | cut -d ' ' -f 1)
+          echo "id=${archive_sha}:${sums_sha}" >> "$GITHUB_OUTPUT"
+
       # One script applies the whole contract — checksum, required files, stamped
       # version, extraction, installer handshake — to whatever pair of assets it is
       # given. Tools/dry-run-verify-release.sh calls the same script on a pack built
@@ -132,6 +146,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       verified_at: ${{ steps.verified_at.outputs.at }}
+      verified_assets: ${{ steps.verified_assets.outputs.id }}
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
       # `gh release download` reads the API with this token; read access is enough.
@@ -179,6 +194,15 @@ jobs:
             --pattern SHA256SUMS \
             --dir "dist/v${VERSION}"
           ls -l "dist/v${VERSION}"
+
+      - name: Record the downloaded assets
+        id: verified_assets
+        shell: pwsh
+        run: |
+          $assets = "dist/v$env:VERSION"
+          $archive = (Get-FileHash "$assets/mcp-installer-pack.tar.gz" -Algorithm SHA256).Hash.ToLower()
+          $sums = (Get-FileHash "$assets/SHA256SUMS" -Algorithm SHA256).Hash.ToLower()
+          "id=$($archive):$($sums)" >> $env:GITHUB_OUTPUT
 
       # The archive half of check-release-assets.sh, in the same order: the checksum
       # covers these bytes, the stamp matches the tag, and the tree the installers are
@@ -259,8 +283,8 @@ jobs:
         }
 
         result_marker() {
-          printf '<!-- verify-release result=%s tag=%s platform=%s order=%s%s -->\n' \
-            "$1" "$tag_key" "$2" "$3" "${4:+ run=$4}"
+          printf '<!-- verify-release result=%s tag=%s platform=%s order=%s%s%s -->\n' \
+            "$1" "$tag_key" "$2" "$3" "${4:+ assets=$4}" "${5:+ run=$5}"
         }
 
         latest_order() {
@@ -275,62 +299,160 @@ jobs:
             }' | sort -n | tail -1
         }
 
+        latest_pass() {
+          awk -v tag="tag=$tag_key" -v platform="platform=$1" '
+            /^<!-- / && $1 == "<!--" && $2 == "verify-release" && $3 == "result=pass" &&
+            $4 == tag && $5 == platform && $NF == "-->" {
+              order = ""
+              assets = ""
+              for (i = 1; i <= NF; i++) {
+                if ($i ~ /^order=/) { order = $i; sub(/^order=/, "", order) }
+                if ($i ~ /^assets=/) { assets = $i; sub(/^assets=/, "", assets) }
+              }
+              if (order ~ /^[0-9]+$/) print order "\t" assets
+            }' | sort -n -k1,1 | tail -1
+        }
+
+        latest_matching_pass() {
+          awk -v tag="tag=$tag_key" -v platform="platform=$1" -v wanted="$served_id" '
+            /^<!-- / && $1 == "<!--" && $2 == "verify-release" && $3 == "result=pass" &&
+            $4 == tag && $5 == platform && $NF == "-->" {
+              order = ""
+              assets = ""
+              for (i = 1; i <= NF; i++) {
+                if ($i ~ /^order=/) { order = $i; sub(/^order=/, "", order) }
+                if ($i ~ /^assets=/) { assets = $i; sub(/^assets=/, "", assets) }
+              }
+              if (order ~ /^[0-9]+$/ && assets == wanted) print order
+            }' | sort -n | tail -1
+        }
+
         read_passes() {
-          local journal_title journal_body=''
+          local journal_title journal_body='' pass_line
           journal_title=$(jq -cn --arg title "$journal" '$title')
-          journal_number=$(gh api --paginate "repos/$GH_REPO/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100" --jq ".[] | select(.title == $journal_title and .user.login == \"github-actions[bot]\") | .number" | tail -1)
+          journal_number=''
+          journal_state=''
+          linux_pass=''
+          linux_pass_assets=''
+          windows_pass=''
+          windows_pass_assets=''
+          journal_number=$(gh api --paginate "repos/$GH_REPO/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100" --jq ".[] | select(.title == $journal_title and .user.login == \"github-actions[bot]\") | .number" | tail -1) || return 1
           if [ -n "$journal_number" ]; then
-            journal_body=$(gh issue view "$journal_number" --json body --jq '.body')
+            journal_body=$(gh issue view "$journal_number" --json body --jq '.body') || return 1
+            journal_state=$(gh issue view "$journal_number" --json state --jq '.state') || return 1
           fi
-          linux_pass=$(latest_order pass linux <<< "$journal_body")
-          windows_pass=$(latest_order pass windows <<< "$journal_body")
+          pass_line=$(printf '%s\n' "$journal_body" | latest_pass linux)
+          linux_pass=$(printf '%s' "$pass_line" | cut -f1)
+          linux_pass_assets=$(printf '%s' "$pass_line" | cut -f2)
+          pass_line=$(printf '%s\n' "$journal_body" | latest_pass windows)
+          windows_pass=$(printf '%s' "$pass_line" | cut -f1)
+          windows_pass_assets=$(printf '%s' "$pass_line" | cut -f2)
         }
 
         record_passes() {
-          local linux='' windows='' body
-          read_passes
+          local linux='' linux_assets='' windows='' windows_assets='' body
+          read_passes || return 1
           if [ "$VERIFY_RESULT" = success ] && [ -n "$VERIFY_ORDER" ] &&
              [ "$VERIFY_ORDER" -gt "${linux_pass:-0}" ]; then
             linux=$VERIFY_ORDER
+            linux_assets=$VERIFY_ASSETS
           fi
           if [ "$VERIFY_WINDOWS_RESULT" = success ] && [ -n "$VERIFY_WINDOWS_ORDER" ] &&
              [ "$VERIFY_WINDOWS_ORDER" -gt "${windows_pass:-0}" ]; then
             windows=$VERIFY_WINDOWS_ORDER
+            windows_assets=$VERIFY_WINDOWS_ASSETS
           fi
           if [ -z "$linux$windows" ]; then
-            return
+            if [ -n "$journal_number" ] && [ "$journal_state" = OPEN ]; then
+              gh api --method PATCH "repos/$GH_REPO/issues/$journal_number" -f state=closed --silent || return 1
+            fi
+            return 0
           fi
-          linux_pass=${linux:-$linux_pass}
-          windows_pass=${windows:-$windows_pass}
+          if [ -n "$linux" ]; then
+            linux_pass=$linux
+            linux_pass_assets=$linux_assets
+          fi
+          if [ -n "$windows" ]; then
+            windows_pass=$windows
+            windows_pass_assets=$windows_assets
+          fi
           body=$(
             printf 'Latest successful release verification on each platform.\n\n'
-            if [ -n "$linux_pass" ]; then result_marker pass linux "$linux_pass"; fi
-            if [ -n "$windows_pass" ]; then result_marker pass windows "$windows_pass"; fi
+            if [ -n "$linux_pass" ]; then result_marker pass linux "$linux_pass" "$linux_pass_assets"; fi
+            if [ -n "$windows_pass" ]; then result_marker pass windows "$windows_pass" "$windows_pass_assets"; fi
           )
           if [ -z "$journal_number" ]; then
-            journal_number=$(gh api "repos/$GH_REPO/issues" -f title="$journal" -f body="$body" --jq .number)
+            journal_number=$(gh api "repos/$GH_REPO/issues" -f title="$journal" -f body="$body" --jq .number) || return 1
           fi
-          gh api --method PATCH "repos/$GH_REPO/issues/$journal_number" -f body="$body" -f state=closed --silent
+          gh api --method PATCH "repos/$GH_REPO/issues/$journal_number" -f body="$body" -f state=closed --silent || return 1
+        }
+
+        refresh_covering_passes() {
+          covering_linux_pass=''
+          covering_windows_pass=''
+          if [ "$history_unknown" = true ] || [ "$unjudged_failure" = true ] || [ -z "$served_id" ]; then
+            return 0
+          fi
+          if [ -n "$linux_pass" ] && [ "$linux_pass_assets" = "$served_id" ]; then
+            covering_linux_pass=$linux_pass
+          fi
+          if [ -n "$windows_pass" ] && [ "$windows_pass_assets" = "$served_id" ]; then
+            covering_windows_pass=$windows_pass
+          fi
         }
 
         failure_is_current() {
-          { [ -n "$linux_failure" ] && [ "$linux_failure" -gt "${linux_pass:--1}" ]; } ||
-            { [ -n "$windows_failure" ] && [ "$windows_failure" -gt "${windows_pass:--1}" ]; }
+          { [ -n "$linux_failure" ] && [ "$linux_failure" -gt "${covering_linux_pass:--1}" ]; } ||
+            { [ -n "$windows_failure" ] && [ "$windows_failure" -gt "${covering_windows_pass:--1}" ]; }
         }
 
         issue_has_current_failure() {
-          local issue_body issue_comments results linux_failure windows_failure linux_pass windows_pass
-          linux_pass=$1
-          windows_pass=$2
-          issue_body=$(gh issue view "$number" --json body --jq '.body')
-          issue_comments=$(gh api --paginate "repos/$GH_REPO/issues/$number/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions") | .body')
+          local issue_body issue_comments results linux_failure windows_failure
+          local linux_pass windows_pass covering_linux_pass covering_windows_pass
+          local journal_linux=$1 journal_windows=$2
+          issue_body=$(gh issue view "$number" --json body --jq '.body') || return 1
+          issue_comments=$(gh api --paginate "repos/$GH_REPO/issues/$number/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions") | .body') || return 1
           results=$(printf '%s\n%s\n' "$issue_body" "$issue_comments")
-          linux_pass=$( { printf '%s\n' "$linux_pass"; latest_order pass linux <<< "$issue_comments"; } | sort -n | tail -1 )
-          windows_pass=$( { printf '%s\n' "$windows_pass"; latest_order pass windows <<< "$issue_comments"; } | sort -n | tail -1 )
+          linux_pass=''
+          windows_pass=''
+          if [ -n "$served_id" ]; then
+            if [ -n "$journal_linux" ] && [ "$linux_pass_assets" = "$served_id" ]; then
+              linux_pass=$journal_linux
+            fi
+            if [ -n "$journal_windows" ] && [ "$windows_pass_assets" = "$served_id" ]; then
+              windows_pass=$journal_windows
+            fi
+            linux_pass=$( { printf '%s\n' "$linux_pass"; printf '%s\n' "$issue_comments" | latest_matching_pass linux; } | sort -n | tail -1 )
+            windows_pass=$( { printf '%s\n' "$windows_pass"; printf '%s\n' "$issue_comments" | latest_matching_pass windows; } | sort -n | tail -1 )
+          fi
+          covering_linux_pass=$linux_pass
+          covering_windows_pass=$windows_pass
           linux_failure=$(latest_order failure linux <<< "$results")
           windows_failure=$(latest_order failure windows <<< "$results")
           # An API error must abort the report, rather than look like no current failure.
           if failure_is_current; then current_failure=true; else current_failure=false; fi
+        }
+
+        reconcile_alert() {
+          local issue_title number state
+          issue_title=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == $issue_title and .author.login == \"app/github-actions\") | .number" | head -1)
+          if [ -n "$number" ]; then
+            issue_has_current_failure "$linux_pass" "$windows_pass"
+            if [ "$current_failure" = true ]; then
+              printf 'A newer verification failure for %s keeps issue #%s open.\n' "$RELEASE_TAG" "$number"
+            else
+              gh issue close "$number" --comment "Verification results for $RELEASE_TAG now show no current failure as of run $run_url. The next failure opens a fresh alert."$'\n\n'"$marker"
+              read_passes || return 1
+              issue_has_current_failure "$linux_pass" "$windows_pass"
+              if [ "$current_failure" = true ]; then
+                state=$(gh issue view "$number" --json state --jq '.state')
+                if [ "$state" = 'CLOSED' ]; then
+                  gh issue reopen "$number" --comment "A newer verification failure for $RELEASE_TAG keeps this issue open."
+                fi
+              fi
+            fi
+          fi
         }
     steps:
       - name: Checkout the reporter
@@ -348,6 +470,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
           VERIFY_ORDER: ${{ needs.verify.outputs.verified_at }}
           VERIFY_WINDOWS_ORDER: ${{ needs.verify-windows.outputs.verified_at }}
+          VERIFY_ASSETS: ${{ needs.verify.outputs.verified_assets }}
+          VERIFY_WINDOWS_ASSETS: ${{ needs.verify-windows.outputs.verified_assets }}
           VERIFY_RESULT: ${{ needs.verify.result }}
           VERIFY_WINDOWS_RESULT: ${{ needs.verify-windows.result }}
         run: |
@@ -361,24 +485,66 @@ jobs:
           source <(printf "%s\n" "$VERIFY_STATE")
           run_id=${{ github.run_id }}
           init_state
-          # Zero denotes a failed job with no completion stamp. It can alert when
-          # there is no recorded pass, but cannot establish that a pass is stale.
+          unjudged_failure=false
           linux_failure=''
           windows_failure=''
           if [ "$VERIFY_RESULT" = failure ]; then
-            linux_failure=${VERIFY_ORDER:-0}
+            if [ -n "$VERIFY_ORDER" ]; then
+              linux_failure=$VERIFY_ORDER
+            else
+              linux_failure=0
+              unjudged_failure=true
+            fi
           fi
           if [ "$VERIFY_WINDOWS_RESULT" = failure ]; then
-            windows_failure=${VERIFY_WINDOWS_ORDER:-0}
+            if [ -n "$VERIFY_WINDOWS_ORDER" ]; then
+              windows_failure=$VERIFY_WINDOWS_ORDER
+            else
+              windows_failure=0
+              unjudged_failure=true
+            fi
           fi
-          record_passes
+          # The same two assets the verifier reads, downloaded again: the issue names what
+          # the release actually serves rather than what it was meant to. A failed download
+          # is the finding, not a reason to file nothing, so its output is kept and the
+          # digest below says what is missing. Hashing both files gives the identity of
+          # the assets served now, which a recorded pass must match to clear a failure.
+          mkdir -p dist/report
+          download=$(gh release download "$RELEASE_TAG" \
+            --pattern mcp-installer-pack.tar.gz \
+            --pattern SHA256SUMS \
+            --dir dist/report 2>&1) || true
+          archive='dist/report/mcp-installer-pack.tar.gz'
+          actual=''
+          sums_sha=''
+          served_id=''
+          if [ -f "$archive" ]; then
+            actual=$(sha256sum "$archive" | cut -d ' ' -f 1)
+          fi
+          if [ -f dist/report/SHA256SUMS ]; then
+            sums_sha=$(sha256sum dist/report/SHA256SUMS | cut -d ' ' -f 1)
+          fi
+          if [ -n "$actual" ] && [ -n "$sums_sha" ]; then
+            served_id="${actual}:${sums_sha}"
+          fi
+          history_unknown=false
+          if ! record_passes; then
+            history_unknown=true
+            printf '::warning::could not update verification history for %s; reporting without pass suppression\n' "$RELEASE_TAG" >&2
+          fi
+          refresh_covering_passes
           if ! failure_is_current; then
             printf 'A newer pass already covers each failed platform for %s.\n' "$RELEASE_TAG"
+            marker=$(
+              if [ "$VERIFY_RESULT" = success ] && [ -n "$VERIFY_ORDER" ]; then result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS" "$run_id"; fi
+              if [ "$VERIFY_WINDOWS_RESULT" = success ] && [ -n "$VERIFY_WINDOWS_ORDER" ]; then result_marker pass windows "$VERIFY_WINDOWS_ORDER" "$VERIFY_WINDOWS_ASSETS" "$run_id"; fi
+            )
+            reconcile_alert
             exit 0
           fi
           marker=$(
-            if [ -n "$linux_failure" ]; then result_marker failure linux "$linux_failure" "$run_id"; fi
-            if [ -n "$windows_failure" ]; then result_marker failure windows "$windows_failure" "$run_id"; fi
+            if [ -n "$linux_failure" ]; then result_marker failure linux "$linux_failure" "" "$run_id"; fi
+            if [ -n "$windows_failure" ]; then result_marker failure windows "$windows_failure" "" "$run_id"; fi
           )
           # A drilled run is not a fault, so it must not read like one: this branch comes
           # first, before the sentence that names what concluded red, and says that no
@@ -401,16 +567,6 @@ jobs:
             fi
             opening=$(printf 'Verifying %s failed on run %s: %s.' "$RELEASE_TAG" "$run_url" "$outcomes")
           fi
-          # The same two assets the verifier reads, downloaded again: the issue names what
-          # the release actually serves rather than what it was meant to. A failed download
-          # is the finding, not a reason to file nothing, so its output is kept and the
-          # digest below says what is missing.
-          mkdir -p dist/report
-          download=$(gh release download "$RELEASE_TAG" \
-            --pattern mcp-installer-pack.tar.gz \
-            --pattern SHA256SUMS \
-            --dir dist/report 2>&1) || true
-          archive='dist/report/mcp-installer-pack.tar.gz'
           listing=''
           for name in mcp-installer-pack.tar.gz SHA256SUMS; do
             if [ -f "dist/report/$name" ]; then
@@ -426,10 +582,6 @@ jobs:
           if [ -f dist/report/SHA256SUMS ]; then
             recorded=$(grep -m 1 'mcp-installer-pack\.tar\.gz' dist/report/SHA256SUMS \
               | cut -d ' ' -f 1 | tr 'A-F' 'a-f' || true)
-          fi
-          actual=''
-          if [ -f "$archive" ]; then
-            actual=$(sha256sum "$archive" | cut -d ' ' -f 1)
           fi
           if [ "$drilled" = 'true' ]; then
             digest='this run asked for the drill, so the assets above were read only to show what the release serves: nothing was hashed against SHA256SUMS and no release contract was applied.'
@@ -474,13 +626,19 @@ jobs:
             gh issue comment "$number" --body-file verify-report-issue.md
             state=$(gh issue view "$number" --json state --jq '.state')
             if [ "$state" = 'CLOSED' ]; then
-              read_passes
+              if ! read_passes; then
+                history_unknown=true
+              fi
+              refresh_covering_passes
               if failure_is_current; then
                 gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md
               fi
             fi
           else
-            read_passes
+            if ! read_passes; then
+              history_unknown=true
+            fi
+            refresh_covering_passes
             if failure_is_current; then
               gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md
             fi
@@ -496,6 +654,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
           VERIFY_ORDER: ${{ needs.verify.outputs.verified_at }}
           VERIFY_WINDOWS_ORDER: ${{ needs.verify-windows.outputs.verified_at }}
+          VERIFY_ASSETS: ${{ needs.verify.outputs.verified_assets }}
+          VERIFY_WINDOWS_ASSETS: ${{ needs.verify-windows.outputs.verified_assets }}
           VERIFY_RESULT: ${{ needs.verify.result }}
           VERIFY_WINDOWS_RESULT: ${{ needs.verify-windows.result }}
         run: |
@@ -509,28 +669,21 @@ jobs:
           source <(printf "%s\n" "$VERIFY_STATE")
           run_id=${{ github.run_id }}
           init_state
+          mkdir -p dist/report
+          gh release download "$RELEASE_TAG" \
+            --pattern mcp-installer-pack.tar.gz \
+            --pattern SHA256SUMS \
+            --dir dist/report >/dev/null 2>&1 || true
+          archive='dist/report/mcp-installer-pack.tar.gz'
+          served_id=''
+          if [ -f "$archive" ] && [ -f dist/report/SHA256SUMS ]; then
+            archive_sha=$(sha256sum "$archive" | cut -d ' ' -f 1)
+            sums_sha=$(sha256sum dist/report/SHA256SUMS | cut -d ' ' -f 1)
+            served_id="${archive_sha}:${sums_sha}"
+          fi
           record_passes
           marker=$(
-            if [ -n "$VERIFY_ORDER" ]; then result_marker pass linux "$VERIFY_ORDER" "$run_id"; fi
-            if [ -n "$VERIFY_WINDOWS_ORDER" ]; then result_marker pass windows "$VERIFY_WINDOWS_ORDER" "$run_id"; fi
+            if [ -n "$VERIFY_ORDER" ]; then result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS" "$run_id"; fi
+            if [ -n "$VERIFY_WINDOWS_ORDER" ]; then result_marker pass windows "$VERIFY_WINDOWS_ORDER" "$VERIFY_WINDOWS_ASSETS" "$run_id"; fi
           )
-          issue_title=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == $issue_title and .author.login == \"app/github-actions\") | .number" | head -1)
-          if [ -n "$number" ]; then
-            issue_has_current_failure "$linux_pass" "$windows_pass"
-            if [ "$current_failure" = true ]; then
-              printf 'A newer verification failure for %s keeps issue #%s open.\n' "$RELEASE_TAG" "$number"
-            else
-              gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again as of run $run_url, so both jobs applied the release contract to the bytes GitHub serves. The next failure opens a fresh alert."$'\n\n'"$marker"
-              # Recheck both sources after the close, in case a newer result arrived
-              # while the issue was being closed.
-              read_passes
-              issue_has_current_failure "$linux_pass" "$windows_pass"
-              if [ "$current_failure" = true ]; then
-                state=$(gh issue view "$number" --json state --jq '.state')
-                if [ "$state" = 'CLOSED' ]; then
-                  gh issue reopen "$number" --comment "A newer verification failure for $RELEASE_TAG keeps this issue open."
-                fi
-              fi
-            fi
-          fi
+          reconcile_alert
