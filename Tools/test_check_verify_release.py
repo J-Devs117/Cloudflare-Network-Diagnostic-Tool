@@ -353,6 +353,61 @@ class Accepted(Audit, unittest.TestCase):
         )
         self.assertTrue(any("/actions/runs/11/jobs" in path for path in server.asked))
 
+    def test_a_newer_failed_verification_job_keeps_an_older_green_workflow_run(self):
+        status, out, err, _server = self.report(
+            [
+                ("/releases", releases(release())),
+                (
+                    "/actions/runs/11/jobs",
+                    jobs(
+                        job("Verify published assets", "failure"),
+                        job("Verify published assets (Windows)"),
+                    ),
+                ),
+                (
+                    "/runs",
+                    runs(
+                        run(LATER, "success", number=10),
+                        run(RED_THEN_GREEN, "failure", number=11),
+                    ),
+                ),
+            ]
+        )
+
+        self.assertEqual(0, status, err)
+        self.assertEqual("", err)
+        self.assertIn(
+            "ok release v1.0.1: verify-release.yml concluded success on "
+            "https://github.com/o/r/actions/runs/10",
+            out,
+        )
+
+    def test_a_newer_run_missing_a_verification_job_keeps_an_older_green_run(self):
+        status, out, err, _server = self.report(
+            [
+                ("/releases", releases(release())),
+                (
+                    "/actions/runs/11/jobs",
+                    jobs(job("Verify published assets")),
+                ),
+                (
+                    "/runs",
+                    runs(
+                        run(LATER, "success", number=10),
+                        run(RED_THEN_GREEN, "failure", number=11),
+                    ),
+                ),
+            ]
+        )
+
+        self.assertEqual(0, status, err)
+        self.assertEqual("", err)
+        self.assertIn(
+            "ok release v1.0.1: verify-release.yml concluded success on "
+            "https://github.com/o/r/actions/runs/10",
+            out,
+        )
+
     def test_a_failed_jobs_read_keeps_other_release_verdicts(self):
         status, out, err, _server = self.report(
             [

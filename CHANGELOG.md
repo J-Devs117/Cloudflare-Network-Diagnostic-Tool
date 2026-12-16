@@ -95,21 +95,29 @@ entries have been removed. The first version in this repository is `1.0.0`.
   workflow sets that top-level `run-name`. A jobs read that fails for a newer candidate
   keeps a known successful workflow run, and fails the audit closed only when no run
   proves verification; a read error on one release keeps the verdicts of the others. A
-  failed or missing verification job still reports the release as unverified.
+  failed or missing verification job leaves the release unverified only when no run
+  proves verification; an older successful run for the same tag keeps the release
+  verified.
   `Tools/check-workflows.py` pins the tag-bound top-level `run-name` and the two
   verification job names so a rename cannot hide a successful check, and
   `Tools/test_check_verify_release.py` covers both jobs passing on a failed or cancelled
-  workflow, a failed verification job, a missing job, tag mismatch, a jobs read failure
-  with and without known green proof, per-release isolation, and the skipped jobs read for
-  an older failed run behind a newer success.
+  workflow, a failed verification job alone and behind an older successful run, a missing
+  job alone and behind an older successful run, tag mismatch, a jobs read failure with
+  and without known green proof, per-release isolation, and the skipped jobs read for an
+  older failed run behind a newer success.
 - `verify-release.yml` now serializes issue reconciliation per tag without dropping
   recorded reports or a pending run's verification conclusion. The report job records a
   failure as a comment or new issue and records a pass as a resolution comment on the open
-  or newest closed tag issue, without changing issue state. Failure and resolution markers
-  carry the run attempt and observation time, and reconciliation orders history by
-  observation time, then run id and then run attempt, so a retry of an older run id can
-  supersede a pass recorded before that retry observed its result; legacy markers without
-  a time order by run id and then run attempt with time zero. A new `reconcile` job
+  or newest closed tag issue, without changing issue state. Both verification jobs record
+  the UTC epoch time they begin reading the release as an `observed_at` output. Failure
+  and resolution markers carry the run attempt and that read time: a failure uses the
+  latest failed job's time, a pass uses the earlier of the two job times, and only a run
+  whose jobs never recorded a read time falls back to the report time. Reconciliation
+  orders history by that read time, then run id and then run attempt, so a retry of an
+  older run id can supersede a pass recorded before that retry observed its result and a
+  delayed pass over older assets cannot look newer than a failure that read changed assets
+  later; legacy markers without a time order by run id and then run attempt with time
+  zero. A new `reconcile` job
   needs the report job, runs under `if: success()` so a rejected failure write stops
   reconciliation before an older resolution can close the issue, and has a concurrency
   group keyed on a SHA-256 hash of the exact tag published by the report job with
@@ -127,12 +135,15 @@ entries have been removed. The first version in this repository is `1.0.0`.
   issue that stays open until a newer pass records a resolution.
   `Tools/check-workflows.py` requires the split, the case-safe concurrency group and
   `queue: max`, the matching report and reconcile titles, paginated author-filtered open
-  and closed lookups, the exact app-login comment filter, observation-time ordering with
-  run id and attempt tie-breakers, the exact release-lookup diagnostic, the fail-closed
-  history reads, and active close and reopen command lines;
+  and closed lookups, the exact app-login comment filter, the verification jobs'
+  `observed_at` outputs and marker timestamps, ordering by read time with run id and
+  attempt tie-breakers, the exact release-lookup diagnostic, the fail-closed history
+  reads, and active close and reopen command lines;
   `Tools/test_check_workflows.py` covers the interleavings, pagination past the first
-  page, pull-request filtering, a newer pass staying closed after an older reconcile runs
-  and a failure on a closed predecessor keeping an open successor from closing.
+  page, pull-request filtering, a newer pass staying closed after an older reconcile runs,
+  a delayed pass over older assets leaving a later successor failure open, distinct
+  timestamps across two issues, and a failure on a closed predecessor keeping an open
+  successor from closing.
 - `ruleset-audit.yml` and `verify-release-audit.yml` now serialize their audit job per
   effective issue title with `cancel-in-progress: false`, so two overlapping failures
   cannot both read the same body and let the older edit replace the newer findings, and

@@ -1298,11 +1298,14 @@ replacing the single pending slot, so a later same-tag verification cannot cance
 pending reconcile and hide its green workflow conclusion from the release audit. For a
 tag that has an issue, every report and resolution is recorded before the reconcile job
 queues. The newest reconcile reads every open and closed app-authored issue with the tag
-title and compares the combined history by observation time, then run id and then run
-attempt, closing every open issue when the newest resolution is newer than every failure,
-or reopening the closed issue holding the newest failure when it is newer than every
-resolution. Each marker records the UTC epoch time observed by the reporting step; legacy
-markers without `at=` order with time zero. A pass that
+title and compares the combined history by the time the verification read the release,
+then run id and then run attempt, closing every open issue when the newest resolution is
+newer than every failure, or reopening the closed issue holding the newest failure when it
+is newer than every resolution. Both verification jobs record the UTC epoch time they
+begin reading the release as an `observed_at` output. Each marker records that read time:
+a failure uses the latest failed job's time, a pass uses the earlier of the two job times,
+and only a run whose jobs never recorded a read time falls back to the report time;
+legacy markers without `at=` order with time zero. A pass that
 finds no issue records no resolution, so a delayed older failure can create an issue that
 stays open until a newer pass records one. The read counts failure reports marked
 `<!-- failure-report: <run url> attempt=<n> at=<epoch> -->` and resolutions marked
@@ -1329,12 +1332,14 @@ verification finds no open issue, its record step writes the resolution comment 
 newest closed issue with the same title, so a delayed failure sees that pass and stays
 closed.
 `Tools/check-workflows.py` fails a `verify-release.yml` that drops the reporter, the
-`always()` job or its two guards, either verification job name from `needs`,
+`always()` job or its two guards, either verification job name from direct `needs`,
 `issues: write`, the title, the tag, a token or repository, pipefail, either asset, the
-digest comparison, the paginated lookup, the cap, the pass recorder, the closed-issue
-resolution, the per-tag reconcile job, its success-only guard, its concurrency group,
-`cancel-in-progress: false` or `queue: max`, or its fail-closed history reads and
-conditional close and reopen branches, and `Tools/test_check_workflows.py` pins each part.
+digest comparison, the paginated lookup, the cap, the verification jobs' `observed_at`
+outputs, the marker time argument, the pass recorder, the closed-issue resolution, the
+per-tag reconcile job, its success-only guard, its concurrency group,
+`cancel-in-progress: false` or `queue: max`, its winning-record updates, or its fail-closed
+history reads and conditional close and reopen branches, and `Tools/test_check_workflows.py`
+pins each part.
 
 That reading is held generally, not only in this reporter: any step in a job with `needs`
 and an `if:` holding `always()` must read `needs.<job>.result`, because `failure()` and

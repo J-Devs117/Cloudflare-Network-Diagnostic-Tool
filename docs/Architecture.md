@@ -391,10 +391,14 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   red is filed as one issue from the `report` job, which waits on both with `if:
   always()`: the tag, both assets with their sizes, the digest the served archive hashes
   to against the one `SHA256SUMS` records, and which job was red, so the finding is in the
-  issue rather than in a log. A later verification of the same tag closes it. Each step
-  reads the conclusions in `needs.<job>.result` rather than `failure()` and `success()`,
-  which report the report job's own status and are green under `always()` — a drill
-  against a published tag found the filing step skipped on the run it exists for.
+  issue rather than in a log. A later verification of the same tag closes it. Both
+  verification jobs record when they begin reading the release, and reconciliation orders
+  reports and resolutions by that read time with run id and attempt tie-breakers, so a
+  delayed pass over older assets cannot supersede a failure that read changed assets
+  later. Each step reads the conclusions in `needs.<job>.result` rather than `failure()`
+  and `success()`, which report the report job's own status and are green under
+  `always()` — a drill against a published tag found the filing step skipped on the run it
+  exists for.
   `Tools/check-workflows.py` holds every step in a job with `needs` and `always()` to that
   reading, so another reporter cannot repeat it. Both
   report steps are also the half a passing run never reaches, so the workflow carries a

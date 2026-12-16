@@ -1712,6 +1712,31 @@ RELEASE_ISSUE_MISS_LOGINS = (
 )
 RELEASE_RUN_ATTEMPT = "${{ github.run_attempt }}"
 RELEASE_OBSERVED_AT = "observed_at=$(date -u +%s)"
+RELEASE_OBSERVED_AT_ARG = '"$observed_at"'
+RELEASE_VERIFY_OBSERVED_OUTPUT = "${{ steps.observed_at.outputs.at }}"
+RELEASE_VERIFY_OBSERVED_AT = "${{ needs.verify.outputs.observed_at }}"
+RELEASE_WINDOWS_OBSERVED_AT = "${{ needs.verify-windows.outputs.observed_at }}"
+RELEASE_OBSERVED_STEP_LINE = 'echo "at=$(date -u +%s)" >> "$GITHUB_OUTPUT"'
+RELEASE_FAILURE_OBSERVED_LINES = (
+    "observed_at=''",
+    'if [ "${{ needs.verify.result }}" != \'success\' ] && [ -n "${VERIFY_OBSERVED_AT:-}" ]; then',
+    "observed_at=$VERIFY_OBSERVED_AT",
+    "fi",
+    'if [ "${{ needs.verify-windows.result }}" != \'success\' ] && [ -n "${WINDOWS_OBSERVED_AT:-}" ]; then',
+    'if [ -z "$observed_at" ] || [ "$WINDOWS_OBSERVED_AT" -gt "$observed_at" ]; then',
+    "observed_at=$WINDOWS_OBSERVED_AT",
+    "fi",
+    "fi",
+)
+RELEASE_RESOLUTION_OBSERVED_LINES = (
+    "observed_at=''",
+    'for stamp in "${VERIFY_OBSERVED_AT:-}" "${WINDOWS_OBSERVED_AT:-}"; do',
+    '[ -n "$stamp" ] || continue',
+    'if [ -z "$observed_at" ] || [ "$stamp" -lt "$observed_at" ]; then',
+    "observed_at=$stamp",
+    "fi",
+    "done",
+)
 RELEASE_REPORT_MARKER_FORMAT = "<!-- failure-report: %s attempt=%s at=%s -->"
 RELEASE_RESOLUTION_MARKER_FORMAT = "<!-- resolution: %s attempt=%s at=%s -->"
 RELEASE_KEY_LINES = (
@@ -1735,6 +1760,16 @@ RELEASE_BEST_LINES = (
     "best_resolved_at=0",
     "best_resolved=''",
     "best_resolved_attempt=1",
+)
+RELEASE_REPORTED_UPDATE_LINES = (
+    "best_reported_at=$reported_at",
+    "best_reported=$reported",
+    "best_reported_attempt=$reported_attempt",
+)
+RELEASE_RESOLVED_UPDATE_LINES = (
+    "best_resolved_at=$resolved_at",
+    "best_resolved=$resolved",
+    "best_resolved_attempt=$resolved_attempt",
 )
 RELEASE_REPORT_FIELDS_LINES = (
     "reported=$(printf '%s\\n' \"$reported_key\" | awk '{print $4}')",
@@ -3440,6 +3475,43 @@ def check_verify_report(label, data):
                 f"audit reads {expected_name!r} from the jobs API, so a rename makes both "
                 "verification jobs look unrun and reports verified bytes as unchecked"
             )
+        outputs = entry.get("outputs")
+        if not isinstance(outputs, dict) or outputs.get("observed_at") != RELEASE_VERIFY_OBSERVED_OUTPUT:
+            return fail(
+                f"{label}: job {job_id!r} does not publish `observed_at` from "
+                f"`{RELEASE_VERIFY_OBSERVED_OUTPUT}`; the markers must carry when the "
+                "verification read the release, not when the report job later runs"
+            )
+        job_steps = entry.get("steps") if isinstance(entry.get("steps"), list) else []
+        observed_steps = [
+            (index, item)
+            for index, item in enumerate(job_steps)
+            if isinstance(item, dict) and item.get("id") == "observed_at"
+        ]
+        if (
+            len(observed_steps) != 1
+            or observed_steps[0][1].get("shell") != "bash"
+            or not has_lines(
+                str(observed_steps[0][1].get("run") or ""),
+                (RELEASE_OBSERVED_STEP_LINE,),
+            )
+        ):
+            return fail(
+                f"{label}: job {job_id!r} has no single bash `observed_at` step writing "
+                "`at` to `$GITHUB_OUTPUT`, so the report cannot order by when the release "
+                "was read"
+            )
+        downloads = [
+            index
+            for index, item in enumerate(job_steps)
+            if isinstance(item, dict)
+            and item.get("name") == "Download the published assets"
+        ]
+        if not downloads or observed_steps[0][0] >= downloads[0]:
+            return fail(
+                f"{label}: job {job_id!r} records its observation after downloading the "
+                "release, so a delayed report could look newer than a later failure"
+            )
 
     filers, state_steps, record_steps = [], [], []
     for name, job in jobs.items():
@@ -3493,10 +3565,13 @@ def check_verify_report(label, data):
             entry_needs = [entry_needs]
         if isinstance(entry_needs, (list, tuple)) and name in entry_needs:
             downstream.add(other)
+    verification_jobs = set(VERIFY_RELEASE_JOBS)
     missing = [
         other
         for other in jobs
-        if other != name and other not in waited and other not in downstream
+        if other != name
+        and other not in waited
+        and (other in verification_jobs or other not in downstream)
     ]
     if missing:
         return fail(
@@ -3606,6 +3681,16 @@ def check_verify_report(label, data):
             f"{REPO_CONTEXT}`, so a failed checkout — which leaves `gh` no `origin` to "
             "infer — would write a body and file nothing"
         )
+    filing_env = step.get("env") or {}
+    if (
+        filing_env.get("VERIFY_OBSERVED_AT") != RELEASE_VERIFY_OBSERVED_AT
+        or filing_env.get("WINDOWS_OBSERVED_AT") != RELEASE_WINDOWS_OBSERVED_AT
+    ):
+        return fail(
+            f"{label}: the step that files the issue does not read both verification "
+            "jobs' `observed_at` outputs, so its marker records the report time instead "
+            "of when the release was read"
+        )
     if not PIPEFAIL_SET.search(script):
         return fail(
             f"{label}: the step that files the issue does not run under `set -o "
@@ -3626,6 +3711,30 @@ def check_verify_report(label, data):
         return fail(
             f"{label}: the failure report records its observation time after writing the "
             "failure marker, so the marker carries no time to order it by"
+        )
+    if not has_lines(script, RELEASE_FAILURE_OBSERVED_LINES) or script.find(
+        RELEASE_FAILURE_OBSERVED_LINES[0]
+    ) > script.find(RELEASE_REPORT_MARKER_FORMAT):
+        return fail(
+            f"{label}: the failure report does not order its marker by the failed "
+            "verification jobs' `observed_at` outputs, so a delayed pass over older "
+            "assets can look newer than a failure that read changed assets later"
+        )
+    report_marker_line = next(
+        (
+            line
+            for line in script.splitlines()
+            if RELEASE_REPORT_MARKER_FORMAT in line
+        ),
+        "",
+    )
+    if (
+        RELEASE_RUN_ATTEMPT not in report_marker_line
+        or RELEASE_OBSERVED_AT_ARG not in report_marker_line
+    ):
+        return fail(
+            f"{label}: the failure report does not pass github.run_attempt and "
+            "`$observed_at` to its marker, so the time it orders by can be empty"
         )
     for asset in REPORT_ASSETS:
         if asset not in script:
@@ -3720,6 +3829,16 @@ def check_verify_report(label, data):
             f"{label}: the step that records the passing verification does not name "
             f"`GH_REPO: {REPO_CONTEXT}`"
         )
+    record_env = record_step.get("env") or {}
+    if (
+        record_env.get("VERIFY_OBSERVED_AT") != RELEASE_VERIFY_OBSERVED_AT
+        or record_env.get("WINDOWS_OBSERVED_AT") != RELEASE_WINDOWS_OBSERVED_AT
+    ):
+        return fail(
+            f"{label}: the step that records the passing verification does not read both "
+            "verification jobs' `observed_at` outputs, so its marker records the report "
+            "time instead of when the release was read"
+        )
     if not PIPEFAIL_SET.search(recorded):
         return fail(
             f"{label}: the step that records the passing verification does not run under "
@@ -3757,6 +3876,30 @@ def check_verify_report(label, data):
         return fail(
             f"{label}: the resolution records its observation time after writing the "
             "resolution marker, so the marker carries no time to order it by"
+        )
+    if not has_lines(recorded, RELEASE_RESOLUTION_OBSERVED_LINES) or recorded.find(
+        RELEASE_RESOLUTION_OBSERVED_LINES[0]
+    ) > recorded.find(RELEASE_RESOLUTION_MARKER_FORMAT):
+        return fail(
+            f"{label}: the resolution comment does not order its marker by the "
+            "verification jobs' `observed_at` outputs, so a delayed pass over older "
+            "assets can look newer than a failure that read changed assets later"
+        )
+    resolution_marker_line = next(
+        (
+            line
+            for line in recorded.splitlines()
+            if RELEASE_RESOLUTION_MARKER_FORMAT in line
+        ),
+        "",
+    )
+    if (
+        RELEASE_RUN_ATTEMPT not in resolution_marker_line
+        or RELEASE_OBSERVED_AT_ARG not in resolution_marker_line
+    ):
+        return fail(
+            f"{label}: the resolution comment does not pass github.run_attempt and "
+            "`$observed_at` to its marker, so the time it orders by can be empty"
         )
     if changes_issue_state(recorded):
         return fail(
@@ -3909,6 +4052,30 @@ def check_verify_report(label, data):
             f"{label}: the reconcile step does not compute the newest failure and "
             "resolution from the issue body and app comments by observation time, then "
             "run id and run attempt"
+        )
+    reported_update_guard = (
+        'if is_newer "$reported_at" "$reported" "$reported_attempt" '
+        '"$best_reported_at" "$best_reported" "$best_reported_attempt"; then'
+    )
+    reported_update = branch_body(reconcile_script, reported_update_guard)
+    if reported_update is None or not has_lines(
+        reported_update, RELEASE_REPORTED_UPDATE_LINES
+    ):
+        return fail(
+            f"{label}: the failure loop does not update the winning failure's "
+            "observation time, run id and attempt together inside its is_newer branch"
+        )
+    resolved_update_guard = (
+        'if is_newer "$resolved_at" "$resolved" "$resolved_attempt" '
+        '"$best_resolved_at" "$best_resolved" "$best_resolved_attempt"; then'
+    )
+    resolved_update = branch_body(reconcile_script, resolved_update_guard)
+    if resolved_update is None or not has_lines(
+        resolved_update, RELEASE_RESOLVED_UPDATE_LINES
+    ):
+        return fail(
+            f"{label}: the resolution loop does not update the winning resolution's "
+            "observation time, run id and attempt together inside its is_newer branch"
         )
     resolved_guard = RELEASE_RESOLVED_NEWER_GUARD
     resolution_branch = branch_body(reconcile_script, resolved_guard)

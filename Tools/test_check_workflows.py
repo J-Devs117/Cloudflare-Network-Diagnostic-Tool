@@ -1760,6 +1760,18 @@ class VerifyReportRule(unittest.TestCase):
             "exit 1"
         )
 
+    def observed_read(self):
+        """The step that records when a verification job begins reading the release."""
+        return {
+            "name": "Record when this job reads the release",
+            "id": "observed_at",
+            "shell": "bash",
+            "run": check_workflows.RELEASE_OBSERVED_STEP_LINE,
+        }
+
+    def download(self):
+        return {"name": "Download the published assets", "run": "echo download"}
+
     def dispatch(self, **inputs):
         declared = {
             "tag": {
@@ -1783,6 +1795,7 @@ class VerifyReportRule(unittest.TestCase):
                 "set -o errexit",
                 "set -o pipefail",
                 'run_url="https://github.com/o/r/actions/runs/${{ github.run_id }}"',
+                *check_workflows.RELEASE_FAILURE_OBSERVED_LINES,
                 check_workflows.RELEASE_OBSERVED_AT,
                 'if [ "${{ inputs.simulate_failure }}" = \'true\' ]; then',
                 "  drilled='true'",
@@ -1815,6 +1828,7 @@ class VerifyReportRule(unittest.TestCase):
                 "set -o errexit",
                 "set -o pipefail",
                 'run_url="https://github.com/o/r/actions/runs/${{ github.run_id }}"',
+                *check_workflows.RELEASE_RESOLUTION_OBSERVED_LINES,
                 check_workflows.RELEASE_OBSERVED_AT,
                 check_workflows.RELEASE_TITLE_JSON,
                 check_workflows.RELEASE_ISSUE_LOOKUP,
@@ -1904,6 +1918,8 @@ class VerifyReportRule(unittest.TestCase):
         step_env = {
             "GH_TOKEN": check_workflows.AUDIT_TOKEN,
             "GH_REPO": check_workflows.REPO_CONTEXT,
+            "VERIFY_OBSERVED_AT": check_workflows.RELEASE_VERIFY_OBSERVED_AT,
+            "WINDOWS_OBSERVED_AT": check_workflows.RELEASE_WINDOWS_OBSERVED_AT,
         }
         return {
             "needs": ["verify", "verify-windows"],
@@ -1987,11 +2003,17 @@ class VerifyReportRule(unittest.TestCase):
             "jobs": {
                 "verify": {
                     "name": check_workflows.VERIFY_RELEASE_JOBS["verify"],
-                    "steps": [drill_step],
+                    "outputs": {
+                        "observed_at": check_workflows.RELEASE_VERIFY_OBSERVED_OUTPUT
+                    },
+                    "steps": [drill_step, self.observed_read(), self.download()],
                 },
                 "verify-windows": {
                     "name": check_workflows.VERIFY_RELEASE_JOBS["verify-windows"],
-                    "steps": [],
+                    "outputs": {
+                        "observed_at": check_workflows.RELEASE_VERIFY_OBSERVED_OUTPUT
+                    },
+                    "steps": [self.observed_read(), self.download()],
                 },
                 "report": report,
                 "reconcile": reconcile_job,
@@ -2053,6 +2075,44 @@ class VerifyReportRule(unittest.TestCase):
         data = self.workflow()
         data["jobs"]["report"]["needs"] = ["verify"]
         self.assert_fails(data, "does not wait on verify-windows")
+
+    def test_a_downstream_verification_job_does_not_count_as_waited_on(self):
+        for job_id in ("verify", "verify-windows"):
+            with self.subTest(job=job_id):
+                check_workflows.problems.clear()
+                data = self.workflow()
+                data["jobs"]["report"]["needs"] = [
+                    other
+                    for other in ("verify", "verify-windows")
+                    if other != job_id
+                ]
+                data["jobs"][job_id]["needs"] = ["report"]
+                self.assert_fails(data, f"does not wait on {job_id}")
+
+    def test_a_verification_job_without_the_observation_output_fails(self):
+        data = self.workflow()
+        data["jobs"]["verify"]["outputs"].pop("observed_at")
+        self.assert_fails(data, "does not publish `observed_at`")
+
+    def test_an_observation_recorded_after_the_download_fails(self):
+        data = self.workflow()
+        steps = data["jobs"]["verify"]["steps"]
+        observed = next(step for step in steps if step.get("id") == "observed_at")
+        steps.remove(observed)
+        steps.append(observed)
+        self.assert_fails(data, "records its observation after downloading the release")
+
+    def test_a_report_step_without_the_verification_observation_time_fails(self):
+        for index in (0, 1):
+            with self.subTest(step=index):
+                check_workflows.problems.clear()
+                data = self.workflow()
+                data["jobs"]["report"]["steps"][index]["env"].pop(
+                    "VERIFY_OBSERVED_AT"
+                )
+                self.assert_fails(
+                    data, "does not read both verification jobs' `observed_at` outputs"
+                )
 
     def test_a_report_job_without_issues_write_fails(self):
         data = self.workflow()
@@ -2199,6 +2259,82 @@ class VerifyReportRule(unittest.TestCase):
             "observation time, so a delayed failure",
         )
 
+    def test_a_failure_marker_that_passes_no_observation_time_fails(self):
+        script = self.filing().replace(
+            '"$run_url" "${{ github.run_attempt }}" "$observed_at"',
+            '"$run_url" "${{ github.run_attempt }}" ""',
+        )
+        self.assertNotEqual(script, self.filing())
+        self.assert_fails(
+            self.workflow(filing=script),
+            "does not pass github.run_attempt and `$observed_at` to its marker",
+        )
+
+    def test_a_resolution_marker_that_passes_no_observation_time_fails(self):
+        script = self.closing().replace(
+            '"$run_url" "${{ github.run_attempt }}" "$observed_at"',
+            '"$run_url" "${{ github.run_attempt }}" ""',
+        )
+        self.assertNotEqual(script, self.closing())
+        self.assert_fails(
+            self.workflow(closing=script),
+            "does not pass github.run_attempt and `$observed_at` to its marker",
+        )
+
+    def test_a_failure_report_that_ignores_the_verification_read_time_fails(self):
+        block = "\n".join(check_workflows.RELEASE_FAILURE_OBSERVED_LINES)
+        script = self.filing().replace(block + "\n", "")
+        self.assertNotEqual(script, self.filing())
+        self.assert_fails(
+            self.workflow(filing=script),
+            "does not order its marker by the failed verification jobs'",
+        )
+
+    def test_a_resolution_that_ignores_the_verification_read_time_fails(self):
+        block = "\n".join(check_workflows.RELEASE_RESOLUTION_OBSERVED_LINES)
+        script = self.closing().replace(block + "\n", "")
+        self.assertNotEqual(script, self.closing())
+        self.assert_fails(
+            self.workflow(closing=script),
+            "does not order its marker by the verification jobs'",
+        )
+
+    def test_a_failure_loop_that_updates_time_outside_its_guard_fails(self):
+        guard = (
+            '  if is_newer "$reported_at" "$reported" "$reported_attempt" '
+            '"$best_reported_at" "$best_reported" "$best_reported_attempt"; then\n'
+            "    best_reported_at=$reported_at"
+        )
+        moved = (
+            "  best_reported_at=$reported_at\n"
+            '  if is_newer "$reported_at" "$reported" "$reported_attempt" '
+            '"$best_reported_at" "$best_reported" "$best_reported_attempt"; then'
+        )
+        script = self.reconcile().replace(guard, moved)
+        self.assertNotEqual(script, self.reconcile())
+        self.assert_fails(
+            self.workflow(reconcile=script),
+            "failure loop does not update the winning failure's",
+        )
+
+    def test_a_resolution_loop_that_updates_time_outside_its_guard_fails(self):
+        guard = (
+            '  if is_newer "$resolved_at" "$resolved" "$resolved_attempt" '
+            '"$best_resolved_at" "$best_resolved" "$best_resolved_attempt"; then\n'
+            "    best_resolved_at=$resolved_at"
+        )
+        moved = (
+            "  best_resolved_at=$resolved_at\n"
+            '  if is_newer "$resolved_at" "$resolved" "$resolved_attempt" '
+            '"$best_resolved_at" "$best_resolved" "$best_resolved_attempt"; then'
+        )
+        script = self.reconcile().replace(guard, moved)
+        self.assertNotEqual(script, self.reconcile())
+        self.assert_fails(
+            self.workflow(reconcile=script),
+            "resolution loop does not update the winning resolution's",
+        )
+
     def test_a_reconcile_step_that_orders_by_run_id_only_fails(self):
         stale = "\n".join(
             [
@@ -2292,8 +2428,11 @@ class VerifyReportRule(unittest.TestCase):
 
     def test_a_record_step_that_changes_issue_state_fails(self):
         closing = self.closing().replace(
-            "fi\n", "fi\ngh issue close \"$number\"\n", 1
+            '  gh issue comment "$number"',
+            '  gh issue close "$number"\n  gh issue comment "$number"',
+            1,
         )
+        self.assertNotEqual(closing, self.closing())
         self.assert_fails(
             self.workflow(closing=closing), "changes issue state itself"
         )
@@ -4899,6 +5038,9 @@ gh() {
             if [ -n "${CAPTURE_DIR:-}" ] && [ "$2" = comment ] && [ "$4" = "--body" ]; then
                 printf '%s' "$5" > "$CAPTURE_DIR/comment-body.txt"
             fi
+            if [ -n "${CAPTURE_DIR:-}" ] && [ "$2" = comment ] && [ "$4" = "--body-file" ]; then
+                cp "$5" "$CAPTURE_DIR/comment-body.txt"
+            fi
             ;;
         *) printf 'unexpected gh call: %s\n' "$*" >&2; return 8 ;;
     esac
@@ -4948,6 +5090,8 @@ gh() {
         state=None,
         run_id=None,
         attempt=None,
+        verify_observed_at="",
+        windows_observed_at="",
         issue_map=None,
         comment_map=None,
     ):
@@ -4991,6 +5135,8 @@ gh() {
             "CLOSED_ISSUE_PAGES": self.issue_pages(closed_issue_pages),
             "ISSUE_MAP": "" if issue_map is None else json.dumps(issue_map),
             "COMMENT_MAP": "" if comment_map is None else json.dumps(comment_map),
+            "VERIFY_OBSERVED_AT": verify_observed_at,
+            "WINDOWS_OBSERVED_AT": windows_observed_at,
         }
         with tempfile.TemporaryDirectory() as directory:
             env["CAPTURE_DIR"] = directory
@@ -5347,6 +5493,25 @@ gh() {
             "issue #42 stays closed: resolution 100 is newer than failure 99\n",
         )
 
+    def test_a_failure_report_uses_the_failed_job_read_time(self):
+        result = self.execute(
+            "report",
+            issues=[self.issue()],
+            verify_observed_at="101",
+            windows_observed_at="900",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(" at=101 -->", result.comment_body)
+
+    def test_a_pass_records_the_earliest_verification_read_time(self):
+        result = self.execute(
+            "record",
+            verify_observed_at="150",
+            windows_observed_at="101",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(" at=101 -->", result.comment_body)
+
     def test_an_unmarked_legacy_body_report_reopens_a_closed_issue(self):
         body = (
             "The pin audit failed on run "
@@ -5459,6 +5624,63 @@ gh() {
             result,
             "run 100 closes issue #42: resolution 90 is newer than failure 102\n"
             "close: 42\n",
+        )
+
+    def test_a_later_failure_stays_open_when_an_older_pass_records_late(self):
+        # Closed original #41 carries a delayed pass read at 100; a later failure read at
+        # 200 created open successor #42. Ordering by the verification read time keeps
+        # the successor open instead of letting the old pass close it.
+        issue_map = {
+            "41": {"body": self.report("99", at=10), "state": "CLOSED"},
+            "42": {"body": self.report("102", at=200), "state": "OPEN"},
+        }
+        comment_map = {
+            "41": self.comment_pages(
+                [[("app/github-actions", self.resolution("100", at=100))]]
+            ),
+            "42": self.comment_pages([]),
+        }
+        result = self.output(
+            "reconcile",
+            issues=[self.issue(42)],
+            closed_issues=[self.issue(41)],
+            issue_map=issue_map,
+            comment_map=comment_map,
+            run_id="102",
+        )
+        self.assertNotIn("close:", result)
+        self.assertEqual(
+            result,
+            "issue #42 stays open: failure 102 is newer than resolution 100\n",
+        )
+
+    def test_two_issues_with_distinct_times_reopen_the_newest_failure(self):
+        # #41 has the newest failure at 300; #42's failure at 100 and resolution at 200
+        # use different timestamps. A loop that updates the winning time outside its
+        # guard would compare 100 with 200 and close #42 instead of reopening #41.
+        issue_map = {
+            "41": {"body": self.report("101", at=300), "state": "CLOSED"},
+            "42": {"body": self.report("99", at=100), "state": "OPEN"},
+        }
+        comment_map = {
+            "41": self.comment_pages([]),
+            "42": self.comment_pages(
+                [[("app/github-actions", self.resolution("102", at=200))]]
+            ),
+        }
+        result = self.output(
+            "reconcile",
+            issues=[self.issue(42)],
+            closed_issues=[self.issue(41)],
+            issue_map=issue_map,
+            comment_map=comment_map,
+            run_id="100",
+        )
+        self.assertNotIn("close:", result)
+        self.assertEqual(
+            result,
+            "run 100 reopens issue #41: failure 101 is newer than resolution 102\n"
+            "reopen: 41\n",
         )
 
     def test_newer_failure_on_a_closed_predecessor_keeps_the_open_successor_open(self):
