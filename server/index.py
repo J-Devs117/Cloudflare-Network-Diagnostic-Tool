@@ -528,14 +528,32 @@ def finite_json(value):
     Python parses `1e999` as `inf` where Node parses it as `Infinity` and serialises that
     as `null`. A caller-supplied export or a remote DoH body can carry either, and the
     frame this server writes must stay JSON a client can parse (docs/Modules.md).
+    The walk uses an explicit stack so a deeply nested value cannot hit the Python
+    recursion limit.
     """
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    if isinstance(value, list):
-        return [finite_json(item) for item in value]
-    if isinstance(value, dict):
-        return {key: finite_json(item) for key, item in value.items()}
-    return value
+    if isinstance(value, (list, dict)):
+        root = [] if isinstance(value, list) else {}
+        stack = [(value, root)]
+        while stack:
+            source, target = stack.pop()
+            items = enumerate(source) if isinstance(source, list) else source.items()
+            for key, item in items:
+                if isinstance(item, float) and not math.isfinite(item):
+                    item = None
+                elif isinstance(item, list):
+                    child = []
+                    stack.append((item, child))
+                    item = child
+                elif isinstance(item, dict):
+                    child = {}
+                    stack.append((item, child))
+                    item = child
+                if isinstance(target, list):
+                    target.append(item)
+                else:
+                    target[key] = item
+        return root
+    return None if isinstance(value, float) and not math.isfinite(value) else value
 
 
 def parse_doh_body(text):

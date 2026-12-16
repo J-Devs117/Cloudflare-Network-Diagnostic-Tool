@@ -173,12 +173,9 @@ JSON_NUMBERS_EXPECTED = """{
 JSON_DEEP_ID = 55
 CSV_DEEP_ID = 56
 JSON_DEEP_DEPTH = 400
-# A request path on Python 3.8 cannot carry more: its recursive `finite_json` fails at 498,
-# while the old recursive compact writer on Python 3.12 still passed at 497 and failed at
-# 498. The CSV request checks 400 levels end to end, and the direct writer probe below
-# checks 600, a depth that fails the old recursive writer on every supported Python.
-CSV_DEEP_DEPTH = 400
-CSV_DEEP_WRITER_DEPTH = 600
+# The compact CSV cell is checked end to end at 600 levels: a depth the old recursive
+# compact writer failed on every supported Python, while both servers accept it now.
+CSV_DEEP_DEPTH = 600
 
 
 def nested_arrays(depth):
@@ -339,23 +336,6 @@ host = module.numeric_doh_host(sys.argv[2])
 print(json.dumps({"host": host, "blocked": None if host is None else module.blocked_doh_address(host)}))
 '''
 NODE_NUMERIC_PROBE = "process.stdout.write(new URL('http://{}/').hostname)"
-# Reads the CSV export directly, so a deep value does not have to pass through the
-# request parser and `finite_json` that limits the request case above.
-PYTHON_CSV_DEEP_PROBE = '''\
-import importlib.util
-import json
-import sys
-
-spec = importlib.util.spec_from_file_location("cndt_server", sys.argv[1])
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-depth = int(sys.argv[2])
-value = 0
-for _ in range(depth):
-    value = [value]
-content = module.DiagnosticServer().export_results(format="csv", results={"k": value})["content"]
-print(json.dumps({"content": content}))
-'''
 
 
 def source_block(path, start, end):
@@ -1101,30 +1081,6 @@ def check_csv_deep(label, normalized):
         fail(f"{label}: a {CSV_DEEP_DEPTH}-deep CSV export returned {detail}, expected the compact cell")
 
 
-def check_csv_deep_writer():
-    """The compact writer must handle a depth the old recursive implementation failed on."""
-    completed = run(
-        [sys.executable, "-c", PYTHON_CSV_DEEP_PROBE, str(REPO_ROOT / "server" / "index.py"), str(CSV_DEEP_WRITER_DEPTH)],
-        dict(os.environ),
-        None,
-    )
-    try:
-        answer = json.loads(completed.stdout)
-    except json.JSONDecodeError:
-        answer = None
-        detail = (completed.stderr or completed.stdout).strip().splitlines()
-        detail = detail[-1] if detail else ""
-        fail(f"server/index.py: a {CSV_DEEP_WRITER_DEPTH}-deep CSV export could not run (exit {completed.returncode}): {detail[:200]}")
-    if answer is not None:
-        content = answer.get("content")
-        expected = "name,value\nk," + "[" * CSV_DEEP_WRITER_DEPTH + "0" + "]" * CSV_DEEP_WRITER_DEPTH
-        if content != expected:
-            if isinstance(content, str):
-                detail = f"a string of length {len(content)}"
-            else:
-                detail = repr(content)[:120]
-            fail(f"server/index.py: a {CSV_DEEP_WRITER_DEPTH}-deep CSV export returned {detail}, expected the compact cell")
-
 
 def check_csv_formula(label, normalized):
     """A formula-shaped cell must be prefixed, not passed through to a spreadsheet.
@@ -1753,7 +1709,6 @@ def main():
             doh_port = doh_fixture.server_address[1]
             check_doh_lists()
             check_public_numeric_spelling()
-            check_csv_deep_writer()
 
             expected = run_server(PYTHON_SERVER, workdir, "server/index.py", doh_fixture)
             if NODE_SERVER is None:
