@@ -253,7 +253,8 @@ check is where an exception goes, with its listing checked by hand.
 `checkmarx/ast-github-action` when `CX_TENANT`, `CX_CLIENT_ID` and `CX_CLIENT_SECRET`
 exist: a `preflight` job publishes whether all three are set and `build` needs that
 output, so a missing secret skips the check instead of reporting it green. The same rule
-holds the scan and SARIF upload steps in place, and the workflow joins the pull-request
+holds the scan and SARIF upload steps in place and refuses an `if:` on either, so
+neither can be skipped while `build` passes. The workflow joins the pull-request
 workflows with no branch filter. A `run:` block line that
 ends in a continuation character followed by whitespace fails too — a backtick in pwsh, a
 backslash in bash — because the shell ends the line there and runs the rest of the command as

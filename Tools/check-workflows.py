@@ -78,12 +78,14 @@ that one file.
 
 Checkmarx gate: a missing Checkmarx secret must never leave the `build` check green. A
 job-level `if:` cannot read `secrets`, so a `preflight` job maps the three secrets to
-booleans in its `env` and publishes `ready`, true only when all three are set. The `build` job must need `preflight` and run only when
+booleans in its `env` and publishes `ready`, true only when all three are set. The
+`build` job must need `preflight` and run only when
 `needs.preflight.outputs.ready == 'true'`, so GitHub reports it as skipped when a secret
 is absent. A job that runs with the scan steps skipped is the fault this rule catches:
 the row is green while nothing scanned. The workflow must run on a pull request with no
-branch filter, and its `build` job must keep the Checkmarx scan and SARIF upload steps,
-so removing either cannot leave a green job that scans nothing.
+branch filter, and its `build` job must keep unconditional Checkmarx scan and SARIF
+upload steps, so removing or disabling either cannot leave a green job that scans
+nothing.
 
 Pins: an action referenced by tag, branch or nothing can change under a commit that
 already passed. Every `uses:` must name a commit SHA, a docker image digest, or a local
@@ -789,13 +791,16 @@ CHECKMARX_SECRET_FLAG = re.compile(
 # `ready` may be true only when all three secret flags are true. The exact conjunction
 # is held so a dropped clause or an `||` cannot let a missing secret leave it true.
 CHECKMARX_READY_CHECK = re.compile(
-    r"""\bif\s+\[\s*"\$CX_TENANT_SET"\s*=\s*'true'\s*\]\s*&&\s*"""
+    r"""^[ \t]*if\s+\[\s*"\$CX_TENANT_SET"\s*=\s*'true'\s*\]\s*&&\s*"""
     r"""\[\s*"\$CX_CLIENT_ID_SET"\s*=\s*'true'\s*\]\s*&&\s*"""
-    r"""\[\s*"\$CX_CLIENT_SECRET_SET"\s*=\s*'true'\s*\]\s*;\s*then\b"""
+    r"""\[\s*"\$CX_CLIENT_SECRET_SET"\s*=\s*'true'\s*\]\s*;\s*then\b""",
+    re.MULTILINE,
 )
-# The step must write both outcomes to the step output file.
+# The step must write each outcome on its own line to the step output file.
 CHECKMARX_READY_WRITE = re.compile(
-    r'\becho\s+"ready=(true|false)"\s*>>\s*"\$GITHUB_OUTPUT"'
+    r'^[ \t]*echo[ \t]+"ready=(true|false)"[ \t]*>>[ \t]*'
+    r'"\$GITHUB_OUTPUT"[ \t]*$',
+    re.MULTILINE,
 )
 # A step that runs, tests, passes on or exports `github.base_ref` needs a base branch, and
 # only a pull request has one: a push, the cron and a dispatch leave it empty, so the step
@@ -6067,20 +6072,21 @@ def checkmarx_ready_branches(script, start=0):
             cursor += 1
 
     depth = 1
-    else_at = None
+    else_begin = None
+    else_end = None
     for word, begin, end in words():
         if word == "if":
             depth += 1
         elif word == "fi":
             depth -= 1
             if depth == 0:
-                if else_at is None:
+                if else_begin is None:
                     return script[start:begin], ""
-                return script[start:else_at], script[else_at:begin]
+                return script[start:else_begin], script[else_end:begin]
         elif word == "elif" and depth == 1:
             return None
-        elif word == "else" and depth == 1 and else_at is None:
-            else_at = end
+        elif word == "else" and depth == 1 and else_begin is None:
+            else_begin, else_end = begin, end
     return None
 
 
@@ -6215,20 +6221,33 @@ def check_checkmarx_scan(label, data):
     build_steps = [
         step for step in build.get("steps") or [] if isinstance(step, dict)
     ]
-    uses = [str(step.get("uses") or "").strip() for step in build_steps]
-    if not any(value.startswith("checkmarx/ast-github-action@") for value in uses):
-        fail(
-            f"{label}: job {CHECKMARX_BUILD!r} has no checkmarx/ast-github-action "
-            "step, so the gated job runs without scanning"
-        )
-    if not any(
-        value.startswith("github/codeql-action/upload-sarif@") for value in uses
-    ):
-        fail(
-            f"{label}: job {CHECKMARX_BUILD!r} has no "
-            "github/codeql-action/upload-sarif step, so scan results are never "
-            "uploaded"
-        )
+    required_steps = (
+        (
+            "checkmarx/ast-github-action@",
+            "Checkmarx scan",
+            "has no checkmarx/ast-github-action step, so the gated job runs "
+            "without scanning",
+        ),
+        (
+            "github/codeql-action/upload-sarif@",
+            "SARIF upload",
+            "has no github/codeql-action/upload-sarif step, so scan results "
+            "are never uploaded",
+        ),
+    )
+    for prefix, name, missing in required_steps:
+        matching = [
+            step
+            for step in build_steps
+            if str(step.get("uses") or "").strip().startswith(prefix)
+        ]
+        if not matching:
+            fail(f"{label}: job {CHECKMARX_BUILD!r} {missing}")
+        elif not any("if" not in step for step in matching):
+            fail(
+                f"{label}: the {name} step in job {CHECKMARX_BUILD!r} is "
+                "conditional, so it can be skipped while the build check passes"
+            )
 
     if len(problems) == before:
         print(

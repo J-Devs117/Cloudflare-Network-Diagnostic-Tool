@@ -1624,7 +1624,7 @@ def runs_url(repo, workflow, ref):
 
 
 def review_runs_url(repo, sha):
-    """The lookup for Pin review runs on a pull request head, newest first.
+    """The lookup for the newest Pin review run on a pull request head.
 
     The status filter is left off so an in-flight review can be awaited instead of read as
     missing. The caller checks completion, head and base: the run's nested pull request
@@ -1632,7 +1632,7 @@ def review_runs_url(repo, sha):
     """
     return (
         f"https://api.github.com/repos/{repo}/actions/workflows/{PIN_REVIEW}/runs"
-        f"?head_sha={sha}&per_page=10"
+        f"?head_sha={sha}&per_page=1"
     )
 
 

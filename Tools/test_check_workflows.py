@@ -66,10 +66,10 @@ inside the job — a step output the audit is gated on, in a job named for the r
 check — passes, and a `security-scan.yml` whose guard step stops naming one of the three
 files it diffs, or whose comparison runs the base branch's checker without
 `--report-only`, each fail, while the shipped workflow passes,
-and a Checkmarx scan whose `build` job runs without the preflight secret gate, or
-whose preflight job stops testing a secret or writing `ready` false, fails, while
-the gated shape passes, and a step that reads
-`github.base_ref` whose
+and a Checkmarx scan whose `build` job runs without the preflight secret gate, whose
+preflight job stops testing a secret or writes the wrong `ready` value, or whose scan
+or upload step is conditional, fails, while the gated shape passes, and a step that
+reads `github.base_ref` whose
 `if:` does not hold it to a pull request — no limit at all, a disjunction, a negation, an
 ordering, a second event beside the pull request, a comparison taken of the bracketed
 guard, a read in `with:` or one in the `if:` — while a step limited to a pull request, one
@@ -6828,6 +6828,22 @@ class CheckmarxScanRule(unittest.TestCase):
         ]
         self.assert_fails(data, "has no github/codeql-action/upload-sarif step")
 
+    def test_disabled_scan_step_fails(self):
+        data = self.workflow()
+        data["jobs"]["build"]["steps"][0]["if"] = False
+        self.assert_fails(
+            data,
+            "the Checkmarx scan step in job 'build' is conditional",
+        )
+
+    def test_disabled_sarif_upload_step_fails(self):
+        data = self.workflow()
+        data["jobs"]["build"]["steps"][1]["if"] = False
+        self.assert_fails(
+            data,
+            "the SARIF upload step in job 'build' is conditional",
+        )
+
     def test_missing_file_fails(self):
         problems = self.failures(None)
         self.assertEqual(len(problems), 1, problems)
@@ -6960,6 +6976,15 @@ class CheckmarxScanRule(unittest.TestCase):
             "never writes ready=true to $GITHUB_OUTPUT in the successful "
             "conjunction branch",
         )
+
+    def test_commented_ready_write_does_not_count(self):
+        data = self.workflow()
+        step = data["jobs"]["preflight"]["steps"][0]
+        step["run"] = step["run"].replace(
+            '  echo "ready=true" >> "$GITHUB_OUTPUT"\n',
+            '  # echo "ready=true" >> "$GITHUB_OUTPUT"\n',
+        )
+        self.assert_fails(data, "never writes ready=true to $GITHUB_OUTPUT")
 
     @unittest.skipUnless(HAVE_YAML, "the shipped workflow is parsed from disk")
     def test_the_shipped_workflow_passes(self):

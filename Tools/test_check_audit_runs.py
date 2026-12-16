@@ -4594,15 +4594,17 @@ class Merges(unittest.TestCase):
 
 
 class Rollback(unittest.TestCase):
-    """A rollback pull request whose Pin review ran its pin check while Pin audit is stale."""
+    """A rollback pull request whose Pin review passed while Pin audit is stale."""
 
     HEAD = "c" * 40
     BASE = "d" * 40
-    PR = {
-        "GITHUB_EVENT_NAME": "pull_request",
-        "PR_HEAD_SHA": HEAD,
-        "PR_BASE_SHA": BASE,
-    }
+
+    def pr(self):
+        return {
+            "GITHUB_EVENT_NAME": "pull_request",
+            "PR_HEAD_SHA": self.HEAD,
+            "PR_BASE_SHA": self.BASE,
+        }
 
     def jobs(self, conclusion, base=BASE):
         """A Pin review run whose pin check step ended with `conclusion`."""
@@ -4687,7 +4689,7 @@ class Rollback(unittest.TestCase):
                     }
                 )
             ),
-            environ=self.PR,
+            environ=self.pr(),
         )
         self.assertEqual(status, 0)
         self.assertEqual(err, "")
@@ -4710,7 +4712,7 @@ class Rollback(unittest.TestCase):
                     }
                 )
             ),
-            environ=self.PR,
+            environ=self.pr(),
         )
         self.assertEqual(status, 1)
         self.assertNotIn("pin check passed on this pull request", out)
@@ -4731,7 +4733,7 @@ class Rollback(unittest.TestCase):
                     }
                 )
             ),
-            environ=self.PR,
+            environ=self.pr(),
         )
         self.assertEqual(status, 1)
         self.assertNotIn("pin check passed on this pull request", out)
@@ -4751,7 +4753,7 @@ class Rollback(unittest.TestCase):
                     }
                 )
             ),
-            environ=self.PR,
+            environ=self.pr(),
         )
         self.assertEqual(status, 1)
         self.assertNotIn("pin check passed on this pull request", out)
@@ -4795,7 +4797,7 @@ class Rollback(unittest.TestCase):
         pauses = []
         status, out, err = run_main(
             request=request,
-            environ=self.PR,
+            environ=self.pr(),
             pause=pauses.append,
         )
         self.assertEqual(status, 0)
@@ -4819,7 +4821,7 @@ class Rollback(unittest.TestCase):
         pauses = []
         status, out, err = run_main(
             request=request,
-            environ=self.PR,
+            environ=self.pr(),
             pause=pauses.append,
         )
         self.assertEqual(status, 1)
@@ -4843,7 +4845,7 @@ class Rollback(unittest.TestCase):
                     }
                 )
             ),
-            environ=self.PR,
+            environ=self.pr(),
         )
         self.assertEqual(status, 1)
         self.assertNotIn("pin check passed on this pull request", out)
@@ -4860,7 +4862,7 @@ class Rollback(unittest.TestCase):
                     }
                 )
             ),
-            environ=self.PR,
+            environ=self.pr(),
         )
         self.assertEqual(status, 1)
         self.assertIn("FAIL: pin-audit.yml last succeeded 40.0h ago", err)
@@ -4880,7 +4882,7 @@ class Rollback(unittest.TestCase):
                     }
                 )
             ),
-            environ=self.PR,
+            environ=self.pr(),
         )
         self.assertEqual(status, 1)
         self.assertNotIn("pin check passed on this pull request", out)

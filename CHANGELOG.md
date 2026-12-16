@@ -18,10 +18,11 @@ entries have been removed. The first version in this repository is `1.0.0`.
   uploads `cx_result.sarif` to code scanning. A `preflight` job maps `CX_TENANT`,
   `CX_CLIENT_ID` and `CX_CLIENT_SECRET` to booleans and publishes `ready`; `build` needs
   that job and runs only when all three secrets exist, so a missing secret skips the
-  check instead of reporting it green. Fork and Dependabot runs skip the preflight, both
-  actions are pinned to commit SHAs, and `checkmarx` joins the workflow allow-list.
-  `Tools/check-pins.py` accepts the action's unprefixed release tag (`2.3.48`), and
-  `Tools/check-workflows.py` holds the secret gate, scan step and SARIF upload in place.
+  check instead of reporting it green. Fork and Dependabot runs skip the preflight, all
+  three actions are pinned to commit SHAs, and `checkmarx` joins the workflow
+  allow-list. `Tools/check-pins.py` accepts the action's unprefixed release tag
+  (`2.3.48`), and `Tools/check-workflows.py` holds the secret gate and the unconditional
+  scan and SARIF upload steps in place.
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
   `infra/main-health-dispatch/` last started it with `workflow_dispatch`, and files one
   issue when that is older than three hours, rather than leaving the fault in the Worker's
