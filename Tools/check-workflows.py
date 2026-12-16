@@ -6021,6 +6021,69 @@ def check_alert_register(label, data):
         )
 
 
+def checkmarx_ready_branches(script, start=0):
+    """(then_body, else_body) for the if-block whose `then` ends at `start`, or None.
+
+    Shell keywords inside quotes or comments are ignored, and nested `if` blocks are
+    skipped when finding the matching `else` and `fi`. A branch with no `else` returns
+    an empty else body so the caller refuses the missing false write.
+    """
+
+    def words():
+        cursor = start
+        quote = None
+        while cursor < len(script):
+            char = script[cursor]
+            if quote is not None:
+                if char == "\\" and quote == '"':
+                    cursor += 2
+                    continue
+                if char == quote:
+                    quote = None
+                cursor += 1
+                continue
+            if char in ("'", '"'):
+                quote = char
+                cursor += 1
+                continue
+            if char == "\\":
+                cursor += 2
+                continue
+            if char == "#":
+                newline = script.find("\n", cursor)
+                cursor = len(script) if newline < 0 else newline + 1
+                continue
+            if char.isalpha() or char == "_":
+                end = cursor + 1
+                while end < len(script) and (
+                    script[end].isalnum() or script[end] == "_"
+                ):
+                    end += 1
+                word = script[cursor:end]
+                if word in ("if", "elif", "else", "fi"):
+                    yield word, cursor, end
+                cursor = end
+                continue
+            cursor += 1
+
+    depth = 1
+    else_at = None
+    for word, begin, end in words():
+        if word == "if":
+            depth += 1
+        elif word == "fi":
+            depth -= 1
+            if depth == 0:
+                if else_at is None:
+                    return script[start:begin], ""
+                return script[start:else_at], script[else_at:begin]
+        elif word == "elif" and depth == 1:
+            return None
+        elif word == "else" and depth == 1 and else_at is None:
+            else_at = end
+    return None
+
+
 def check_checkmarx_scan(label, data):
     """A missing Checkmarx secret must leave the `build` check skipped, not passing.
 
@@ -6121,18 +6184,33 @@ def check_checkmarx_scan(label, data):
         return
 
     script = str(check.get("run") or "")
-    if not CHECKMARX_READY_CHECK.search(script):
+    condition = CHECKMARX_READY_CHECK.search(script)
+    if condition is None:
         fail(
             f"{label}: the step producing {CHECKMARX_READY!r} does not require all "
             "three secret flags, so an absent secret can still leave ready true"
         )
-    written = set(CHECKMARX_READY_WRITE.findall(script))
-    for value in ("true", "false"):
-        if value not in written:
+    else:
+        branches = checkmarx_ready_branches(script, condition.end())
+        if branches is None:
             fail(
-                f"{label}: the step producing {CHECKMARX_READY!r} never writes "
-                f"ready={value} to $GITHUB_OUTPUT"
+                f"{label}: the step producing {CHECKMARX_READY!r} does not have a "
+                "readable if/else block after the conjunction"
             )
+        else:
+            then_body, else_body = branches
+            then_writes = CHECKMARX_READY_WRITE.findall(then_body)
+            else_writes = CHECKMARX_READY_WRITE.findall(else_body)
+            if not then_writes or any(value != "true" for value in then_writes):
+                fail(
+                    f"{label}: the step producing {CHECKMARX_READY!r} never writes "
+                    "ready=true to $GITHUB_OUTPUT in the successful conjunction branch"
+                )
+            elif not else_writes or any(value != "false" for value in else_writes):
+                fail(
+                    f"{label}: the step producing {CHECKMARX_READY!r} never writes "
+                    "ready=false to $GITHUB_OUTPUT in the else branch"
+                )
 
     build_steps = [
         step for step in build.get("steps") or [] if isinstance(step, dict)

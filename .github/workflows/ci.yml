@@ -200,8 +200,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # GitHub sets GITHUB_HEAD_REF on a pull request but no GITHUB_HEAD_SHA, and
-          # GITHUB_SHA is the merge commit, so the rollback check is passed the head.
+          # GITHUB_SHA is the merge commit, so the rollback check is passed the head
+          # and the base the Pin review run must have checked out.
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: python Tools/check-audit-runs.py
 
   # The six checks that need no Linux tooling, from the one copy in core-checks.yml that

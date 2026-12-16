@@ -63,6 +63,20 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # The rollback exception reads the base commit from this step's name in the jobs
+      # API. The run's nested pull request refs follow the PR, so without this marker a
+      # review from an earlier base could stand in for the current one.
+      - name: Pin review base ${{ github.event.pull_request.base.sha }}
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -o errexit
+          if [ -z "$PR_BASE" ]; then
+            echo 'The pull request base commit is absent.' >&2
+            exit 1
+          fi
+
       # The paths filter the trigger cannot carry, over the range the event supplies: a
       # pull request is judged from its merge base, a push from the tip it replaces. It
       # only reads the diff, so the job reports a result either way: when nothing under

@@ -691,9 +691,12 @@ unwatched. The stale line names the audit, its age and the event behind it, and 
 holds `actions: read` and cannot start a run, so the one thing the reader needs from a red
 required check is the file that can, and `Tools/test_check_audit_runs.py` pins the name.
 On a pull request whose `Pin audit` is stale on `main`, the script accepts a successful
-`Pin review` pin-check step on that pull request's head as proof that the candidate tree
-passes: the merge's push then runs `Pin audit` on the repaired tree. A skipped pin check,
-an unreadable answer or an audit that never succeeded does not get that exception.
+`Pin review` pin-check step only on that pull request's head and current base, waiting up
+to a bounded time while the review is in flight: the merge's push then runs `Pin audit`
+on the repaired tree. The base is read from a step name in the review's jobs listing,
+because the run's nested pull-request refs follow the current pull request. A skipped pin
+check, an unreadable answer, an older base, an unclear base, or an audit that never
+succeeded does not get that exception.
 
 The cron was then put on trial directly, rather than inferred from the audits: a probe
 workflow merged to `main` on 2026-12-04 at 03:51:30Z carried one trigger — `schedule` with

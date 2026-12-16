@@ -6946,6 +6946,21 @@ class CheckmarxScanRule(unittest.TestCase):
         )
         self.assert_fails(data, "never writes ready=true to $GITHUB_OUTPUT")
 
+    def test_swapped_ready_values_fail(self):
+        data = self.workflow()
+        step = data["jobs"]["preflight"]["steps"][0]
+        step["run"] = (
+            step["run"]
+            .replace('echo "ready=true"', 'echo "ready=TEMP"')
+            .replace('echo "ready=false"', 'echo "ready=true"')
+            .replace('echo "ready=TEMP"', 'echo "ready=false"')
+        )
+        self.assert_fails(
+            data,
+            "never writes ready=true to $GITHUB_OUTPUT in the successful "
+            "conjunction branch",
+        )
+
     @unittest.skipUnless(HAVE_YAML, "the shipped workflow is parsed from disk")
     def test_the_shipped_workflow_passes(self):
         import yaml

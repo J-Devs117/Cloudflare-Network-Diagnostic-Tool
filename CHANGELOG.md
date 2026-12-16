@@ -86,10 +86,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 ### Changed
 - `Tools/check-audit-runs.py` lets a pull request whose `Pin audit` on `main` is stale
-  pass when `Pin review` ran its pin check and passed on that pull request's head, so a
-  rollback that removes a bad pin can merge and refresh `main`. `ci.yml` passes the head
-  commit, `pin-review.yml` counts changed and deleted workflows without a diff filter,
-  and an audit that never succeeded does not get the exception.
+  pass when `Pin review` ran its pin check and passed on that pull request's head and
+  current base, so a rollback that removes a bad pin can merge and refresh `main`.
+  `ci.yml` passes the head and base commits, `pin-review.yml` records the base in a step
+  name and counts changed and deleted workflows without a diff filter, and Validate
+  waits for a bounded time while an in-flight review finishes. A skipped pin check, an
+  older base, an unclear base, or an audit that never succeeded does not get the
+  exception.
 - Both servers cap one request line at 1 MiB of UTF-8 bytes. Python's
   `for line in sys.stdin` and Node's growing buffer read until a newline arrived, so one
   client could make either process hold a line of any size. A longer line now gets one
