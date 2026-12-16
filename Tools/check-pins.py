@@ -83,7 +83,6 @@ IMAGE = re.compile(r"^docker://(?P<image>[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)"
 # A publisher may tag a release without the `v` — `checkmarx/ast-github-action` tags
 # `2.3.48` — so the prefix is optional. The tag still has to resolve to the pin.
 RELEASE = re.compile(r"^v?\d+(?:\.\d+)*$")
-IMAGE_TAG = re.compile(r"^v?\d+(?:\.\d+)*$")
 # A `uses:` may carry a YAML anchor (`uses: &checkout owner/repo@<sha> # vX.Y.Z`);
 # its aliases (`uses: *checkout`) are skipped, since a pin is audited where written.
 USES = re.compile(
@@ -166,7 +165,7 @@ def check_pin(pin, resolve_tag, resolve_image):
 
     image = IMAGE.match(target)
     if image:
-        if comment and not IMAGE_TAG.match(comment):
+        if comment and not RELEASE.match(comment):
             return False, f"comment {comment!r} is not a release tag such as v1.7.12"
         reference = image.group("tag") or f"sha256:{image.group('digest')}"
         try:

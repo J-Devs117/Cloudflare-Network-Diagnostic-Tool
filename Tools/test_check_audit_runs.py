@@ -4712,6 +4712,27 @@ class Rollback(unittest.TestCase):
         self.assertIn("FAIL: pin-audit.yml last succeeded 40.0h ago", err)
         self.assertIn("4 of 5 audit(s) fresh, 1 stale, 0 unknown", out)
 
+    def test_a_pin_audit_that_never_succeeded_is_not_excused(self):
+        status, out, err = run_main(
+            request=replies(
+                healthy(
+                    **{
+                        "pin-audit.yml": (
+                            {"total_count": 0, "workflow_runs": []},
+                            None,
+                        ),
+                        "pin-review.yml/runs?head_sha": (answer(1), None),
+                        "actions/runs/1/jobs": (self.jobs("success"), None),
+                    }
+                )
+            ),
+            environ=self.PR,
+        )
+        self.assertEqual(status, 1)
+        self.assertNotIn("pin check passed on this pull request", out)
+        self.assertIn("FAIL: pin-audit.yml has no successful run at all", err)
+        self.assertIn("4 of 5 audit(s) fresh, 1 stale, 0 unknown", out)
+
     def test_a_passing_pin_review_does_not_excuse_a_stale_pin_audit_off_a_pr(self):
         def request(url, token=None):
             if "pin-review.yml" in url:

@@ -88,12 +88,12 @@ jobs:
               base=''
             fi
             if [ -n "$base" ]; then
-              changed=$(git diff --name-only --diff-filter=ACMRD "$base" "$PUSH_HEAD" -- '.github/workflows/**')
+              changed=$(git diff --name-only "$base" "$PUSH_HEAD" -- '.github/workflows/**')
             else
               changed=$(git ls-tree -r --name-only "$PUSH_HEAD" -- '.github/workflows')
             fi
           else
-            changed=$(git diff --name-only --diff-filter=ACMRD "$PR_BASE...$PR_HEAD" -- '.github/workflows/**')
+            changed=$(git diff --name-only "$PR_BASE...$PR_HEAD" -- '.github/workflows/**')
           fi
           if [ -n "$changed" ]; then
             echo 'workflows=true' >> "$GITHUB_OUTPUT"

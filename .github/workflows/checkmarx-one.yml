@@ -1,32 +1,22 @@
-# This workflow uses actions that are not certified by GitHub.
-# They are provided by a third-party and are governed by
-# separate terms of service, privacy policy, and support
-# documentation.
-
-# The Checkmarx One GitHub Action enables you to trigger SAST, SCA, and KICS scans directly from the GitHub workflow.
-# It provides a wrapper around the Checkmarx One CLI Tool which creates a zip archive from your source code repository
-# and uploads it to Checkmarx One for scanning. The Github Action provides easy integration with GitHub while enabling
-# scan customization using the full functionality and flexibility of the CLI tool.
-
-# This is a basic workflow to help you get started with Using Checkmarx One Action,
-# documentation can be found here : https://checkmarx.com/resource/documents/en/34965-68702-checkmarx-one-github-actions.html
+# Checkmarx One scan and SARIF upload for pull requests. The scan needs three
+# Actions secrets: CX_TENANT, CX_CLIENT_ID and CX_CLIENT_SECRET. When one is
+# absent, preflight publishes ready=false and the build job is skipped, so its
+# check does not pass.
+# Action and authentication docs:
+# https://checkmarx.com/resource/documents/en/34965-68702-checkmarx-one-github-actions.html
 
 name: Checkmarx Scan
 
-# Controls when the workflow will run
 on:
   pull_request:
-    types: [opened, reopened, synchronize]
-    branches: [ "main" ]
 
 permissions:
   contents: read
 
-# A workflow run is made up of one or more jobs that can run sequentially or in parallel
 jobs:
-  # The scan needs three Actions secrets. A job-level `if` cannot read `secrets`, so
-  # this job maps each secret to a boolean in `env` and publishes `ready` as an output.
-  # The env holds no secret value.
+  # A job-level `if` cannot read `secrets`, so this job maps each secret to a
+  # boolean in `env` and publishes `ready` as an output. The env holds no secret
+  # value.
   preflight:
     name: Check the scan secrets
     # Fork and Dependabot runs cannot use the scan's Actions secrets.
@@ -43,8 +33,8 @@ jobs:
       ready: ${{ steps.check.outputs.ready }}
 
     steps:
-      # Name each absent secret and write the skip to the job summary. Leave `ready`
-      # false so the build job is skipped rather than reported as a pass.
+      # Name each absent secret and write the skip to the job summary. Leave
+      # `ready` false so the build job is skipped rather than reported as a pass.
       - name: Check the scan secrets
         id: check
         run: |
@@ -57,45 +47,39 @@ jobs:
             echo "These Actions secrets are not set:"
             for name in CX_TENANT CX_CLIENT_ID CX_CLIENT_SECRET; do
               flag="${name}_SET"
-              if [ "${!flag}" != "true" ]; then
+              if [ "${!flag}" != 'true' ]; then
                 echo "  - $name"
                 echo "::warning title=Checkmarx secrets::The Actions secret $name is not set, so the scan is skipped."
               fi
             done
           fi
 
-  # The scan job. It runs only when all three scan secrets are present; otherwise
-  # GitHub marks it skipped.
+  # Runs only when all three scan secrets are present; otherwise GitHub marks
+  # this job skipped.
   build:
     needs: preflight
     if: needs.preflight.outputs.ready == 'true'
     permissions:
-      contents: read # for actions/checkout to fetch code
-      security-events: write # for github/codeql-action/upload-sarif to upload SARIF results
-      actions: read # only required for a private repository by github/codeql-action/upload-sarif
-
-    # The type of runner that the job will run on
+      contents: read # for actions/checkout
+      security-events: write # for upload-sarif
+      actions: read # only required for a private repository by upload-sarif
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
-    # Steps represent a sequence of tasks that will be executed as part of the job
     steps:
-      # This step checks out a copy of your repository.
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # This step creates the Checkmarx One scan
       - name: Checkmarx One scan
         uses: checkmarx/ast-github-action@9c1bfed80f9bd77c29c1f1b5847734f25be30bfc # 2.3.48
         with:
-          base_uri: https://ast.checkmarx.net  # This should be replaced by your base uri for Checkmarx One
-          cx_client_id: ${{ secrets.CX_CLIENT_ID }} # This should be created within your Checkmarx One account : https://checkmarx.com/resource/documents/en/34965-118315-authentication-for-checkmarx-one-cli.html#UUID-a4e31a96-1f36-6293-e95a-97b4b9189060_UUID-4123a2ff-32d0-2287-8dd2-3c36947f675e
-          cx_client_secret: ${{ secrets.CX_CLIENT_SECRET }} # This should be created within your Checkmarx One account : https://checkmarx.com/resource/documents/en/34965-118315-authentication-for-checkmarx-one-cli.html#UUID-a4e31a96-1f36-6293-e95a-97b4b9189060_UUID-4123a2ff-32d0-2287-8dd2-3c36947f675e
-          cx_tenant: ${{ secrets.CX_TENANT }} # This should be replaced by your tenant for Checkmarx One
+          base_uri: https://ast.checkmarx.net # US region endpoint
+          cx_client_id: ${{ secrets.CX_CLIENT_ID }}
+          cx_client_secret: ${{ secrets.CX_CLIENT_SECRET }}
+          cx_tenant: ${{ secrets.CX_TENANT }}
           scan_params: --report-format sarif --output-path .
       - name: Upload SARIF file
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
-          # Path to SARIF file relative to the root of the repository
           sarif_file: cx_result.sarif

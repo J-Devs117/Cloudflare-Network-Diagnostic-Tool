@@ -6792,7 +6792,11 @@ class CheckmarxScanRule(unittest.TestCase):
                         {
                             "name": "Checkmarx One scan",
                             "uses": "checkmarx/ast-github-action@" + SHA,
-                        }
+                        },
+                        {
+                            "name": "Upload SARIF file",
+                            "uses": "github/codeql-action/upload-sarif@" + SHA,
+                        },
                     ],
                 },
             },
@@ -6805,6 +6809,24 @@ class CheckmarxScanRule(unittest.TestCase):
 
     def test_the_gated_shape_passes(self):
         self.assertEqual(self.failures(self.workflow()), [])
+
+    def test_missing_scan_step_fails(self):
+        data = self.workflow()
+        data["jobs"]["build"]["steps"] = [
+            step
+            for step in data["jobs"]["build"]["steps"]
+            if "checkmarx/ast-github-action" not in step.get("uses", "")
+        ]
+        self.assert_fails(data, "has no checkmarx/ast-github-action step")
+
+    def test_missing_sarif_upload_fails(self):
+        data = self.workflow()
+        data["jobs"]["build"]["steps"] = [
+            step
+            for step in data["jobs"]["build"]["steps"]
+            if "github/codeql-action/upload-sarif" not in step.get("uses", "")
+        ]
+        self.assert_fails(data, "has no github/codeql-action/upload-sarif step")
 
     def test_missing_file_fails(self):
         problems = self.failures(None)

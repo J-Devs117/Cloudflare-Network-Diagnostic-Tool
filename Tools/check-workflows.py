@@ -15,7 +15,7 @@ Triggers: a `branches:` filter on `pull_request` only matches a pull request who
 branch is listed. `main` is the only long-lived branch, so the filter looks harmless,
 but a pull request from a fork targets the fork's own branch, and the filter skips
 exactly the review it should catch: the file still parses, GitHub just never creates the
-run. The five pull-request workflows must therefore carry no branch filter. Their push
+run. The six pull-request workflows must therefore carry no branch filter. Their push
 trigger is not checked: it stays filtered so a branch is scanned once, when it lands. The
 two audits whose runs a required check reads are the exception, for the reason the
 scheduled-audit section gives.
@@ -78,11 +78,12 @@ that one file.
 
 Checkmarx gate: a missing Checkmarx secret must never leave the `build` check green. A
 job-level `if:` cannot read `secrets`, so a `preflight` job maps the three secrets to
-booleans in its `env` and publishes `ready`, true only when all three are set. The
-`build` job must need `preflight` and run only when
+booleans in its `env` and publishes `ready`, true only when all three are set. The `build` job must need `preflight` and run only when
 `needs.preflight.outputs.ready == 'true'`, so GitHub reports it as skipped when a secret
 is absent. A job that runs with the scan steps skipped is the fault this rule catches:
-the row is green while nothing scanned.
+the row is green while nothing scanned. The workflow must run on a pull request with no
+branch filter, and its `build` job must keep the Checkmarx scan and SARIF upload steps,
+so removing either cannot leave a green job that scans nothing.
 
 Pins: an action referenced by tag, branch or nothing can change under a commit that
 already passed. Every `uses:` must name a commit SHA, a docker image digest, or a local
@@ -435,6 +436,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW_DIR = ROOT / ".github" / "workflows"
 PR_WORKFLOWS = (
+    "checkmarx-one.yml",
     "ci.yml",
     "codeql.yml",
     "dependency-review.yml",
@@ -6132,6 +6134,24 @@ def check_checkmarx_scan(label, data):
                 f"ready={value} to $GITHUB_OUTPUT"
             )
 
+    build_steps = [
+        step for step in build.get("steps") or [] if isinstance(step, dict)
+    ]
+    uses = [str(step.get("uses") or "").strip() for step in build_steps]
+    if not any(value.startswith("checkmarx/ast-github-action@") for value in uses):
+        fail(
+            f"{label}: job {CHECKMARX_BUILD!r} has no checkmarx/ast-github-action "
+            "step, so the gated job runs without scanning"
+        )
+    if not any(
+        value.startswith("github/codeql-action/upload-sarif@") for value in uses
+    ):
+        fail(
+            f"{label}: job {CHECKMARX_BUILD!r} has no "
+            "github/codeql-action/upload-sarif step, so scan results are never "
+            "uploaded"
+        )
+
     if len(problems) == before:
         print(
             f"ok {label}: a missing scan secret skips the build check instead of "
@@ -6917,8 +6937,8 @@ def main():
             "writes twice, scheduled "
             "macOS checks, macOS calls in a gate, the release's dispatch of the "
             "verifier, the report a failed verification files, the alert register's "
-            "pull-request comparison, the Checkmarx scan's secret gate, a step that "
-            "reads the base branch where there is "
+            "pull-request comparison, the Checkmarx scan's gate, scan step and SARIF "
+            "upload, a step that reads the base branch where there is "
             "none, the shared checks "
             "workflow, the scheduled audits, the dispatcher issue step, the daily run "
             "that judges a quiet tip of main, the weekly CodeQL cron the watch ages, "

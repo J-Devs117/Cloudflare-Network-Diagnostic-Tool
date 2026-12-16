@@ -183,6 +183,13 @@ only on the path that was about to report a merge; if that second read cannot be
 answered, the audits are `unknown` rather than red, for the same reason every other
 unanswerable request is.
 
+A stale `Pin audit` on `main` has one pull-request exception: a rollback pull request can
+remove the bad pin, but it cannot refresh `main` before it merges. On a pull request with a
+head commit, this accepts a successful `Pin review` run on that commit only when its pin
+check step concluded `success`; a skipped pin check or a failed lookup still fails. The
+exception needs an earlier success on `main`, because an audit that never succeeded is not
+a stale rollback case. The merge's push then runs `Pin audit` on the repaired tree.
+
 A merge that landed a moment ago is the other way this can be wrong about itself. GitHub
 writes the five audit runs a moment after the push that triggers them, and another
 `Validate` can read the new tip in the gap before those rows exist: the commit is real but
@@ -2326,6 +2333,7 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             if (
                 state is False
                 and name == PIN_AUDIT
+                and newest_success(body) is not None
                 and not args.dispatch_stale
                 and os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
                 and os.environ.get("PR_HEAD_SHA")
