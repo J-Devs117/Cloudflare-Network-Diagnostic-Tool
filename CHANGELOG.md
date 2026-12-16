@@ -211,9 +211,10 @@ entries have been removed. The first version in this repository is `1.0.0`.
   use the same rendering. Object keys use JavaScript property order and a number outside
   the double range becomes `null`, as `JSON.stringify` writes it; previously Python wrote
   `1.0`, `1e+16` and a huge integer with all its digits, and kept insertion order for
-  integer-like keys. The pretty-printer is iterative, so a deeply nested export no longer
-  returns `-32602`. `Tools/check-conformance.py` pins the numbers, ordering, overflow and
-  deep-nesting cases with `check_json_numbers` and `check_json_deep`, and
+  integer-like keys. Both JSON formatters are iterative, so deeply nested JSON and CSV
+  exports no longer return `-32602`. `Tools/check-conformance.py` pins the numbers,
+  ordering, overflow and deep-nesting cases with `check_json_numbers`, `check_json_deep`
+  and `check_csv_deep`, and
   `Tools/test_parity.py` includes floats, index keys and a huge integer in its export
   corpus. Docs updated in `docs/Modules.md`, `docs/TROUBLESHOOTING.md`, `docs/ROADMAP.md`
   and `docs/Export.md`.

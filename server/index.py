@@ -659,22 +659,53 @@ def js_items(mapping):
 
 
 def js_json(value):
-    """A value as compact JSON, the way the Node server writes a CSV cell."""
-    if value is None:
-        return "null"
-    if value is True:
-        return "true"
-    if value is False:
-        return "false"
-    if isinstance(value, str):
-        return '"' + js_string(value) + '"'
-    if isinstance(value, (int, float)):
-        return js_number(value)
-    if isinstance(value, list):
-        return "[" + ",".join(js_json(item) for item in value) + "]"
-    if isinstance(value, dict):
-        return "{" + ",".join(f'"{js_string(key)}":{js_json(item)}' for key, item in js_items(value)) + "}"
-    raise TypeError(f"cannot render {type(value).__name__} as JSON")
+    """A value as compact JSON, the way the Node server writes a CSV cell.
+
+    The walk uses an explicit stack so a deeply nested value cannot hit the Python
+    recursion limit.
+    """
+    parts = []
+    stack = [("value", value)]
+    while stack:
+        kind, payload = stack.pop()
+        if kind == "text":
+            parts.append(payload)
+        elif payload is None:
+            parts.append("null")
+        elif payload is True:
+            parts.append("true")
+        elif payload is False:
+            parts.append("false")
+        elif isinstance(payload, str):
+            parts.append('"' + js_string(payload) + '"')
+        elif isinstance(payload, (int, float)):
+            parts.append(js_number(payload))
+        elif isinstance(payload, list):
+            if not payload:
+                parts.append("[]")
+                continue
+            stack.append(("text", "]"))
+            for index in range(len(payload) - 1, -1, -1):
+                stack.append(("value", payload[index]))
+                if index:
+                    stack.append(("text", ","))
+            parts.append("[")
+        elif isinstance(payload, dict):
+            if not payload:
+                parts.append("{}")
+                continue
+            items = list(js_items(payload))
+            stack.append(("text", "}"))
+            for index in range(len(items) - 1, -1, -1):
+                key, item = items[index]
+                stack.append(("value", item))
+                stack.append(("text", '"' + js_string(key) + '":'))
+                if index:
+                    stack.append(("text", ","))
+            parts.append("{")
+        else:
+            raise TypeError(f"cannot render {type(payload).__name__} as JSON")
+    return "".join(parts)
 
 
 def js_pretty_json(value, level=0):

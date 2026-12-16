@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Differential test: both servers must answer a randomized corpus identically.
 
-`Tools/check-conformance.py` pins 41 hand-written cases. That catches drift in the
+`Tools/check-conformance.py` pins 42 hand-written cases. That catches drift in the
 behaviour someone thought to list, and nothing else. This drives both servers with a
 seeded random corpus plus a fixed set of edge cases and fails on any difference in the
 JSON-RPC responses, so validation rules, error wording, argument defaults, protocol

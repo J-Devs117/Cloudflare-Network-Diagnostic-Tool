@@ -171,7 +171,11 @@ JSON_NUMBERS_EXPECTED = """{
   "huge": null
 }"""
 JSON_DEEP_ID = 55
+CSV_DEEP_ID = 56
 JSON_DEEP_DEPTH = 400
+# The old recursive compact writer used fewer stack frames than the pretty writer, so it
+# still passed at 400 on CPython 3.12; 600 fails there and stays under `json.loads`'s limit.
+CSV_DEEP_DEPTH = 600
 
 
 def nested_arrays(depth):
@@ -183,6 +187,7 @@ def nested_arrays(depth):
 
 
 JSON_DEEP_RESULTS = {"k": nested_arrays(JSON_DEEP_DEPTH)}
+CSV_DEEP_RESULTS = {"k": nested_arrays(CSV_DEEP_DEPTH)}
 DOH_REDIRECT_ID = 31
 DOH_UPGRADE_ID = 45
 DOH_IDENTITY_ID = 46
@@ -464,6 +469,7 @@ REQUESTS = [
     {"jsonrpc": "2.0", "id": JSON_NUMBERS_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "json", "results": {"count": 2, "trailing": 1230.0, "tiny": 1e-7, "e16": 1e16, "e21": 1e21, "negzero": -0.0, "nested": {"a": 1.0, "list": [0.5, 2]}, "b": 0, "10": 1, "2": 2, "huge": 10 ** 400}}}},
     # A deeply nested results object must still export instead of escaping as -32602.
     {"jsonrpc": "2.0", "id": JSON_DEEP_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "json", "results": JSON_DEEP_RESULTS}}},
+    {"jsonrpc": "2.0", "id": CSV_DEEP_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "csv", "results": CSV_DEEP_RESULTS}}},
     # Served by the loopback fixture in main(); the port is filled in by payload().
     {"jsonrpc": "2.0", "id": 26, "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": f"http://127.0.0.1:{DOH_PORT_PLACEHOLDER}/doh/{DOH_CAP}"}}},
     {"jsonrpc": "2.0", "id": 27, "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": f"http://127.0.0.1:{DOH_PORT_PLACEHOLDER}/doh/{DOH_CAP + 1}"}}},
@@ -1060,6 +1066,21 @@ def check_json_deep(label, normalized):
         fail(f"{label}: a {JSON_DEEP_DEPTH}-deep export returned {detail}, expected the indented document")
 
 
+def check_csv_deep(label, normalized):
+    """A deeply nested CSV cell must still export instead of raising RecursionError."""
+    response = next((item for item in normalized if item.get("id") == CSV_DEEP_ID), None)
+    structured = ((response or {}).get("result") or {}).get("structuredContent") or {}
+    content = structured.get("content")
+    cell = "[" * CSV_DEEP_DEPTH + "0" + "]" * CSV_DEEP_DEPTH
+    expected = "name,value\nk," + cell
+    if content != expected:
+        if isinstance(content, str):
+            detail = f"a string of length {len(content)}"
+        else:
+            detail = repr(content)[:120]
+        fail(f"{label}: a {CSV_DEEP_DEPTH}-deep CSV export returned {detail}, expected the compact cell")
+
+
 def check_csv_formula(label, normalized):
     """A formula-shaped cell must be prefixed, not passed through to a spreadsheet.
 
@@ -1126,6 +1147,7 @@ def run_server(command, workdir, label, doh_fixture):
     check_csv_numbers(label, normalized)
     check_json_numbers(label, normalized)
     check_json_deep(label, normalized)
+    check_csv_deep(label, normalized)
     check_csv_formula(label, normalized)
     return normalized
 
