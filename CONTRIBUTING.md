@@ -1297,24 +1297,31 @@ at a time. `queue: max` retains up to 100 pending reconciles in that group inste
 replacing the single pending slot, so a later same-tag verification cannot cancel a
 pending reconcile and hide its green workflow conclusion from the release audit. For a
 tag that has an issue, every report and resolution is recorded before the reconcile job
-queues. The newest reconcile reads every open and closed app-authored issue with the tag
-title and compares the combined history by the time the verification finished downloading
-the release, then run id and then run attempt, closing every open issue when the newest
-resolution is newer than every failure, or reopening the closed issue holding the newest
-failure when it is newer than every resolution. Because reporters append comments outside
+queues. Both verification jobs record their download interval inside the download step:
+`started_at` immediately before `gh release download` and `observed_at` immediately after
+it, whether the download succeeds or fails, and on failure the step exits with the
+download's status. A timestamp taken in a later step could be delayed after the download
+and make older bytes look newer, while a start recorded only before the download could
+make a delayed failure look older than a pass. Failure markers carry the failed jobs'
+interval: the earliest start among them and their latest finish; resolution markers
+carry the passing jobs' interval: the earliest start among both jobs and the latest
+finish. The newest reconcile reads every open and closed app-authored issue with the tag
+title and picks the failure with the latest finish and the pass with the latest earliest
+start, ordered by run id and attempt on ties. It closes every open issue only when that
+pass's earliest start is after every failure's latest finish, and otherwise reopens the
+closed issue holding the newest failure or keeps it open, so neither a pass delayed after
+downloading older assets nor a failure delayed during its download can reorder the two.
+Legacy markers without a time order by run id and then run attempt with time zero, and a
+marker with only `at=` treats that time as its start. When no failed job recorded a
+timestamp the failure falls back to the report time, even if the other job did; a pass
+falls back only when neither job recorded one. Because reporters append comments outside
 that per-tag queue, reconcile rereads each open issue immediately before closing it and
-keeps it open when a newer failure appeared after the initial scan. Both verification jobs
-record the UTC epoch time when their download of the release assets finishes as an
-`observed_at` output, so the ordering key matches the asset version each job fetched.
-Each marker records that time: a failure uses the latest time among the failed jobs that
-recorded one and falls back to the report time when no failed job recorded a timestamp,
-even if the other job did; a pass uses the earliest available job timestamp and falls back
-to the report time only when neither job recorded one. Legacy markers without `at=` order
-with time zero. A pass that
-finds no issue records no resolution, so a delayed older failure can create an issue that
-stays open until a newer pass records one. The read counts failure reports marked
-`<!-- failure-report: <run url> attempt=<n> at=<epoch> -->` and resolutions marked
-`<!-- resolution: <run url> attempt=<n> at=<epoch> -->` separately, keeps only the exact
+keeps it open when a failure appeared that the resolution does not establish as older. A
+pass that finds no issue records no resolution, so a delayed older failure can create an
+issue that stays open until a newer pass records one. The read counts failure reports
+marked `<!-- failure-report: <run url> attempt=<n> from=<epoch> at=<epoch> -->` and
+resolutions marked `<!-- resolution: <run url> attempt=<n> from=<epoch> at=<epoch> -->`
+separately, keeps only the exact
 app logins on the lookups and the comment read, and fails closed when any body, state or
 comments request fails. The open and closed issue lookups enumerate every issue in each state
 through `gh api --paginate`, drop pull requests, and keep only the exact title and app
@@ -1339,10 +1346,12 @@ closed.
 `Tools/check-workflows.py` fails a `verify-release.yml` that drops the reporter, the
 `always()` job or its two guards, either verification job name from direct `needs`,
 `issues: write`, the title, the tag, a token or repository, pipefail, either asset, the
-digest comparison, the paginated lookup, the cap, the verification jobs' `observed_at`
-outputs, their unconditional observation step after the download, the guarded report-time
-fallback, the marker time argument and its position in each printf, the pass recorder,
-the closed-issue resolution, the per-tag reconcile job, its success-only guard, its
+digest comparison, the paginated lookup, the cap, the verification jobs' `started_at`
+and `observed_at` outputs, the download step's start and finish timestamps around the
+download with no condition and its failing status preserved, the guarded report-time
+fallback after the complete interval selection block, the complete marker formats with
+their arguments, the interval supersede rule in reconcile, the pass recorder, the
+closed-issue resolution, the per-tag reconcile job, its success-only guard, its
 concurrency group, `cancel-in-progress: false` or `queue: max`, its winning-record updates
 including the failure's issue and state, its reread before closing an open issue, or its
 fail-closed history reads and conditional close and reopen branches, and

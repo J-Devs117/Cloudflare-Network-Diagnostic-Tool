@@ -109,20 +109,22 @@ entries have been removed. The first version in this repository is `1.0.0`.
   recorded reports or a pending run's verification conclusion. The report job records a
   failure as a comment or new issue and records a pass as a resolution comment on the open
   or newest closed tag issue, without changing issue state. Both verification jobs record
-  the UTC epoch time when their asset download finishes as an `observed_at` output, so the
-  ordering key is bound to the asset version the job fetched. When the download fails, the
-  download step records the same time and exits with the download's status; the job
-  output falls back to it, so the failure is dated when the missing asset was seen rather
-  than when the report job later runs. Failure and resolution
-  markers carry the run attempt and that time: a failure uses the latest time among the
-  failed jobs that recorded one and falls back to the report time when no failed job did,
-  even if the other job recorded a timestamp; a pass uses the earliest available job
-  timestamp and falls back only when neither job recorded one. Reconciliation
-  orders history by that read time, then run id and then run attempt, so a retry of an
-  older run id can supersede a pass recorded before that retry observed its result and a
-  delayed pass over older assets cannot look newer than a failure that read changed assets
-  later; legacy markers without a time order by run id and then run attempt with time
-  zero. A new `reconcile` job
+  their download interval inside the download step as `started_at` before
+  `gh release download` and `observed_at` immediately after it, whether the download
+  succeeds or fails, and on failure the step exits with the download's status so the job
+  output still carries the finish time when the missing asset was seen rather than when
+  the report job later runs. Failure and resolution markers carry the run attempt and the
+  download interval: a failure uses the earliest start and latest finish among the failed
+  jobs and falls back to the report time when no failed job recorded a timestamp, even if
+  the other job did; a pass uses the earliest start and latest finish among both jobs and
+  falls back only when neither job recorded one. Reconciliation picks the failure with the
+  latest finish and the pass with the latest earliest start, then run id and attempt, and
+  closes only when the pass's earliest start is after every failure's latest finish, so a
+  retry of an older run id can supersede a pass recorded before that retry finished, a
+  delayed pass over older assets cannot close a later failure's alert, and a delayed
+  failure download stays open; legacy markers without a time order by run id and then run
+  attempt with time zero, and a marker with only `at=` treats that time as its start. A new
+  `reconcile` job
   needs the report job, runs under `if: success()` so a rejected failure write stops
   reconciliation before an older resolution can close the issue, and has a concurrency
   group keyed on a SHA-256 hash of the exact tag published by the report job with
@@ -134,29 +136,35 @@ entries have been removed. The first version in this repository is `1.0.0`.
   exact app logins are kept. The release lookup diagnostic also drops pull requests before
   naming an open issue under the searched title, so a same-title pull request is not blamed
   on the author filter. The newest reconcile reads the combined history: it closes
-  every open issue when the newest resolution is newer than every failure, or reopens the
-  closed issue holding the newest failure when it is newer than every resolution. Before
-  closing open issues it rereads each one and keeps it open when a newer failure appeared
-  after the initial scan, so reporter appends outside the reconcile queue cannot land on a
-  closed thread. A pass that finds no issue records no resolution, so a delayed older
-  failure can create an issue that stays open until a newer pass records a resolution.
+  every open issue when the pass's earliest download start follows every failure's latest
+  finish, or otherwise reopens the closed issue holding the newest failure or keeps it
+  open. Before closing open issues it rereads each one and keeps it open when a failure
+  appeared that the resolution does not establish as older, so reporter appends outside
+  the reconcile queue cannot land on a closed thread. A pass that finds no issue records
+  no resolution, so a delayed older failure can create an issue that stays open until a
+  newer pass records a resolution.
   `Tools/check-workflows.py` requires the split, the case-safe concurrency group and
   `queue: max`, the matching report and reconcile titles, paginated author-filtered open
   and closed lookups, the exact app-login comment filter, the verification jobs'
-  unconditional `observed_at` steps with no condition after the download, the
-  download-step failure observation and job output fallback, the complete marker formats
-  with their arguments, the guarded report-time fallback after the complete read-time
-  selection block, ordering by read time with run id and attempt tie-breakers, the winning
-  failure's issue and state inside its `is_newer` branch, the reread before closing, the
-  exact release-lookup diagnostic, the fail-closed history reads, and active close and
-  reopen command lines;
+  `started_at` and `observed_at` outputs, the download step's start and finish timestamps
+  around the download with no condition and its failing status preserved, the complete
+  marker formats with their arguments, the guarded report-time fallback after the
+  complete interval selection block, the interval supersede rule in reconcile with run id
+  and attempt tie-breakers, the winning failure's issue and state inside its `is_newer`
+  branch, the reread before closing, the exact release-lookup diagnostic, the fail-closed
+  history reads, and active close and reopen command lines;
   `Tools/test_check_workflows.py` covers the interleavings, pagination past the first
   page, pull-request filtering, a newer pass staying closed after an older reconcile runs,
-  a delayed pass over older assets leaving a later successor failure open, distinct
-  timestamps across two issues, a failure on a closed predecessor keeping an open
-  successor from closing, download-failure observation in both verification jobs,
-  complete-marker format changes with unchanged arguments, fallback blocks moved above
-  selection, and a bare `false` condition on an observation step.
+  a delayed pass over older assets leaving a later successor failure open, a pass delayed
+  after its download or overlapping the failure not closing it, a delayed failure
+  download staying open against an older pass, a pass that started after the failure
+  finished closing it, a later failure interval reopening a closed issue, the reread
+  keeping open against a late failure the pass does not supersede, distinct timestamps
+  across two issues, a failure on a closed predecessor keeping an open successor from
+  closing, download-failure observation and missing timestamps in both verification
+  jobs, complete-marker format changes with unchanged arguments, fallback blocks moved
+  above selection, a condition on the download step, a marker without `$started_at`, and
+  a reconcile step without the interval rule.
 - `ruleset-audit.yml` and `verify-release-audit.yml` now serialize their audit job per
   effective issue title with `cancel-in-progress: false`, so two overlapping failures
   cannot both read the same body and let the older edit replace the newer findings, and

@@ -1716,32 +1716,50 @@ RELEASE_FALLBACK_LINES = (
     'if [ -z "$observed_at" ]; then',
     "observed_at=$(date -u +%s)",
     "fi",
+    'if [ -z "$started_at" ]; then',
+    "started_at=$observed_at",
+    "fi",
 )
-RELEASE_FAILURE_MARKER_ARGS = '"$run_url" "${{ github.run_attempt }}" "$observed_at"'
+RELEASE_FAILURE_MARKER_ARGS = (
+    '"$run_url" "${{ github.run_attempt }}" "$started_at" "$observed_at"'
+)
 RELEASE_RESOLUTION_MARKER_ARGS = (
-    '"$RELEASE_TAG" "$run_url" "$run_url" "${{ github.run_attempt }}" "$observed_at"'
+    '"$RELEASE_TAG" "$run_url" "$run_url" "${{ github.run_attempt }}" '
+    '"$started_at" "$observed_at"'
 )
-RELEASE_VERIFY_OBSERVED_OUTPUT = (
-    "${{ steps.observed_at.outputs.at || steps.download.outputs.at }}"
-)
+RELEASE_VERIFY_STARTED_OUTPUT = "${{ steps.download.outputs.started }}"
+RELEASE_VERIFY_OBSERVED_OUTPUT = "${{ steps.download.outputs.at }}"
+RELEASE_VERIFY_STARTED_AT = "${{ needs.verify.outputs.started_at }}"
+RELEASE_WINDOWS_STARTED_AT = "${{ needs.verify-windows.outputs.started_at }}"
 RELEASE_VERIFY_OBSERVED_AT = "${{ needs.verify.outputs.observed_at }}"
 RELEASE_WINDOWS_OBSERVED_AT = "${{ needs.verify-windows.outputs.observed_at }}"
 RELEASE_DOWNLOAD_OBSERVED_LINES = (
     "status=0",
+    'echo "started=$(date -u +%s)" >> "$GITHUB_OUTPUT"',
     'gh release download "$RELEASE_TAG" \\',
     "--pattern mcp-installer-pack.tar.gz \\",
     "--pattern SHA256SUMS \\",
     '--dir "dist/v${VERSION}" || status=$?',
-    'if [ "$status" -ne 0 ]; then',
     'echo "at=$(date -u +%s)" >> "$GITHUB_OUTPUT"',
+    'if [ "$status" -ne 0 ]; then',
     'exit "$status"',
     "fi",
 )
-RELEASE_OBSERVED_STEP_LINE = 'echo "at=$(date -u +%s)" >> "$GITHUB_OUTPUT"'
 RELEASE_FAILURE_OBSERVED_LINES = (
+    "started_at=''",
     "observed_at=''",
+    'if [ "${{ needs.verify.result }}" != \'success\' ] && [ -n "${VERIFY_STARTED_AT:-}" ]; then',
+    'if [ -z "$started_at" ] || [ "$VERIFY_STARTED_AT" -lt "$started_at" ]; then',
+    "started_at=$VERIFY_STARTED_AT",
+    "fi",
+    "fi",
     'if [ "${{ needs.verify.result }}" != \'success\' ] && [ -n "${VERIFY_OBSERVED_AT:-}" ]; then',
     "observed_at=$VERIFY_OBSERVED_AT",
+    "fi",
+    'if [ "${{ needs.verify-windows.result }}" != \'success\' ] && [ -n "${WINDOWS_STARTED_AT:-}" ]; then',
+    'if [ -z "$started_at" ] || [ "$WINDOWS_STARTED_AT" -lt "$started_at" ]; then',
+    "started_at=$WINDOWS_STARTED_AT",
+    "fi",
     "fi",
     'if [ "${{ needs.verify-windows.result }}" != \'success\' ] && [ -n "${WINDOWS_OBSERVED_AT:-}" ]; then',
     'if [ -z "$observed_at" ] || [ "$WINDOWS_OBSERVED_AT" -gt "$observed_at" ]; then',
@@ -1750,19 +1768,26 @@ RELEASE_FAILURE_OBSERVED_LINES = (
     "fi",
 )
 RELEASE_RESOLUTION_OBSERVED_LINES = (
+    "started_at=''",
     "observed_at=''",
+    'for stamp in "${VERIFY_STARTED_AT:-}" "${WINDOWS_STARTED_AT:-}"; do',
+    '[ -n "$stamp" ] || continue',
+    'if [ -z "$started_at" ] || [ "$stamp" -lt "$started_at" ]; then',
+    "started_at=$stamp",
+    "fi",
+    "done",
     'for stamp in "${VERIFY_OBSERVED_AT:-}" "${WINDOWS_OBSERVED_AT:-}"; do',
     '[ -n "$stamp" ] || continue',
-    'if [ -z "$observed_at" ] || [ "$stamp" -lt "$observed_at" ]; then',
+    'if [ -z "$observed_at" ] || [ "$stamp" -gt "$observed_at" ]; then',
     "observed_at=$stamp",
     "fi",
     "done",
 )
-RELEASE_REPORT_MARKER_FORMAT = "<!-- failure-report: %s attempt=%s at=%s -->"
+RELEASE_REPORT_MARKER_FORMAT = "<!-- failure-report: %s attempt=%s from=%s at=%s -->"
 RELEASE_FAILURE_MARKER_LINE = (
     f"printf '{RELEASE_REPORT_MARKER_FORMAT}\\n' " + RELEASE_FAILURE_MARKER_ARGS
 )
-RELEASE_RESOLUTION_MARKER_FORMAT = "<!-- resolution: %s attempt=%s at=%s -->"
+RELEASE_RESOLUTION_MARKER_FORMAT = "<!-- resolution: %s attempt=%s from=%s at=%s -->"
 RELEASE_RESOLUTION_PRINTF_FORMAT = (
     "Verifying %s passed again as of run %s, so both jobs applied the release "
     "contract to the bytes GitHub serves.\\n\\n" + RELEASE_RESOLUTION_MARKER_FORMAT
@@ -1777,10 +1802,19 @@ RELEASE_RESOLUTION_MARKER_LINE = (
 )
 RELEASE_KEY_LINES = (
     "release_key() {",
-    "grep -o 'actions/runs/[0-9]*\\( attempt=[0-9]*\\)\\?\\( at=[0-9]*\\)\\?' | awk '{",
+    "grep -o 'actions/runs/[0-9]*\\( attempt=[0-9]*\\)\\?\\( from=[0-9]*\\)\\?\\( at=[0-9]*\\)\\?' | awk '{",
     'run=$1; sub("actions/runs/", "", run)',
-    'att=$2; if (att ~ /^at=/) { at=att; sub("at=", "", at); att=1 } else { sub("attempt=", "", att); if (att == "") att=1; at=$3; sub("at=", "", at); if (at == "") at=0 }',
-    'if (length(at) <= 18 && (at == "0" || at ~ /^[1-9][0-9]*$/) && length(run) <= 18 && run ~ /^[1-9][0-9]*$/ && length(att) <= 9 && att ~ /^[1-9][0-9]*$/) printf "%018s %018s %09s %s %s %s\\n", at, run, att, run, att, at',
+    "att=1; frm=0; at=0",
+    "for (i = 2; i <= NF; i++) {",
+    'if ($i ~ /^attempt=/) { att=substr($i, 9) }',
+    'else if ($i ~ /^from=/) { frm=substr($i, 6) }',
+    'else if ($i ~ /^at=/) { at=substr($i, 4) }',
+    "}",
+    'if (att == "") att=1',
+    'if (at == "") at=0',
+    'if (frm == "" || frm == "0") { if (at != "0") frm=at }',
+    'if (frm == "") frm=0',
+    'if (length(at) <= 18 && (at == "0" || at ~ /^[1-9][0-9]*$/) && length(frm) <= 18 && (frm == "0" || frm ~ /^[1-9][0-9]*$/) && length(run) <= 18 && run ~ /^[1-9][0-9]*$/ && length(att) <= 9 && att ~ /^[1-9][0-9]*$/) printf "%018s %018s %09s %018s %s %s %s %s\\n", at, run, att, frm, run, att, frm, at',
     "}' | sort | tail -1 || true",
     "}",
 )
@@ -1789,37 +1823,52 @@ RELEASE_IS_NEWER_LINES = (
     '[ -n "$2" ] && { [ -z "$5" ] || [ "$1" -gt "$4" ] || { [ "$1" -eq "$4" ] && { [ "$2" -gt "$5" ] || { [ "$2" -eq "$5" ] && [ "$3" -gt "$6" ]; }; }; }; }',
     "}",
 )
+RELEASE_RESOLVES_LATER_LINES = (
+    "resolves_later() {",
+    'if [ "$2" = 0 ] && [ "$5" = 0 ]; then',
+    '[ "$3" -gt "$6" ] || { [ "$3" -eq "$6" ] && [ "$4" -gt "$7" ]; }',
+    "else",
+    '[ "$1" -gt "$5" ]',
+    "fi",
+    "}",
+)
 RELEASE_BEST_LINES = (
     "best_reported_at=0",
+    "best_reported_from=0",
     "best_reported=''",
     "best_reported_attempt=1",
     "best_resolved_at=0",
+    "best_resolved_from=0",
     "best_resolved=''",
     "best_resolved_attempt=1",
 )
 RELEASE_REPORTED_UPDATE_LINES = (
     "best_reported_at=$reported_at",
+    "best_reported_from=$reported_from",
     "best_reported=$reported",
     "best_reported_attempt=$reported_attempt",
     "reported_issue=$number",
     "reported_state=$state",
 )
 RELEASE_RESOLVED_UPDATE_LINES = (
+    "best_resolved_from=$resolved_from",
     "best_resolved_at=$resolved_at",
     "best_resolved=$resolved",
     "best_resolved_attempt=$resolved_attempt",
 )
 RELEASE_REPORT_FIELDS_LINES = (
-    "reported=$(printf '%s\\n' \"$reported_key\" | awk '{print $4}')",
-    "reported_attempt=$(printf '%s\\n' \"$reported_key\" | awk '{print $5}')",
-    "reported_at=$(printf '%s\\n' \"$reported_key\" | awk '{print $6}')",
-    'if [ -z "$reported" ]; then reported_attempt=1; reported_at=0; fi',
+    "reported=$(printf '%s\\n' \"$reported_key\" | awk '{print $5}')",
+    "reported_attempt=$(printf '%s\\n' \"$reported_key\" | awk '{print $6}')",
+    "reported_from=$(printf '%s\\n' \"$reported_key\" | awk '{print $7}')",
+    "reported_at=$(printf '%s\\n' \"$reported_key\" | awk '{print $8}')",
+    'if [ -z "$reported" ]; then reported_attempt=1; reported_from=0; reported_at=0; fi',
 )
 RELEASE_RESOLUTION_FIELDS_LINES = (
-    "resolved=$(printf '%s\\n' \"$resolved_key\" | awk '{print $4}')",
-    "resolved_attempt=$(printf '%s\\n' \"$resolved_key\" | awk '{print $5}')",
-    "resolved_at=$(printf '%s\\n' \"$resolved_key\" | awk '{print $6}')",
-    'if [ -z "$resolved" ]; then resolved_attempt=1; resolved_at=0; fi',
+    "resolved=$(printf '%s\\n' \"$resolved_key\" | awk '{print $5}')",
+    "resolved_attempt=$(printf '%s\\n' \"$resolved_key\" | awk '{print $6}')",
+    "resolved_from=$(printf '%s\\n' \"$resolved_key\" | awk '{print $7}')",
+    "resolved_at=$(printf '%s\\n' \"$resolved_key\" | awk '{print $8}')",
+    'if [ -z "$resolved" ]; then resolved_attempt=1; resolved_from=0; resolved_at=0; fi',
 )
 RELEASE_REPORT_READ = (
     "reports=$(printf '%s\\n%s\\n' \"$body\" \"$comments\" | awk "
@@ -1835,13 +1884,15 @@ RELEASE_REPORT_KEY = 'reported_key=$(printf \'%s\\n\' "$reports" | release_key)'
 RELEASE_RESOLUTION_KEY = 'resolved_key=$(printf \'%s\\n\' "$resolutions" | release_key)'
 RELEASE_RESOLVED_NEWER_GUARD = (
     'if [ -n "$best_resolved" ] && { [ -z "$best_reported" ] || '
-    'is_newer "$best_resolved_at" "$best_resolved" "$best_resolved_attempt" '
-    '"$best_reported_at" "$best_reported" "$best_reported_attempt"; }; then'
+    'resolves_later "$best_resolved_from" "$best_resolved_at" "$best_resolved" '
+    '"$best_resolved_attempt" "$best_reported_at" "$best_reported" '
+    '"$best_reported_attempt"; }; then'
 )
 RELEASE_REPORTED_NEWER_GUARD = (
     'elif [ -n "$best_reported" ] && { [ -z "$best_resolved" ] || '
-    'is_newer "$best_reported_at" "$best_reported" "$best_reported_attempt" '
-    '"$best_resolved_at" "$best_resolved" "$best_resolved_attempt"; }; then'
+    '! resolves_later "$best_resolved_from" "$best_resolved_at" "$best_resolved" '
+    '"$best_resolved_attempt" "$best_reported_at" "$best_reported" '
+    '"$best_reported_attempt"; }; then'
 )
 RECONCILE_GROUP = "verify-release-reconcile-${{ needs.report.outputs.tag_key }}"
 TAG_KEY_OUTPUT = "${{ steps.tag_key.outputs.tag_key }}"
@@ -1892,12 +1943,14 @@ RELEASE_CLOSE_RECHECK_LINES = (
     "--jq '.[] | " + ISSUE_APP_COMMENT_FILTER + "') || exit 1",
     RELEASE_REPORT_READ,
     'late_key=$(printf \'%s\\n\' "$reports" | release_key)',
-    "late_reported=$(printf '%s\\n' \"$late_key\" | awk '{print $4}')",
-    "late_attempt=$(printf '%s\\n' \"$late_key\" | awk '{print $5}')",
-    "late_at=$(printf '%s\\n' \"$late_key\" | awk '{print $6}')",
-    'if [ -z "$late_reported" ]; then late_attempt=1; late_at=0; fi',
-    'if [ -n "$late_reported" ] && is_newer "$late_at" "$late_reported" '
-    '"$late_attempt" "$best_resolved_at" "$best_resolved" "$best_resolved_attempt"; then',
+    "late_reported=$(printf '%s\\n' \"$late_key\" | awk '{print $5}')",
+    "late_attempt=$(printf '%s\\n' \"$late_key\" | awk '{print $6}')",
+    "late_from=$(printf '%s\\n' \"$late_key\" | awk '{print $7}')",
+    "late_at=$(printf '%s\\n' \"$late_key\" | awk '{print $8}')",
+    'if [ -z "$late_reported" ]; then late_attempt=1; late_from=0; late_at=0; fi',
+    'if [ -n "$late_reported" ] && ! resolves_later "$best_resolved_from" '
+    '"$best_resolved_at" "$best_resolved" "$best_resolved_attempt" '
+    '"$late_at" "$late_reported" "$late_attempt"; then',
     "blocked=$open_number",
     "break",
     "fi",
@@ -3548,37 +3601,19 @@ def check_verify_report(label, data):
                 "verification jobs look unrun and reports verified bytes as unchecked"
             )
         outputs = entry.get("outputs")
-        if not isinstance(outputs, dict) or outputs.get("observed_at") != RELEASE_VERIFY_OBSERVED_OUTPUT:
-            return fail(
-                f"{label}: job {job_id!r} does not publish `observed_at` from "
-                f"`{RELEASE_VERIFY_OBSERVED_OUTPUT}`; the markers must carry when the "
-                "verification read the release, not when the report job later runs"
-            )
-        job_steps = entry.get("steps") if isinstance(entry.get("steps"), list) else []
-        observed_steps = [
-            (index, item)
-            for index, item in enumerate(job_steps)
-            if isinstance(item, dict) and item.get("id") == "observed_at"
-        ]
         if (
-            len(observed_steps) != 1
-            or observed_steps[0][1].get("shell") != "bash"
-            or not has_lines(
-                str(observed_steps[0][1].get("run") or ""),
-                (RELEASE_OBSERVED_STEP_LINE,),
-            )
+            not isinstance(outputs, dict)
+            or outputs.get("observed_at") != RELEASE_VERIFY_OBSERVED_OUTPUT
+            or outputs.get("started_at") != RELEASE_VERIFY_STARTED_OUTPUT
         ):
             return fail(
-                f"{label}: job {job_id!r} has no single bash `observed_at` step writing "
-                "`at` to `$GITHUB_OUTPUT`, so the report cannot order by when the release "
-                "was read"
+                f"{label}: job {job_id!r} does not publish `observed_at` from "
+                f"`{RELEASE_VERIFY_OBSERVED_OUTPUT}` and `started_at` from "
+                f"`{RELEASE_VERIFY_STARTED_OUTPUT}`; the markers must carry the download "
+                "interval recorded by the download step, not the time the report job "
+                "later runs"
             )
-        if "if" in observed_steps[0][1]:
-            return fail(
-                f"{label}: job {job_id!r}'s `observed_at` step has a step-level condition "
-                f"{observed_steps[0][1].get('if')!r}; it must run on every normal "
-                "verification so the marker carries when the downloaded assets were read"
-            )
+        job_steps = entry.get("steps") if isinstance(entry.get("steps"), list) else []
         downloads = [
             (index, item)
             for index, item in enumerate(job_steps)
@@ -3588,9 +3623,9 @@ def check_verify_report(label, data):
         if len(downloads) != 1:
             return fail(
                 f"{label}: job {job_id!r} has no single `Download the published assets` "
-                "step, so the observation time cannot be tied to one download attempt"
+                "step, so the download interval cannot be tied to one download attempt"
             )
-        download_index, download_step = downloads[0]
+        _, download_step = downloads[0]
         if (
             download_step.get("id") != "download"
             or download_step.get("shell") != "bash"
@@ -3601,17 +3636,17 @@ def check_verify_report(label, data):
         ):
             return fail(
                 f"{label}: job {job_id!r}'s download step does not preserve the "
-                "download's failing exit status while recording `at` to the `download` "
+                "download's failing exit status while recording its download interval "
+                "(`started` before the download and `at` after it) in the `download` "
                 "output, so a failed download either exits 0 or has no observation time "
                 "and its report is dated at report time instead of when the missing asset "
                 "was seen"
             )
-        if observed_steps[0][0] <= download_index:
+        if "if" in download_step:
             return fail(
-                f"{label}: job {job_id!r} records its observation before downloading the "
-                "release, so the ordering key is sampled before the asset version is known "
-                "and a delayed failure can sort behind an older pass; the observation step "
-                "must run after the download"
+                f"{label}: job {job_id!r}'s download step has a step-level condition "
+                f"{download_step.get('if')!r}; it must run on every verification so the "
+                "download interval is recorded for every verification"
             )
 
     filers, state_steps, record_steps = [], [], []
@@ -3784,13 +3819,15 @@ def check_verify_report(label, data):
         )
     filing_env = step.get("env") or {}
     if (
-        filing_env.get("VERIFY_OBSERVED_AT") != RELEASE_VERIFY_OBSERVED_AT
+        filing_env.get("VERIFY_STARTED_AT") != RELEASE_VERIFY_STARTED_AT
+        or filing_env.get("WINDOWS_STARTED_AT") != RELEASE_WINDOWS_STARTED_AT
+        or filing_env.get("VERIFY_OBSERVED_AT") != RELEASE_VERIFY_OBSERVED_AT
         or filing_env.get("WINDOWS_OBSERVED_AT") != RELEASE_WINDOWS_OBSERVED_AT
     ):
         return fail(
             f"{label}: the step that files the issue does not read both verification "
-            "jobs' `observed_at` outputs, so its marker records the report time instead "
-            "of when the release was read"
+            "jobs' `started_at` and `observed_at` outputs, so its marker records the "
+            "report time instead of the download interval"
         )
     if not PIPEFAIL_SET.search(script):
         return fail(
@@ -3818,8 +3855,8 @@ def check_verify_report(label, data):
     if failure_selection is None or failure_selection[0] > report_marker_at:
         return fail(
             f"{label}: the failure report does not order its marker by the failed "
-            "verification jobs' `observed_at` outputs, so a delayed pass over older "
-            "assets can look newer than a failure that read changed assets later"
+            "verification jobs' download interval, so a delayed pass over older assets "
+            "can look newer than a failure that read changed assets later"
         )
     report_marker_line = next(
         (
@@ -3831,11 +3868,11 @@ def check_verify_report(label, data):
     )
     if report_marker_line.strip() != RELEASE_FAILURE_MARKER_LINE:
         return fail(
-            f"{label}: the failure report does not pass github.run_attempt and "
-            "`$observed_at` to its marker in the positions its format requires, or its "
-            "complete printf format has an extra conversion or text; the complete marker "
-            "format and its arguments must match together, so the time it orders by "
-            "cannot be empty or wrong"
+            f"{label}: the failure report does not pass github.run_attempt, "
+            "`$started_at` and `$observed_at` to its marker in the positions its format "
+            "requires, or its complete printf format has an extra conversion or text; "
+            "the complete marker format and its arguments must match together, so the "
+            "download interval it orders by cannot be empty or wrong"
         )
     failure_fallback = lines_span(script, RELEASE_FALLBACK_LINES)
     if script.count(RELEASE_OBSERVED_AT) != 1 or failure_fallback is None:
@@ -3950,13 +3987,15 @@ def check_verify_report(label, data):
         )
     record_env = record_step.get("env") or {}
     if (
-        record_env.get("VERIFY_OBSERVED_AT") != RELEASE_VERIFY_OBSERVED_AT
+        record_env.get("VERIFY_STARTED_AT") != RELEASE_VERIFY_STARTED_AT
+        or record_env.get("WINDOWS_STARTED_AT") != RELEASE_WINDOWS_STARTED_AT
+        or record_env.get("VERIFY_OBSERVED_AT") != RELEASE_VERIFY_OBSERVED_AT
         or record_env.get("WINDOWS_OBSERVED_AT") != RELEASE_WINDOWS_OBSERVED_AT
     ):
         return fail(
             f"{label}: the step that records the passing verification does not read both "
-            "verification jobs' `observed_at` outputs, so its marker records the report "
-            "time instead of when the release was read"
+            "verification jobs' `started_at` and `observed_at` outputs, so its marker "
+            "records the report time instead of the download interval"
         )
     if not PIPEFAIL_SET.search(recorded):
         return fail(
@@ -4004,8 +4043,8 @@ def check_verify_report(label, data):
     ):
         return fail(
             f"{label}: the resolution comment does not order its marker by the "
-            "verification jobs' `observed_at` outputs, so a delayed pass over older "
-            "assets can look newer than a failure that read changed assets later"
+            "verification jobs' download interval, so a delayed pass over older assets "
+            "can look newer than a failure that read changed assets later"
         )
     resolution_marker_line = next(
         (
@@ -4017,11 +4056,11 @@ def check_verify_report(label, data):
     )
     if resolution_marker_line.strip() != RELEASE_RESOLUTION_MARKER_LINE:
         return fail(
-            f"{label}: the resolution comment does not pass github.run_attempt and "
-            "`$observed_at` to its marker in the positions its format requires, or its "
-            "complete printf format has an extra conversion or text; the complete marker "
-            "format and its arguments must match together, so the time it orders by "
-            "cannot be empty or wrong"
+            f"{label}: the resolution comment does not pass github.run_attempt, "
+            "`$started_at` and `$observed_at` to its marker in the positions its format "
+            "requires, or its complete printf format has an extra conversion or text; "
+            "the complete marker format and its arguments must match together, so the "
+            "download interval it orders by cannot be empty or wrong"
         )
     resolution_fallback = lines_span(recorded, RELEASE_FALLBACK_LINES)
     if recorded.count(RELEASE_OBSERVED_AT) != 1 or resolution_fallback is None:
@@ -4180,6 +4219,7 @@ def check_verify_report(label, data):
     if (
         not has_lines(reconcile_script, RELEASE_KEY_LINES)
         or not has_lines(reconcile_script, RELEASE_IS_NEWER_LINES)
+        or not has_lines(reconcile_script, RELEASE_RESOLVES_LATER_LINES)
         or not has_lines(reconcile_script, RELEASE_BEST_LINES)
         or not has_lines(reconcile_script, RELEASE_REPORT_FIELDS_LINES)
         or not has_lines(reconcile_script, RELEASE_RESOLUTION_FIELDS_LINES)
@@ -4191,7 +4231,9 @@ def check_verify_report(label, data):
         return fail(
             f"{label}: the reconcile step does not compute the newest failure and "
             "resolution from the issue body and app comments by observation time, then "
-            "run id and run attempt"
+            "run id and run attempt, or does not require a pass's earliest download "
+            "start to follow the failure's latest download finish before it supersedes "
+            "the failure"
         )
     reported_update_guard = (
         'if is_newer "$reported_at" "$reported" "$reported_attempt" '
@@ -4207,8 +4249,8 @@ def check_verify_report(label, data):
             "is_newer branch"
         )
     resolved_update_guard = (
-        'if is_newer "$resolved_at" "$resolved" "$resolved_attempt" '
-        '"$best_resolved_at" "$best_resolved" "$best_resolved_attempt"; then'
+        'if is_newer "$resolved_from" "$resolved" "$resolved_attempt" '
+        '"$best_resolved_from" "$best_resolved" "$best_resolved_attempt"; then'
     )
     resolved_update = branch_body(reconcile_script, resolved_update_guard)
     if resolved_update is None or not has_lines(
@@ -4216,14 +4258,16 @@ def check_verify_report(label, data):
     ):
         return fail(
             f"{label}: the resolution loop does not update the winning resolution's "
-            "observation time, run id and attempt together inside its is_newer branch"
+            "download start, observation time, run id and attempt together inside its "
+            "is_newer branch"
         )
     resolved_guard = RELEASE_RESOLVED_NEWER_GUARD
     resolution_branch = branch_body(reconcile_script, resolved_guard)
     if resolution_branch is None:
         return fail(
             f"{label}: the reconcile step does not close open issues only when a "
-            "resolution is newer than every failure"
+            "resolution is newer than every failure's download interval: its earliest "
+            "download start must follow every failure's latest download finish"
         )
     close_branch = branch_body(resolution_branch, 'if [ -n "$open_numbers" ]; then')
     if close_branch is None or not has_active_command(close_branch, 'gh issue close "'):
@@ -4239,8 +4283,9 @@ def check_verify_report(label, data):
     ):
         return fail(
             f"{label}: the reconcile step does not reread each open issue immediately "
-            "before closing it and keep it open when a newer failure appeared, so a "
-            "reporter append outside the queue can land on a closed issue"
+            "before closing it and keep it open when a failure appeared that the "
+            "resolution does not establish as older, so a reporter append outside the "
+            "queue can land on a closed issue"
         )
     failed_guard = RELEASE_REPORTED_NEWER_GUARD
     failure_branch = branch_body(
@@ -4253,7 +4298,8 @@ def check_verify_report(label, data):
     ):
         return fail(
             f"{label}: the reconcile step does not reopen a closed issue only when a "
-            "failure is newer than every resolution"
+            "failure is newer than every resolution, so a resolution whose download "
+            "interval does not establish later assets leaves the failure open"
         )
     reopen_branch = branch_body(failure_branch, 'if [ "$reported_state" = CLOSED ]; then')
     if reopen_branch is None or not has_active_command(reopen_branch, 'gh issue reopen "'):
