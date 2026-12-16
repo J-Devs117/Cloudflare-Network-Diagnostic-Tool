@@ -329,11 +329,12 @@ cannot take that report away. `BODY_WRITER`, `ISSUE_LAST_RUN`, `ISSUE_RUN_ID` an
 `SCHEDULED_AUDITS` entries declare them with `newest`, so an audit added without them
 fails `Validate`. The four body-writing audits read the writer from the opening sentence
 of the issue body (`BODY_WRITER`), which names the run that wrote it; they do not read
-comments, so a participant cannot veto an update or a close. Main-health's pass closer reads under `$body`,
-and its three steps that compose a body of their own read under `issue_body`, so the read
-never overwrites the body they file. The key audit reports later failures as bot-authored
-comments, so its closer reads only comments authored by `github-actions[bot]` or
-`app/github-actions`; reading every comment would let a participant veto a close by quoting
+comments, so a participant cannot veto an update or a close. Main-health's pass closer reads
+under `$body`, and its three steps that compose a body of their own read under
+`issue_body`, so the read never overwrites the body they file. The key audit reports later
+failures as bot-authored comments, so its closer reads only comments authored by
+`github-actions[bot]` or `app/github-actions`; reading every comment would let a participant
+veto a close by quoting
 a higher run id. The
 reporter also names `GH_REPO: ${{ github.repository }}` in
 its own env: a failed checkout leaves `gh` no `origin` to infer the repository from, and that
