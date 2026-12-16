@@ -149,9 +149,11 @@ CSV_FORMULA_GUARDED_CR = "\"'\r=1+1\""
 JSON_NUMBERS_ID = 54
 # The JSON form of the numbers case: the servers must agree and the document must be
 # `JSON.stringify(value, null, 2)`, so a shared mistake (both writing `1.0` or both
-# dropping the indentation) cannot pass. These keys are not index names, so both
-# servers keep their insertion order.
+# dropping the indentation) cannot pass. The index-like keys pin JavaScript property
+# order, and `huge` is a number outside the double range, which both write as `null`.
 JSON_NUMBERS_EXPECTED = """{
+  "2": 2,
+  "10": 1,
   "count": 2,
   "trailing": 1230,
   "tiny": 1e-7,
@@ -164,8 +166,23 @@ JSON_NUMBERS_EXPECTED = """{
       0.5,
       2
     ]
-  }
+  },
+  "b": 0,
+  "huge": null
 }"""
+JSON_DEEP_ID = 55
+JSON_DEEP_DEPTH = 400
+
+
+def nested_arrays(depth):
+    """A value inside `depth` nested single-item arrays."""
+    value = 0
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+JSON_DEEP_RESULTS = {"k": nested_arrays(JSON_DEEP_DEPTH)}
 DOH_REDIRECT_ID = 31
 DOH_UPGRADE_ID = 45
 DOH_IDENTITY_ID = 46
@@ -444,7 +461,9 @@ REQUESTS = [
     {"jsonrpc": "2.0", "id": CSV_FORMULA_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "csv", "results": {"=cmd": "v", "equals": "=1+1", "plus": "+1", "minus": "-1", "at": "@SUM(A1)", "tab": "\t=1+1", "cr": "\r=1+1", "safe": "a=b", "quoted": "=a, b"}}}},
     # The same numbers in `format: json`: compare() proves the servers agree and
     # check_json_numbers pins the exact indented document.
-    {"jsonrpc": "2.0", "id": JSON_NUMBERS_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "json", "results": {"count": 2, "trailing": 1230.0, "tiny": 1e-7, "e16": 1e16, "e21": 1e21, "negzero": -0.0, "nested": {"a": 1.0, "list": [0.5, 2]}}}}},
+    {"jsonrpc": "2.0", "id": JSON_NUMBERS_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "json", "results": {"count": 2, "trailing": 1230.0, "tiny": 1e-7, "e16": 1e16, "e21": 1e21, "negzero": -0.0, "nested": {"a": 1.0, "list": [0.5, 2]}, "b": 0, "10": 1, "2": 2, "huge": 10 ** 400}}}},
+    # A deeply nested results object must still export instead of escaping as -32602.
+    {"jsonrpc": "2.0", "id": JSON_DEEP_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "json", "results": JSON_DEEP_RESULTS}}},
     # Served by the loopback fixture in main(); the port is filled in by payload().
     {"jsonrpc": "2.0", "id": 26, "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": f"http://127.0.0.1:{DOH_PORT_PLACEHOLDER}/doh/{DOH_CAP}"}}},
     {"jsonrpc": "2.0", "id": 27, "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": f"http://127.0.0.1:{DOH_PORT_PLACEHOLDER}/doh/{DOH_CAP + 1}"}}},
@@ -1027,6 +1046,20 @@ def check_json_numbers(label, normalized):
         fail(f"{label}: JSON numbers rendered as {content!r}, expected {JSON_NUMBERS_EXPECTED!r}")
 
 
+def check_json_deep(label, normalized):
+    """A deeply nested results object must still export instead of raising RecursionError."""
+    response = next((item for item in normalized if item.get("id") == JSON_DEEP_ID), None)
+    structured = ((response or {}).get("result") or {}).get("structuredContent") or {}
+    content = structured.get("content")
+    expected = json.dumps(JSON_DEEP_RESULTS, indent=2, ensure_ascii=False)
+    if content != expected:
+        if isinstance(content, str):
+            detail = f"a string of length {len(content)}"
+        else:
+            detail = repr(content)[:120]
+        fail(f"{label}: a {JSON_DEEP_DEPTH}-deep export returned {detail}, expected the indented document")
+
+
 def check_csv_formula(label, normalized):
     """A formula-shaped cell must be prefixed, not passed through to a spreadsheet.
 
@@ -1092,6 +1125,7 @@ def run_server(command, workdir, label, doh_fixture):
     check_hosts_name(label, normalized)
     check_csv_numbers(label, normalized)
     check_json_numbers(label, normalized)
+    check_json_deep(label, normalized)
     check_csv_formula(label, normalized)
     return normalized
 

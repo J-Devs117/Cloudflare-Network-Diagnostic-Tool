@@ -600,7 +600,8 @@ def js_number(value):
 
     `repr` supplies the shortest round-tripping digits; the layout around them is the
     ECMAScript choice: plain notation for 1e-6 <= |x| < 1e21, exponent notation outside
-    it, `0` for zero and `null` for a non-finite value.
+    it, `0` for zero and `null` for a non-finite value. An integer too large for a
+    double becomes `null` too, as `JSON.stringify` writes the Infinity Node parsed for it.
     """
     try:
         number = float(value)
@@ -626,6 +627,37 @@ def js_number(value):
     return f"{sign}{mantissa}e{'+' if power >= 0 else '-'}{abs(power)}"
 
 
+def js_property_order(keys):
+    """Object keys in the order JavaScript enumerates them.
+
+    `JSON.stringify` and `Object.entries` list integer-like own keys first in ascending
+    numeric order, then the other keys in insertion order. Python keeps insertion order
+    for both, so without this a key such as `"2"` would be written in a different place.
+    """
+    index_keys = []
+    other_keys = []
+    for key in keys:
+        if (
+            isinstance(key, str)
+            and key.isascii()
+            and key.isdigit()
+            and (key == "0" or not key.startswith("0"))
+            and len(key) <= 10
+        ):
+            number = int(key)
+            if number < 0xFFFFFFFF:
+                index_keys.append((number, key))
+                continue
+        other_keys.append(key)
+    index_keys.sort(key=lambda pair: pair[0])
+    return [key for _, key in index_keys] + other_keys
+
+
+def js_items(mapping):
+    """The mapping's key/value pairs in JavaScript property order."""
+    return ((key, mapping[key]) for key in js_property_order(mapping))
+
+
 def js_json(value):
     """A value as compact JSON, the way the Node server writes a CSV cell."""
     if value is None:
@@ -641,7 +673,7 @@ def js_json(value):
     if isinstance(value, list):
         return "[" + ",".join(js_json(item) for item in value) + "]"
     if isinstance(value, dict):
-        return "{" + ",".join(f'"{js_string(key)}":{js_json(item)}' for key, item in value.items()) + "}"
+        return "{" + ",".join(f'"{js_string(key)}":{js_json(item)}' for key, item in js_items(value)) + "}"
     raise TypeError(f"cannot render {type(value).__name__} as JSON")
 
 
@@ -651,38 +683,53 @@ def js_pretty_json(value, level=0):
     `json.dumps` writes a float as `1.0` where `JSON.stringify` writes `1`, and `1e+16`
     where it writes `10000000000000000`. Building the document from `js_string` and
     `js_number` gives `format: json` the same number and string text as the Node server.
+    The walk uses an explicit stack so a document nested as deeply as `json.loads`
+    accepts cannot exhaust the Python call stack.
     """
-    if value is None:
-        return "null"
-    if value is True:
-        return "true"
-    if value is False:
-        return "false"
-    if isinstance(value, str):
-        return '"' + js_string(value) + '"'
-    if isinstance(value, (int, float)):
-        return js_number(value)
     step = "  "
-    if isinstance(value, list):
-        if not value:
-            return "[]"
-        items = (",\n").join(
-            step * (level + 1) + js_pretty_json(item, level + 1) for item in value
-        )
-        return "[\n" + items + "\n" + step * level + "]"
-    if isinstance(value, dict):
-        if not value:
-            return "{}"
-        members = (",\n").join(
-            step * (level + 1)
-            + '"'
-            + js_string(key)
-            + '": '
-            + js_pretty_json(item, level + 1)
-            for key, item in value.items()
-        )
-        return "{\n" + members + "\n" + step * level + "}"
-    raise TypeError(f"cannot render {type(value).__name__} as JSON")
+    parts = []
+    stack = [("value", value, level)]
+    while stack:
+        kind, payload, depth = stack.pop()
+        if kind == "text":
+            parts.append(payload)
+        elif payload is None:
+            parts.append("null")
+        elif payload is True:
+            parts.append("true")
+        elif payload is False:
+            parts.append("false")
+        elif isinstance(payload, str):
+            parts.append('"' + js_string(payload) + '"')
+        elif isinstance(payload, (int, float)):
+            parts.append(js_number(payload))
+        elif isinstance(payload, list):
+            if not payload:
+                parts.append("[]")
+                continue
+            indent = step * (depth + 1)
+            stack.append(("text", "\n" + step * depth + "]", 0))
+            for index in range(len(payload) - 1, -1, -1):
+                prefix = ("," if index else "") + "\n" + indent
+                stack.append(("value", payload[index], depth + 1))
+                stack.append(("text", prefix, 0))
+            parts.append("[")
+        elif isinstance(payload, dict):
+            if not payload:
+                parts.append("{}")
+                continue
+            indent = step * (depth + 1)
+            items = list(js_items(payload))
+            stack.append(("text", "\n" + step * depth + "}", 0))
+            for index in range(len(items) - 1, -1, -1):
+                key, item = items[index]
+                prefix = ("," if index else "") + "\n" + indent + '"' + js_string(key) + '": '
+                stack.append(("value", item, depth + 1))
+                stack.append(("text", prefix, 0))
+            parts.append("{")
+        else:
+            raise TypeError(f"cannot render {type(payload).__name__} as JSON")
+    return "".join(parts)
 
 
 REQUEST_LINE_TOO_LONG = object()
@@ -983,7 +1030,7 @@ class DiagnosticServer:
             content = js_pretty_json(results)
         else:
             rows = ["name,value"]
-            for key, value in results.items():
+            for key, value in js_items(results):
                 # A string is guarded against a formula shape and every other value is
                 # compact JSON, matching the Node server. A nested string sits inside JSON
                 # text in its cell, where a spreadsheet reads no formula.

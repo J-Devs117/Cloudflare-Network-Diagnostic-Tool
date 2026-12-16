@@ -148,8 +148,9 @@ A tool that completes but fails returns a normal result with
 |---|---|---|
 | `dns_check` with `ß` or `ς` | UTS#46: `xn--fa-hia.test`, `xn--3xa.test` | IDNA2003: `fass.test`, `xn--4xa.test` |
 
-`export_results` matches on both servers in both formats, including numbers. Timestamps
-are not a difference either: both servers stamp results
+`export_results` matches on both servers in both formats, including numbers, key order
+and the `null` written for a number outside the double range. Timestamps are not a
+difference either: both servers stamp results
 `YYYY-MM-DDTHH:MM:SS.mmmZ` (UTC, milliseconds), `doh_test` echoes the `url` exactly as
 supplied on both (`https://host` keeps no trailing slash), and `dns_check` addresses are
 de-duplicated and sorted on both.

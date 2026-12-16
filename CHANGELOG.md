@@ -208,11 +208,15 @@ entries have been removed. The first version in this repository is `1.0.0`.
   probing it, and the macOS `installers` checkout sets `persist-credentials: false`.
 - `export_results` with `format: json` now renders numbers in Python the way Node's
   `JSON.stringify` does: `1.0` is `1`, `1e16` is `10000000000000000`, and nested values
-  use the same rendering. Previously Python wrote `1.0` and `1e+16`, the last remaining
-  difference between the two servers' export output. `Tools/check-conformance.py` adds a
-  JSON numbers case with `check_json_numbers`, and `Tools/test_parity.py` includes floats
-  in its export corpus. Docs updated in `docs/Modules.md`, `docs/TROUBLESHOOTING.md`,
-  `docs/ROADMAP.md` and `docs/Export.md`.
+  use the same rendering. Object keys use JavaScript property order and a number outside
+  the double range becomes `null`, as `JSON.stringify` writes it; previously Python wrote
+  `1.0`, `1e+16` and a huge integer with all its digits, and kept insertion order for
+  integer-like keys. The pretty-printer is iterative, so a deeply nested export no longer
+  returns `-32602`. `Tools/check-conformance.py` pins the numbers, ordering, overflow and
+  deep-nesting cases with `check_json_numbers` and `check_json_deep`, and
+  `Tools/test_parity.py` includes floats, index keys and a huge integer in its export
+  corpus. Docs updated in `docs/Modules.md`, `docs/TROUBLESHOOTING.md`, `docs/ROADMAP.md`
+  and `docs/Export.md`.
 - `server/index.js` filtered DNS answers at dial time, so a name whose first answer was
   public and whose second was loopback could still start a TLS handshake at the refused
   address: a ClientHello carrying the URL's name left the process before the connected

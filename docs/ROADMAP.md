@@ -17,8 +17,8 @@ reference and [Architecture](./Architecture.md) for the design.
 # 🚀 Near term
 
 ### Servers
-- Close the last difference the runtimes still impose: IDNA2003 vs UTS#46 for a few
-  characters
+- Resolve the last difference the runtimes impose on generated values: IDNA2003 vs
+  UTS#46 for a few domain characters (`export_results` output already matches)
 - Conformance tests per tool, including malformed input and offline behaviour, run
   in CI on both platforms
 

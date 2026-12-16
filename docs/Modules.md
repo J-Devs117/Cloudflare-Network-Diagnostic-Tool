@@ -232,10 +232,12 @@ One difference remains in values the servers produce themselves:
 | `dns_check` with `ß` or `ς` | UTS#46: `xn--fa-hia.test`, `xn--3xa.test` | IDNA2003: `fass.test`, `xn--4xa.test` |
 
 `export_results` matches on both servers in both formats: numbers use `JSON.stringify`'s
-rendering, so `1.0` is `1` and `1e16` is `10000000000000000`, and an integer above 2^53
-loses precision on export because both servers read a number as a double. The CSV form
-matches cell for cell, nested objects included — see [Export](./Export.md). The IDNA
-difference is described under [`dns_check`](#dns_check).
+rendering, so `1.0` is `1` and `1e16` is `10000000000000000`; an integer above 2^53 loses
+precision on export because both servers read a number as a double, and a number outside
+the double range becomes `null` on both servers. Keys follow JavaScript property order —
+integer-like keys first in numeric order, then the other keys in insertion order — so the
+CSV form matches cell for cell, nested objects included. See [Export](./Export.md). The
+IDNA difference is described under [`dns_check`](#dns_check).
 
 Error text a failed call passes through from the resolver, the DoH endpoint or the
 operating system is returned verbatim, so it differs between the runtimes and the parity
