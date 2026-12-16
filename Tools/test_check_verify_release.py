@@ -353,6 +353,45 @@ class Accepted(Audit, unittest.TestCase):
         )
         self.assertTrue(any("/actions/runs/11/jobs" in path for path in server.asked))
 
+    def test_a_newer_non_qualifying_run_does_not_hide_the_next_green_run(self):
+        newest = "2026-12-01T10:10:00Z"
+        status, out, err, _server = self.report(
+            [
+                ("/releases", releases(release())),
+                (
+                    "/actions/runs/12/jobs",
+                    jobs(
+                        job("Verify published assets", "failure"),
+                        job("Verify published assets (Windows)"),
+                    ),
+                ),
+                (
+                    "/actions/runs/11/jobs",
+                    jobs(
+                        job("Verify published assets"),
+                        job("Verify published assets (Windows)"),
+                    ),
+                ),
+                (
+                    "/runs",
+                    runs(
+                        run(LATER, "success", number=10),
+                        run(RED_THEN_GREEN, "failure", number=11),
+                        run(newest, "failure", number=12),
+                    ),
+                ),
+            ]
+        )
+
+        self.assertEqual(0, status, err)
+        self.assertEqual("", err)
+        self.assertIn(
+            "ok release v1.0.1: both verify-release.yml verification jobs concluded "
+            "success on https://github.com/o/r/actions/runs/11",
+            out,
+        )
+        self.assertNotIn("actions/runs/10", out)
+
     def test_a_newer_failed_verification_job_keeps_an_older_green_workflow_run(self):
         status, out, err, _server = self.report(
             [

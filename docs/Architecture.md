@@ -392,11 +392,13 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   always()`: the tag, both assets with their sizes, the digest the served archive hashes
   to against the one `SHA256SUMS` records, and which job was red, so the finding is in the
   issue rather than in a log. A later verification of the same tag closes it. Both
-  verification jobs record when they begin reading the release, and reconciliation orders
-  reports and resolutions by that read time with run id and attempt tie-breakers, so a
-  delayed pass over older assets cannot supersede a failure that read changed assets
-  later. Each step reads the conclusions in `needs.<job>.result` rather than `failure()`
-  and `success()`, which report the report job's own status and are green under
+  verification jobs record when their download of the release assets finishes, and
+  reconciliation orders reports and resolutions by that time with run id and attempt
+  tie-breakers, so the key is bound to the asset version fetched and a delayed pass over
+  older assets cannot supersede a failure that fetched changed assets later. Reconcile
+  rereads each open issue before closing it so a reporter append outside its queue keeps
+  the issue open. Each step reads the conclusions in `needs.<job>.result` rather than
+  `failure()` and `success()`, which report the report job's own status and are green under
   `always()` — a drill against a published tag found the filing step skipped on the run it
   exists for.
   `Tools/check-workflows.py` holds every step in a job with `needs` and `always()` to that

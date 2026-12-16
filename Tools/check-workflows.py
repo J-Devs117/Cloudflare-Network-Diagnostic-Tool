@@ -1712,7 +1712,16 @@ RELEASE_ISSUE_MISS_LOGINS = (
 )
 RELEASE_RUN_ATTEMPT = "${{ github.run_attempt }}"
 RELEASE_OBSERVED_AT = "observed_at=$(date -u +%s)"
+RELEASE_FALLBACK_LINES = (
+    'if [ -z "$observed_at" ]; then',
+    "observed_at=$(date -u +%s)",
+    "fi",
+)
 RELEASE_OBSERVED_AT_ARG = '"$observed_at"'
+RELEASE_FAILURE_MARKER_ARGS = '"$run_url" "${{ github.run_attempt }}" "$observed_at"'
+RELEASE_RESOLUTION_MARKER_ARGS = (
+    '"$RELEASE_TAG" "$run_url" "$run_url" "${{ github.run_attempt }}" "$observed_at"'
+)
 RELEASE_VERIFY_OBSERVED_OUTPUT = "${{ steps.observed_at.outputs.at }}"
 RELEASE_VERIFY_OBSERVED_AT = "${{ needs.verify.outputs.observed_at }}"
 RELEASE_WINDOWS_OBSERVED_AT = "${{ needs.verify-windows.outputs.observed_at }}"
@@ -1765,6 +1774,8 @@ RELEASE_REPORTED_UPDATE_LINES = (
     "best_reported_at=$reported_at",
     "best_reported=$reported",
     "best_reported_attempt=$reported_attempt",
+    "reported_issue=$number",
+    "reported_state=$state",
 )
 RELEASE_RESOLVED_UPDATE_LINES = (
     "best_resolved_at=$resolved_at",
@@ -1842,6 +1853,29 @@ ISSUE_APP_COMMENT_FILTER = (
     'select(.user.login == "github-actions[bot]" or '
     '.user.login == "app/github-actions" or '
     '.user.login == "github-actions") | .body'
+)
+# Reconcile rereads every open issue immediately before closing it: reporters append
+# comments outside the per-tag queue, so a failure recorded after the initial scan must
+# keep its issue open rather than land on a thread this run closes.
+RELEASE_CLOSE_RECHECK_LINES = (
+    "blocked=''",
+    "while IFS= read -r open_number; do",
+    'body=$(gh issue view "$open_number" --json body --jq \'.body\') || exit 1',
+    'comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$open_number/comments" '
+    "--jq '.[] | " + ISSUE_APP_COMMENT_FILTER + "') || exit 1",
+    RELEASE_REPORT_READ,
+    'late_key=$(printf \'%s\\n\' "$reports" | release_key)',
+    "late_reported=$(printf '%s\\n' \"$late_key\" | awk '{print $4}')",
+    "late_attempt=$(printf '%s\\n' \"$late_key\" | awk '{print $5}')",
+    "late_at=$(printf '%s\\n' \"$late_key\" | awk '{print $6}')",
+    'if [ -z "$late_reported" ]; then late_attempt=1; late_at=0; fi',
+    'if [ -n "$late_reported" ] && is_newer "$late_at" "$late_reported" '
+    '"$late_attempt" "$best_resolved_at" "$best_resolved" "$best_resolved_attempt"; then',
+    "blocked=$open_number",
+    "break",
+    "fi",
+    'done <<< "$open_numbers"',
+    'if [ -n "$blocked" ]; then',
 )
 ISSUE_LEGACY_REPORT = (
     "^(Verifying .* (failed|was drilled) on run|"
@@ -1970,6 +2004,20 @@ def has_lines(script, lines):
         stripped[index : index + len(wanted)] == wanted
         for index in range(len(stripped) - len(wanted) + 1)
     )
+
+
+def printf_marker_args(line, marker_format):
+    """The shell arguments passed after the quoted printf format holding a marker."""
+    at = line.find(marker_format)
+    if at < 0:
+        return None
+    end = line.find("'", at)
+    if end < 0:
+        return None
+    tail = line[end + 1 :].strip()
+    if tail.endswith(')"'):
+        tail = tail[:-2].rstrip()
+    return tail
 
 
 def has_active_command(script, prefix):
@@ -3501,16 +3549,24 @@ def check_verify_report(label, data):
                 "`at` to `$GITHUB_OUTPUT`, so the report cannot order by when the release "
                 "was read"
             )
+        if str(observed_steps[0][1].get("if") or "").strip():
+            return fail(
+                f"{label}: job {job_id!r}'s `observed_at` step has a step-level condition "
+                f"{observed_steps[0][1].get('if')!r}; it must run on every normal "
+                "verification so the marker carries when the downloaded assets were read"
+            )
         downloads = [
             index
             for index, item in enumerate(job_steps)
             if isinstance(item, dict)
             and item.get("name") == "Download the published assets"
         ]
-        if not downloads or observed_steps[0][0] >= downloads[0]:
+        if not downloads or observed_steps[0][0] <= downloads[0]:
             return fail(
-                f"{label}: job {job_id!r} records its observation after downloading the "
-                "release, so a delayed report could look newer than a later failure"
+                f"{label}: job {job_id!r} records its observation before downloading the "
+                "release, so the ordering key is sampled before the asset version is known "
+                "and a delayed failure can sort behind an older pass; the observation step "
+                "must run after the download"
             )
 
     filers, state_steps, record_steps = [], [], []
@@ -3731,10 +3787,24 @@ def check_verify_report(label, data):
     if (
         RELEASE_RUN_ATTEMPT not in report_marker_line
         or RELEASE_OBSERVED_AT_ARG not in report_marker_line
+        or printf_marker_args(report_marker_line, RELEASE_REPORT_MARKER_FORMAT)
+        != RELEASE_FAILURE_MARKER_ARGS
     ):
         return fail(
             f"{label}: the failure report does not pass github.run_attempt and "
-            "`$observed_at` to its marker, so the time it orders by can be empty"
+            "`$observed_at` to its marker in the positions its format requires, so the "
+            "time it orders by can be empty or wrong"
+        )
+    if (
+        script.count(RELEASE_OBSERVED_AT) != 1
+        or not has_lines(script, RELEASE_FALLBACK_LINES)
+        or script.find(RELEASE_FALLBACK_LINES[0])
+        > script.find(RELEASE_REPORT_MARKER_FORMAT)
+    ):
+        return fail(
+            f"{label}: the failure report assigns the report-time fallback without an "
+            "empty-value guard, so it can overwrite the verification read time the marker "
+            "should carry"
         )
     for asset in REPORT_ASSETS:
         if asset not in script:
@@ -3896,10 +3966,26 @@ def check_verify_report(label, data):
     if (
         RELEASE_RUN_ATTEMPT not in resolution_marker_line
         or RELEASE_OBSERVED_AT_ARG not in resolution_marker_line
+        or printf_marker_args(
+            resolution_marker_line, RELEASE_RESOLUTION_MARKER_FORMAT
+        )
+        != RELEASE_RESOLUTION_MARKER_ARGS
     ):
         return fail(
             f"{label}: the resolution comment does not pass github.run_attempt and "
-            "`$observed_at` to its marker, so the time it orders by can be empty"
+            "`$observed_at` to its marker in the positions its format requires, so the "
+            "time it orders by can be empty or wrong"
+        )
+    if (
+        recorded.count(RELEASE_OBSERVED_AT) != 1
+        or not has_lines(recorded, RELEASE_FALLBACK_LINES)
+        or recorded.find(RELEASE_FALLBACK_LINES[0])
+        > recorded.find(RELEASE_RESOLUTION_MARKER_FORMAT)
+    ):
+        return fail(
+            f"{label}: the resolution comment assigns the report-time fallback without "
+            "an empty-value guard, so it can overwrite the verification read time the "
+            "marker should carry"
         )
     if changes_issue_state(recorded):
         return fail(
@@ -4063,7 +4149,8 @@ def check_verify_report(label, data):
     ):
         return fail(
             f"{label}: the failure loop does not update the winning failure's "
-            "observation time, run id and attempt together inside its is_newer branch"
+            "observation time, run id, attempt, issue and state together inside its "
+            "is_newer branch"
         )
     resolved_update_guard = (
         'if is_newer "$resolved_at" "$resolved" "$resolved_attempt" '
@@ -4089,6 +4176,17 @@ def check_verify_report(label, data):
         return fail(
             f"{label}: the reconcile step does not close each open issue in the newer "
             "resolution branch with an active command line"
+        )
+    blocked_else = branch_else_body(close_branch, 'if [ -n "$blocked" ]; then')
+    if (
+        not has_lines(close_branch, RELEASE_CLOSE_RECHECK_LINES)
+        or blocked_else is None
+        or not has_active_command(blocked_else, 'gh issue close "')
+    ):
+        return fail(
+            f"{label}: the reconcile step does not reread each open issue immediately "
+            "before closing it and keep it open when a newer failure appeared, so a "
+            "reporter append outside the queue can land on a closed issue"
         )
     failed_guard = RELEASE_REPORTED_NEWER_GUARD
     failure_branch = branch_body(

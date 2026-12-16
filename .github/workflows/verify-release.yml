@@ -94,13 +94,6 @@ jobs:
           echo "VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
           echo "Verifying published release ${RELEASE_TAG}"
 
-      # Record when this job begins reading the release so the report can order its
-      # marker by when the assets were observed, not by when the report job later runs.
-      - name: Record when this job reads the release
-        id: observed_at
-        shell: bash
-        run: echo "at=$(date -u +%s)" >> "$GITHUB_OUTPUT"
-
       # Both assets, by name: check-release-assets.sh applies the checksum from the
       # SHA256SUMS beside the archive, so a release missing either one is already broken.
       - name: Download the published assets
@@ -112,6 +105,15 @@ jobs:
             --pattern SHA256SUMS \
             --dir "dist/v${VERSION}"
           ls -l "dist/v${VERSION}"
+
+      # Record when the download finished, after the assets were fetched, so the
+      # observation time is bound to the asset version this job actually read: a failing
+      # job delayed before its download cannot stamp an earlier time than a pass that
+      # fetched older bytes before the replacement arrived.
+      - name: Record when this job read the release
+        id: observed_at
+        shell: bash
+        run: echo "at=$(date -u +%s)" >> "$GITHUB_OUTPUT"
 
       # One script applies the whole contract — checksum, required files, stamped
       # version, extraction, installer handshake — to whatever pair of assets it is
@@ -165,13 +167,6 @@ jobs:
           echo "VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
           echo "Verifying published release ${RELEASE_TAG}"
 
-      # Record when this job begins reading the release, as the Linux job does, so the
-      # report uses when the assets were observed rather than when the report runs.
-      - name: Record when this job reads the release
-        id: observed_at
-        shell: bash
-        run: echo "at=$(date -u +%s)" >> "$GITHUB_OUTPUT"
-
       # The same two assets, by name, as the Linux job: a release missing either one is
       # already broken, and the checksum can only be applied to the pair.
       - name: Download the published assets
@@ -183,6 +178,13 @@ jobs:
             --pattern SHA256SUMS \
             --dir "dist/v${VERSION}"
           ls -l "dist/v${VERSION}"
+
+      # Record when the download finished, as the Linux job does, so the observation
+      # time is bound to the downloaded asset version rather than when the job started.
+      - name: Record when this job read the release
+        id: observed_at
+        shell: bash
+        run: echo "at=$(date -u +%s)" >> "$GITHUB_OUTPUT"
 
       # The archive half of check-release-assets.sh, in the same order: the checksum
       # covers these bytes, the stamp matches the tag, and the tree the installers are
@@ -340,10 +342,11 @@ jobs:
           if [ -f Tools/cap-issue-body.sh ]; then
             detail=$(printf '%s\n' "$detail" | sh Tools/cap-issue-body.sh)
           fi
-          # The marker carries when a failed verification read the release, not when this
-          # step runs: a delayed pass over older assets must not look newer than a failure
-          # that read changed assets later. The latest failed job's time wins; when no
-          # failed job reached its read step, the report time is the only observation.
+          # The marker carries when a failed verification finished downloading the release,
+          # not when this step runs: a delayed pass over older assets must not look newer
+          # than a failure that fetched changed assets later. The latest failed job's time
+          # wins; when no failed job reached its observation after the download, the report
+          # time is the only observation, even if the other job recorded a timestamp.
           observed_at=''
           if [ "${{ needs.verify.result }}" != 'success' ] && [ -n "${VERIFY_OBSERVED_AT:-}" ]; then
             observed_at=$VERIFY_OBSERVED_AT
@@ -403,10 +406,10 @@ jobs:
             number=$(gh api --paginate "repos/$GH_REPO/issues?state=closed&per_page=100" --jq ".[] | select(.title == $title_json and .pull_request == null and (.user.login == \"github-actions[bot]\" or .user.login == \"app/github-actions\" or .user.login == \"github-actions\")) | .number" | sed -n '1p')
           fi
           if [ -n "$number" ]; then
-            # The resolution carries the earlier of the two successful jobs' read times,
-            # so a pass cannot close an alert when one job observed assets after a later
-            # failure. Only a pass whose jobs never recorded a read time falls back to
-            # the report time.
+            # The resolution carries the earliest available job time, both sampled after
+            # the download, so a pass cannot close an alert when one job observed assets
+            # after a later failure. Only a pass whose jobs never recorded a read time
+            # falls back to the report time.
             observed_at=''
             for stamp in "${VERIFY_OBSERVED_AT:-}" "${WINDOWS_OBSERVED_AT:-}"; do
               [ -n "$stamp" ] || continue
@@ -527,10 +530,32 @@ jobs:
           number=$primary
           if [ -n "$best_resolved" ] && { [ -z "$best_reported" ] || is_newer "$best_resolved_at" "$best_resolved" "$best_resolved_attempt" "$best_reported_at" "$best_reported" "$best_reported_attempt"; }; then
             if [ -n "$open_numbers" ]; then
-              printf 'run %s closes issue #%s: resolution %s is newer than failure %s\n' "$run_id" "$number" "$best_resolved" "${best_reported:-none}"
+              # Reporters append comments outside this queue, so reread each open issue
+              # immediately before closing it: a failure appended after the scan above must
+              # keep the issue open rather than land on a thread this job closes.
+              blocked=''
               while IFS= read -r open_number; do
-                gh issue close "$open_number"
+                body=$(gh issue view "$open_number" --json body --jq '.body') || exit 1
+                comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$open_number/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body') || exit 1
+                reports=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* (failed|was drilled) on run|The key audit (failed|was drilled) on run|The .* key audit (failed|was drilled) on run)/ { print }')
+                late_key=$(printf '%s\n' "$reports" | release_key)
+                late_reported=$(printf '%s\n' "$late_key" | awk '{print $4}')
+                late_attempt=$(printf '%s\n' "$late_key" | awk '{print $5}')
+                late_at=$(printf '%s\n' "$late_key" | awk '{print $6}')
+                if [ -z "$late_reported" ]; then late_attempt=1; late_at=0; fi
+                if [ -n "$late_reported" ] && is_newer "$late_at" "$late_reported" "$late_attempt" "$best_resolved_at" "$best_resolved" "$best_resolved_attempt"; then
+                  blocked=$open_number
+                  break
+                fi
               done <<< "$open_numbers"
+              if [ -n "$blocked" ]; then
+                printf 'run %s keeps issue #%s open: failure %s appeared before close\n' "$run_id" "$blocked" "$late_reported"
+              else
+                printf 'run %s closes issue #%s: resolution %s is newer than failure %s\n' "$run_id" "$number" "$best_resolved" "${best_reported:-none}"
+                while IFS= read -r open_number; do
+                  gh issue close "$open_number"
+                done <<< "$open_numbers"
+              fi
             else
               printf 'issue #%s stays closed: resolution %s is newer than failure %s\n' "$number" "$best_resolved" "${best_reported:-none}"
             fi

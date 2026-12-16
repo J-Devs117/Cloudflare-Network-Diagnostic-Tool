@@ -1796,7 +1796,7 @@ class VerifyReportRule(unittest.TestCase):
                 "set -o pipefail",
                 'run_url="https://github.com/o/r/actions/runs/${{ github.run_id }}"',
                 *check_workflows.RELEASE_FAILURE_OBSERVED_LINES,
-                check_workflows.RELEASE_OBSERVED_AT,
+                *check_workflows.RELEASE_FALLBACK_LINES,
                 'if [ "${{ inputs.simulate_failure }}" = \'true\' ]; then',
                 "  drilled='true'",
                 "  opening=$(printf 'Verifying %s was drilled on run %s by workflow_dispatch "
@@ -1829,14 +1829,14 @@ class VerifyReportRule(unittest.TestCase):
                 "set -o pipefail",
                 'run_url="https://github.com/o/r/actions/runs/${{ github.run_id }}"',
                 *check_workflows.RELEASE_RESOLUTION_OBSERVED_LINES,
-                check_workflows.RELEASE_OBSERVED_AT,
+                *check_workflows.RELEASE_FALLBACK_LINES,
                 check_workflows.RELEASE_TITLE_JSON,
                 check_workflows.RELEASE_ISSUE_LOOKUP,
                 'if [ -z "$number" ]; then',
                 "  " + check_workflows.RELEASE_CLOSED_ISSUE_LOOKUP,
                 "fi",
                 'if [ -n "$number" ]; then',
-                '  gh issue comment "$number" --body "$(printf \'Verifying %s passed again\\n\\n<!-- resolution: %s attempt=%s at=%s -->\' "$RELEASE_TAG" "$run_url" "${{ github.run_attempt }}" "$observed_at")"',
+                '  gh issue comment "$number" --body "$(printf \'Verifying %s passed again\\n\\n<!-- resolution: %s attempt=%s at=%s -->\' "$RELEASE_TAG" "$run_url" "$run_url" "${{ github.run_attempt }}" "$observed_at")"',
                 "fi",
             ]
         )
@@ -1894,10 +1894,14 @@ class VerifyReportRule(unittest.TestCase):
                 "number=$primary",
                 check_workflows.RELEASE_RESOLVED_NEWER_GUARD,
                 '  if [ -n "$open_numbers" ]; then',
-                "    printf 'resolution %s closes issue #%s\\n' \"$best_resolved\" \"$number\"",
-                "    for open_number in $open_numbers; do",
-                '      gh issue close "$open_number"',
-                "    done",
+                *["    " + line for line in check_workflows.RELEASE_CLOSE_RECHECK_LINES],
+                "      printf 'run %s keeps issue #%s open: failure %s appeared before close\\n' \"$run_id\" \"$blocked\" \"$late_reported\"",
+                "    else",
+                "      printf 'resolution %s closes issue #%s\\n' \"$best_resolved\" \"$number\"",
+                "      while IFS= read -r open_number; do",
+                '        gh issue close "$open_number"',
+                '      done <<< "$open_numbers"',
+                "    fi",
                 "  else",
                 "    printf 'issue #%s stays closed\\n' \"$number\"",
                 "  fi",
@@ -2006,14 +2010,14 @@ class VerifyReportRule(unittest.TestCase):
                     "outputs": {
                         "observed_at": check_workflows.RELEASE_VERIFY_OBSERVED_OUTPUT
                     },
-                    "steps": [drill_step, self.observed_read(), self.download()],
+                    "steps": [drill_step, self.download(), self.observed_read()],
                 },
                 "verify-windows": {
                     "name": check_workflows.VERIFY_RELEASE_JOBS["verify-windows"],
                     "outputs": {
                         "observed_at": check_workflows.RELEASE_VERIFY_OBSERVED_OUTPUT
                     },
-                    "steps": [self.observed_read(), self.download()],
+                    "steps": [self.download(), self.observed_read()],
                 },
                 "report": report,
                 "reconcile": reconcile_job,
@@ -2094,13 +2098,26 @@ class VerifyReportRule(unittest.TestCase):
         data["jobs"]["verify"]["outputs"].pop("observed_at")
         self.assert_fails(data, "does not publish `observed_at`")
 
-    def test_an_observation_recorded_after_the_download_fails(self):
+    def test_an_observation_recorded_before_the_download_fails(self):
         data = self.workflow()
         steps = data["jobs"]["verify"]["steps"]
         observed = next(step for step in steps if step.get("id") == "observed_at")
         steps.remove(observed)
-        steps.append(observed)
-        self.assert_fails(data, "records its observation after downloading the release")
+        steps.insert(1, observed)
+        self.assert_fails(data, "records its observation before downloading the release")
+
+    def test_an_observation_step_with_a_condition_fails(self):
+        for job_id in ("verify", "verify-windows"):
+            with self.subTest(job=job_id):
+                check_workflows.problems.clear()
+                data = self.workflow()
+                observed = next(
+                    step
+                    for step in data["jobs"][job_id]["steps"]
+                    if step.get("id") == "observed_at"
+                )
+                observed["if"] = "${{ always() }}"
+                self.assert_fails(data, "step-level condition")
 
     def test_a_report_step_without_the_verification_observation_time_fails(self):
         for index in (0, 1):
@@ -2281,6 +2298,40 @@ class VerifyReportRule(unittest.TestCase):
             "does not pass github.run_attempt and `$observed_at` to its marker",
         )
 
+    def test_a_failure_fallback_without_an_empty_guard_fails(self):
+        guarded = "\n".join(check_workflows.RELEASE_FALLBACK_LINES)
+        script = self.filing().replace(guarded, check_workflows.RELEASE_OBSERVED_AT)
+        self.assertNotEqual(script, self.filing())
+        self.assert_fails(
+            self.workflow(filing=script), "without an empty-value guard"
+        )
+
+    def test_a_resolution_fallback_without_an_empty_guard_fails(self):
+        guarded = "\n".join(check_workflows.RELEASE_FALLBACK_LINES)
+        script = self.closing().replace(guarded, check_workflows.RELEASE_OBSERVED_AT)
+        self.assertNotEqual(script, self.closing())
+        self.assert_fails(
+            self.workflow(closing=script), "without an empty-value guard"
+        )
+
+    def test_a_failure_marker_with_a_shifted_argument_fails(self):
+        args = check_workflows.RELEASE_FAILURE_MARKER_ARGS
+        shifted = args.replace('"$observed_at"', '"" "$observed_at"')
+        script = self.filing().replace(args, shifted)
+        self.assertNotEqual(script, self.filing())
+        self.assert_fails(
+            self.workflow(filing=script), "in the positions its format requires"
+        )
+
+    def test_a_resolution_marker_with_a_shifted_argument_fails(self):
+        args = check_workflows.RELEASE_RESOLUTION_MARKER_ARGS
+        shifted = args.replace('"$observed_at"', '"" "$observed_at"')
+        script = self.closing().replace(args, shifted)
+        self.assertNotEqual(script, self.closing())
+        self.assert_fails(
+            self.workflow(closing=script), "in the positions its format requires"
+        )
+
     def test_a_failure_report_that_ignores_the_verification_read_time_fails(self):
         block = "\n".join(check_workflows.RELEASE_FAILURE_OBSERVED_LINES)
         script = self.filing().replace(block + "\n", "")
@@ -2311,6 +2362,26 @@ class VerifyReportRule(unittest.TestCase):
             '"$best_reported_at" "$best_reported" "$best_reported_attempt"; then'
         )
         script = self.reconcile().replace(guard, moved)
+        self.assertNotEqual(script, self.reconcile())
+        self.assert_fails(
+            self.workflow(reconcile=script),
+            "failure loop does not update the winning failure's",
+        )
+
+    def test_a_failure_loop_that_updates_issue_and_state_outside_its_guard_fails(self):
+        old = (
+            "    best_reported_attempt=$reported_attempt\n"
+            "    reported_issue=$number\n"
+            "    reported_state=$state\n"
+            "  fi\n"
+        )
+        new = (
+            "    best_reported_attempt=$reported_attempt\n"
+            "  fi\n"
+            "  reported_issue=$number\n"
+            "  reported_state=$state\n"
+        )
+        script = self.reconcile().replace(old, new)
         self.assertNotEqual(script, self.reconcile())
         self.assert_fails(
             self.workflow(reconcile=script),
@@ -2585,11 +2656,20 @@ class VerifyReportRule(unittest.TestCase):
 
     def test_a_reconcile_step_without_a_close_fails(self):
         reconcile = self.reconcile().replace(
-            '      gh issue close "$open_number"\n', "      true\n", 1
+            '        gh issue close "$open_number"\n', "        true\n", 1
         )
+        self.assertNotEqual(reconcile, self.reconcile())
         self.assert_fails(
             self.workflow(reconcile=reconcile),
             "does not close each open issue in the newer resolution branch",
+        )
+
+    def test_a_reconcile_step_that_closes_without_the_reread_guard_fails(self):
+        reconcile = self.reconcile().replace("    blocked=''\n", "", 1)
+        self.assertNotEqual(reconcile, self.reconcile())
+        self.assert_fails(
+            self.workflow(reconcile=reconcile),
+            "does not reread each open issue immediately before closing it",
         )
 
     def test_a_reconcile_step_without_a_reopen_fails(self):
@@ -2603,10 +2683,11 @@ class VerifyReportRule(unittest.TestCase):
 
     def test_a_reconcile_step_with_a_commented_out_close_fails(self):
         reconcile = self.reconcile().replace(
-            '      gh issue close "$open_number"\n',
-            '      # gh issue close "$open_number"\n',
+            '        gh issue close "$open_number"\n',
+            '        # gh issue close "$open_number"\n',
             1,
         )
+        self.assertNotEqual(reconcile, self.reconcile())
         self.assert_fails(
             self.workflow(reconcile=reconcile),
             "does not close each open issue in the newer resolution branch with an "
@@ -4992,6 +5073,13 @@ gh() {
                         [ "$3" = repos/example/repo/issues/42/comments ] || return 8
                         comments=$COMMENT_PAGES
                     fi
+                    if [ -n "${REREAD_COMMENT_PAGES:-}" ]; then
+                        if [ -f reread-comments ]; then
+                            comments=$REREAD_COMMENT_PAGES
+                        else
+                            touch reread-comments
+                        fi
+                    fi
                     [ "$FAIL_READ" != comments ] || return 9
                     jq -cr "${@: -1}" <<< "$comments"
                     ;;
@@ -5094,6 +5182,7 @@ gh() {
         windows_observed_at="",
         issue_map=None,
         comment_map=None,
+        reread_pages=(),
     ):
         name = {
             "report": "File the failure against the tag",
@@ -5135,6 +5224,7 @@ gh() {
             "CLOSED_ISSUE_PAGES": self.issue_pages(closed_issue_pages),
             "ISSUE_MAP": "" if issue_map is None else json.dumps(issue_map),
             "COMMENT_MAP": "" if comment_map is None else json.dumps(comment_map),
+            "REREAD_COMMENT_PAGES": self.comment_pages(reread_pages),
             "VERIFY_OBSERVED_AT": verify_observed_at,
             "WINDOWS_OBSERVED_AT": windows_observed_at,
         }
@@ -5307,6 +5397,28 @@ gh() {
             "run 100 closes issue #42: resolution 102 is newer than failure 101\n"
             "close: 42\n",
         )
+
+    def test_reconcile_keeps_an_open_issue_open_for_a_failure_appended_before_close(self):
+        pages = [[
+            ("app/github-actions", self.report("101")),
+            ("app/github-actions", self.resolution("102")),
+        ]]
+        reread = [[
+            ("app/github-actions", self.report("101")),
+            ("app/github-actions", self.resolution("102")),
+            ("app/github-actions", self.report("103")),
+        ]]
+        result = self.output(
+            "reconcile",
+            body=self.report("99"),
+            pages=pages,
+            reread_pages=reread,
+        )
+        self.assertEqual(
+            result,
+            "run 100 keeps issue #42 open: failure 103 appeared before close\n",
+        )
+        self.assertNotIn("close:", result)
 
     def test_a_passing_comment_without_the_resolution_marker_changes_nothing(self):
         pages = [[("app/github-actions", self.passing("200"))]]
