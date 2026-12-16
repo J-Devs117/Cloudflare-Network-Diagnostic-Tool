@@ -476,6 +476,8 @@ jobs:
           VERIFY_WINDOWS_RESULT: ${{ needs.verify-windows.result }}
         run: |
           set -o errexit
+          # Functions loaded from VERIFY_STATE read these values from the shell.
+          export history_unknown unjudged_failure served_id marker run_url
           # The issue lookup below pipes `gh` into `head`, and a pipeline reports the status
           # of its last command: without pipefail a failed lookup reads as "no issue", so
           # this step would file a second issue instead of commenting on the open one.
@@ -660,6 +662,8 @@ jobs:
           VERIFY_WINDOWS_RESULT: ${{ needs.verify-windows.result }}
         run: |
           set -o errexit
+          # Functions loaded from VERIFY_STATE read these values from the shell.
+          export served_id marker run_url
           # `head` is the last command of the pipeline, so on its own it decides its status:
           # a refused lookup would look like "no issue open", and the issue would stay open
           # over a release that verifies again.
