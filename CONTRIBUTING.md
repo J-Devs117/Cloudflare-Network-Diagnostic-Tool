@@ -703,14 +703,14 @@ On a pull request whose `Pin audit` is stale on `main`, the script accepts a suc
 `Pin review` pin-check step only on that pull request's newest review for its head,
 current base and pull request number, waiting up to a bounded time while the review is
 in flight and checking that the base is still the tip of `main`: the merge's push then
-runs `Pin audit` on the repaired tree. It trusts that evidence only when
-`.github/workflows/pin-review.yml` is identical at the pull request base and head: a
-pull request that modifies Pin review could make its own run report the checked step, so
-it gets no exception. The base is read from a step name in the review's jobs listing,
-because the run's nested pull-request refs follow the current pull request. A changed or
-unreadable Pin review workflow, a skipped pin check, an unreadable answer, an older or
-moved base, an unclear base, or an audit that never succeeded does not get that
-exception.
+runs `Pin audit` on the repaired tree. It trusts that evidence only when both
+`.github/workflows/pin-review.yml` and `Tools/check-pins.py` are identical at the pull
+request base and head: a pull request that modifies Pin review or the checker it runs
+could change what its run reports as the checked step, so it gets no exception. The base
+is read from a step name in the review's jobs listing, because the run's nested
+pull-request refs follow the current pull request. A changed or unreadable Pin review
+workflow or checker script, a skipped pin check, an unreadable answer, an older or moved
+base, an unclear base, or an audit that never succeeded does not get that exception.
 
 The cron was then put on trial directly, rather than inferred from the audits: a probe
 workflow merged to `main` on 2026-12-04 at 03:51:30Z carried one trigger — `schedule` with

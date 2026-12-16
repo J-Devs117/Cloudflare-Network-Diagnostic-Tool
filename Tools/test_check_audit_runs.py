@@ -511,6 +511,10 @@ def healthy(**overrides):
         # Every audit in the fixture is on `main`, which is the shape a repository of
         # running audits has: the lookup is asked only for one with no success there.
         "/contents/.github/workflows/": (carried("any-audit.yml"), None),
+        "/contents/Tools/check-pins.py": (
+            {"type": "file", "path": "Tools/check-pins.py", "sha": "0" * 40},
+            None,
+        ),
         "ci.yml/runs?event=schedule": (answer(2), None),
         "codeql.yml/runs?event=schedule": (answer(100), None),
         "codeql.yml/runs?branch=main&status=success": (answer(100), None),
@@ -4743,6 +4747,17 @@ class Rollback(unittest.TestCase):
         self.assertNotIn("pin check passed on this pull request", out)
         self.assertIn("FAIL: pin-audit.yml last succeeded 40.0h ago", err)
 
+    def test_the_pin_review_trusted_files_are_the_workflow_and_checker(self):
+        self.assertEqual(
+            check_audit_runs.PIN_REVIEW_TRUSTED,
+            (".github/workflows/pin-review.yml", "Tools/check-pins.py"),
+        )
+        path = TOOLS.parent / ".github" / "workflows" / "pin-review.yml"
+        self.assertIn(
+            "run: python Tools/check-pins.py",
+            path.read_text(encoding="utf-8"),
+        )
+
     def test_a_modified_pin_review_workflow_does_not_excuse_it(self):
         # A pull request that edits Pin review runs its own copy of the workflow, so
         # its passing pin-check step cannot waive the stale audit.
@@ -4767,6 +4782,61 @@ class Rollback(unittest.TestCase):
                         + self.BASE: (base_file, None),
                         "/contents/.github/workflows/pin-review.yml?ref="
                         + self.HEAD: (head_file, None),
+                    }
+                )
+            ),
+            environ=self.pr(),
+        )
+        self.assertEqual(status, 1)
+        self.assertNotIn("pin check passed on this pull request", out)
+        self.assertIn("FAIL: pin-audit.yml last succeeded 40.0h ago", err)
+
+    def test_a_modified_pin_checker_script_does_not_excuse_it(self):
+        # A pull request that edits the checker changes the code the review runs, so
+        # its passing pin-check step cannot waive the stale audit.
+        base_file = {
+            "type": "file",
+            "path": "Tools/check-pins.py",
+            "sha": "3" * 40,
+        }
+        head_file = {
+            "type": "file",
+            "path": "Tools/check-pins.py",
+            "sha": "4" * 40,
+        }
+        status, out, err = run_main(
+            request=replies(
+                healthy(
+                    **{
+                        "pin-audit.yml": (answer(40), None),
+                        "pin-review.yml/runs?head_sha": (self.review(), None),
+                        "actions/runs/1/jobs": (self.jobs("success"), None),
+                        "/contents/Tools/check-pins.py?ref="
+                        + self.BASE: (base_file, None),
+                        "/contents/Tools/check-pins.py?ref="
+                        + self.HEAD: (head_file, None),
+                    }
+                )
+            ),
+            environ=self.pr(),
+        )
+        self.assertEqual(status, 1)
+        self.assertNotIn("pin check passed on this pull request", out)
+        self.assertIn("FAIL: pin-audit.yml last succeeded 40.0h ago", err)
+
+    def test_an_unreadable_pin_checker_script_does_not_excuse_it(self):
+        status, out, err = run_main(
+            request=replies(
+                healthy(
+                    **{
+                        "pin-audit.yml": (answer(40), None),
+                        "pin-review.yml/runs?head_sha": (self.review(), None),
+                        "actions/runs/1/jobs": (self.jobs("success"), None),
+                        "/contents/Tools/check-pins.py?ref="
+                        + self.HEAD: (
+                            None,
+                            "api.github.com answered HTTP 500",
+                        ),
                     }
                 )
             ),
