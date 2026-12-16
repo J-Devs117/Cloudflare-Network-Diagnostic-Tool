@@ -27,8 +27,9 @@ name: Verify release audit
 # workflow asks for `issues: write` alongside a read-only checkout. A later failure replaces
 # the body instead of commenting below it, because a comment per run leaves the body naming
 # the release that filed it while every release published since is read in the thread under
-# it. The body is written only when the lines it quotes differ from the open body's own,
-# since the opening line names the run and an edit per run would rewrite the same set.
+# it. The body is replaced on every newer failure, even when the findings are the same, so
+# the opening line names the newest run and a delayed passing run cannot close the issue
+# over a newer failure.
 #
 # The issue names how the run that filed it was started — a merge, the schedule, or a hand
 # dispatch — rather than calling all three scheduled: a push to `main` and a dispatch file
@@ -206,10 +207,7 @@ jobs:
           # that wrote it. A newer failing run replaces the body, even when its findings
           # are the same, so the closer reads the run the opening sentence names; an older
           # run that finishes late leaves the newer body alone. Comments are not read, so a
-          # participant cannot veto an update or a close. The quoted lines are still
-          # compared, so an unchanged set by a newer run stays one issue with no comment per
-          # run.
-          findings=$(sed -n 's/^    //p' verify-release-audit-issue.md)
+          # participant cannot veto an update or a close.
           run_id=${{ github.run_id }}
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"app/github-actions\") | .number" | head -1)
           if [ -z "$number" ]; then
@@ -220,10 +218,7 @@ jobs:
             if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
               printf 'run %s already wrote issue #%s, newer than this run %s, so the body stays\n' "$reported" "$number" "$run_id"
             else
-              open=$(printf '%s\n' "$body" | sed -n 's/^    //p')
-              if [ "$open" != "$findings" ]; then
-                gh issue edit "$number" --body-file verify-release-audit-issue.md
-              fi
+              gh issue edit "$number" --body-file verify-release-audit-issue.md
             fi
           fi
 

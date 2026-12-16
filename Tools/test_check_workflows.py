@@ -211,7 +211,7 @@ DISPATCH_ISSUE='Audit issue'
         fake_gh = r"""gh() {
   case "$1 $2" in
     'issue list')
-      if [ "$OPEN_ISSUE" = yes ]; then printf '2\n'; fi ;;
+      if [ "$OPEN_ISSUE" = yes ] && { [ ! -f alert-state ] || [ "$(cat alert-state)" = OPEN ]; }; then printf '2\n'; fi ;;
     'issue view')
       if [ "$3" = 3 ]; then
         if [ "${@: -1}" = '.state' ]; then
@@ -220,7 +220,11 @@ DISPATCH_ISSUE='Audit issue'
           cat journal
         fi
       elif [ "${@: -1}" = '.state' ]; then
-        printf 'CLOSED\n'
+        if [ "$OPEN_ISSUE" = yes ]; then
+          if [ -f alert-state ]; then cat alert-state; else printf 'OPEN\n'; fi
+        else
+          printf 'CLOSED\n'
+        fi
       else
         printf '%s\n' "$ISSUE_BODY"
       fi ;;
@@ -263,8 +267,8 @@ DISPATCH_ISSUE='Audit issue'
       if [ -f fail-next-patch ]; then rm -f fail-next-patch; return 1; fi
       if [ -n "$body" ]; then printf '%s\n' "$body" > journal; fi
       if [ -n "$state" ]; then printf '%s\n' "$state" | tr '[:lower:]' '[:upper:]' > journal-state; fi ;;
-    'issue close') printf '%s' "$5" > close-comment; printf 'closed #%s\n' "$3" ;;
-    'issue reopen') printf 'reopened #%s\n' "$3" ;;
+    'issue close') printf '%s' "$5" > close-comment; if [ "$3" = 2 ]; then printf 'CLOSED\n' > alert-state; fi; printf 'closed #%s\n' "$3" ;;
+    'issue reopen') if [ "$3" = 2 ]; then printf 'OPEN\n' > alert-state; fi; printf 'reopened #%s\n' "$3" ;;
     'issue comment')
       printf 'commented #%s\n' "$3"
       take=''
@@ -279,9 +283,10 @@ DISPATCH_ISSUE='Audit issue'
         if [ "$take" = yes ]; then cp "$arg" created-body; break; fi
         if [ "$arg" = '--body-file' ]; then take=yes; fi
       done
+      printf 'OPEN\n' > alert-state
       printf 'created alert\n' ;;
     'release download')
-      dir='dist/report'
+      dir='.'
       want_archive=no
       want_sums=no
       prev=''
@@ -294,6 +299,9 @@ DISPATCH_ISSUE='Audit issue'
         prev="$arg"
       done
       if [ "$RELEASE_DOWNLOAD_FAIL" = yes ]; then printf 'download failed\n' >&2; return 1; fi
+      if [ "$RECHECK_DOWNLOAD_FAIL" = yes ]; then
+        case "$dir" in *recheck*) printf 'recheck download failed\n' >&2; return 1 ;; esac
+      fi
       source_archive="$RELEASE_ARCHIVE"
       source_sums="$RELEASE_SUMS"
       case "$dir" in
@@ -316,7 +324,8 @@ DISPATCH_ISSUE='Audit issue'
                    linux_assets=None, windows_assets=None,
                    release_archive=ARCHIVE, release_sums=SUMS,
                    recheck_archive="", recheck_sums="", download_fail=False,
-                   fail_journal_patch=False, history_read_error=False):
+                   recheck_download_fail=False, fail_journal_patch=False,
+                   history_read_error=False, run_id="100"):
             if action is None:
                 action = "pass" if linux_result == windows_result == "success" else "failure"
             if action == "failure" and linux_result == windows_result == "success":
@@ -328,7 +337,7 @@ DISPATCH_ISSUE='Audit issue'
             if windows_assets is None:
                 windows_assets = current_assets
             for expression, value in {
-                "github.run_id": "100", "github.repository": "owner/repo",
+                "github.run_id": run_id, "github.repository": "owner/repo",
                 "github.server_url": "https://github.com",
                 "inputs.simulate_failure": "true",
                 "needs.verify.result": linux_result,
@@ -350,6 +359,7 @@ DISPATCH_ISSUE='Audit issue'
                 "RELEASE_ARCHIVE": release_archive, "RELEASE_SUMS": release_sums,
                 "RECHECK_ARCHIVE": recheck_archive, "RECHECK_SUMS": recheck_sums,
                 "RELEASE_DOWNLOAD_FAIL": "yes" if download_fail else "",
+                "RECHECK_DOWNLOAD_FAIL": "yes" if recheck_download_fail else "",
                 "HISTORY_READ_ERROR": "yes" if history_read_error else "",
             }
             for key, value in values.items():
@@ -390,14 +400,14 @@ DISPATCH_ISSUE='Audit issue'
             self.assertEqual(unstamped.returncode, 0, unstamped.stderr)
             self.assertIn("created alert", unstamped.stdout)
             created = (pathlib.Path(directory) / "created-body").read_text(encoding="utf-8")
-            self.assertIn(marker("failure", "linux", 0, 100), created)
+            self.assertIn(marker("failure", "linux", 0, 100, assets), created)
 
         with tempfile.TemporaryDirectory() as directory:
             result = report(directory, alert=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotIn("closed #2", result.stdout)
             journal = pathlib.Path(directory) / "journal"
-            self.assertIn(marker("pass", "linux", 200, assets=assets),
+            self.assertIn(marker("pass", "linux", 200, 100, assets),
                           journal.read_text(encoding="utf-8"))
             late = report(directory, "failure", linux="150", alert=False)
             self.assertEqual(late.returncode, 0, late.stderr)
@@ -434,7 +444,7 @@ DISPATCH_ISSUE='Audit issue'
             self.assertEqual(unreadable.returncode, 0, unreadable.stderr)
             self.assertIn("created alert", unreadable.stdout)
             body = (pathlib.Path(directory) / "created-body").read_text(encoding="utf-8")
-            self.assertIn(marker("failure", "linux", 250, 100), body)
+            self.assertIn(marker("failure", "linux", 250, 100, assets), body)
 
         with tempfile.TemporaryDirectory() as directory:
             unsaved = report(
@@ -444,7 +454,7 @@ DISPATCH_ISSUE='Audit issue'
             self.assertEqual(unsaved.returncode, 0, unsaved.stderr)
             self.assertIn("created alert", unsaved.stdout)
             body = (pathlib.Path(directory) / "created-body").read_text(encoding="utf-8")
-            self.assertIn(marker("failure", "linux", 250, 100), body)
+            self.assertIn(marker("failure", "linux", 250, 100, assets), body)
             self.assertIn(marker("pass", "windows", 500, 100, assets), body)
 
         with tempfile.TemporaryDirectory() as directory:
@@ -455,7 +465,7 @@ DISPATCH_ISSUE='Audit issue'
             self.assertEqual(only_windows.returncode, 0, only_windows.stderr)
             self.assertIn("created alert", only_windows.stdout)
             body = (pathlib.Path(directory) / "created-body").read_text(encoding="utf-8")
-            self.assertIn(marker("failure", "windows", 450, 100), body)
+            self.assertIn(marker("failure", "windows", 450, 100, assets), body)
             self.assertIn(marker("pass", "linux", 200, 100, assets), body)
 
         old_assets = asset_id("old-archive", "old-sums")
@@ -520,8 +530,8 @@ DISPATCH_ISSUE='Audit issue'
             self.assertEqual(delayed.returncode, 0, delayed.stderr)
             journal_text = journal.read_text(encoding="utf-8")
             self.assertIn(marker("pass", "linux", 300, assets=assets), journal_text)
-            self.assertIn(marker("pass", "linux", 400, assets=pair_b), journal_text)
-            self.assertIn(marker("pass", "windows", 400, assets=pair_b), journal_text)
+            self.assertIn(marker("pass", "linux", 400, 100, pair_b), journal_text)
+            self.assertIn(marker("pass", "windows", 400, 100, pair_b), journal_text)
             covered = report(directory, "failure", linux="250", windows="500", alert=False)
             self.assertEqual(covered.returncode, 0, covered.stderr)
             self.assertNotIn("created alert", covered.stdout)
@@ -590,7 +600,7 @@ DISPATCH_ISSUE='Audit issue'
             self.assertEqual(mixed_comment.returncode, 0, mixed_comment.stderr)
             self.assertIn("commented #2", mixed_comment.stdout)
             comment_body = (pathlib.Path(directory) / "comment-body").read_text(encoding="utf-8")
-            self.assertIn(marker("failure", "windows", 450, 100), comment_body)
+            self.assertIn(marker("failure", "windows", 450, 100, assets), comment_body)
             self.assertIn(marker("pass", "linux", 200, 100, assets), comment_body)
 
         with tempfile.TemporaryDirectory() as directory:
@@ -625,37 +635,90 @@ DISPATCH_ISSUE='Audit issue'
         self.assertNotIn("closed #2", result.stdout)
         self.assertIn("could not download both release assets", result.stderr)
 
+        original_pass = steps["pass"]
+        dir_line = " --dir dist/report"
+        self.assertIn(dir_line, original_pass)
+        steps["pass"] = original_pass.replace(dir_line, "", 1)
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                result = report(
+                    directory, "pass", body=marker("failure", "linux", 100, 80),
+                )
+        finally:
+            steps["pass"] = original_pass
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn("closed #2", result.stdout)
+        self.assertIn("could not download both release assets", result.stderr)
+
+        with tempfile.TemporaryDirectory() as directory:
+            body = marker("failure", "linux", 0, 80)
+            result = report(
+                directory, "pass", linux="500", windows="500", body=body, run_id="100",
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("closed #2", result.stdout)
+
+        with tempfile.TemporaryDirectory() as directory:
+            body = marker("failure", "linux", 250, 105, old_assets)
+            result = report(directory, "pass", linux="300", windows="400", body=body)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("closed #2", result.stdout)
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = pathlib.Path(directory) / "journal"
+            pending = "<!-- verify-release pending-reconcile tag=v1.2.3 issue=2 run=90 -->"
+            journal.write_text(
+                "Latest successful release verification on each platform.\n\n"
+                + marker("pass", "linux", 200, 90, assets) + "\n" + pending + "\n",
+                encoding="utf-8",
+            )
+            (pathlib.Path(directory) / "journal-state").write_text("CLOSED\n", encoding="utf-8")
+            (pathlib.Path(directory) / "alert-state").write_text("CLOSED\n", encoding="utf-8")
+            result = report(directory, "pass", linux="300", windows="400")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("closed #2", result.stdout)
+            self.assertNotIn("pending-reconcile", journal.read_text(encoding="utf-8"))
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = pathlib.Path(directory) / "journal"
+            pending = "<!-- verify-release pending-reconcile tag=v1.2.3 issue=2 run=90 -->"
+            journal.write_text(
+                "Latest successful release verification on each platform.\n\n"
+                + marker("pass", "linux", 200, 90, assets) + "\n" + pending + "\n",
+                encoding="utf-8",
+            )
+            (pathlib.Path(directory) / "journal-state").write_text("CLOSED\n", encoding="utf-8")
+            (pathlib.Path(directory) / "alert-state").write_text("OPEN\n", encoding="utf-8")
+            result = report(directory, "pass", linux="300", windows="400")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("closed #2", result.stdout)
+            self.assertNotIn("pending-reconcile", journal.read_text(encoding="utf-8"))
+
+        with tempfile.TemporaryDirectory() as directory:
+            body = marker("failure", "linux", 100, 80)
+            result = report(
+                directory, "pass", linux="300", windows="400", body=body,
+                recheck_download_fail=True,
+            )
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("closed #2", result.stdout)
+            self.assertIn("reopened #2", result.stdout)
+            self.assertIn("inconclusive", result.stderr)
+            journal_text = (pathlib.Path(directory) / "journal").read_text(encoding="utf-8")
+            self.assertIn("pending-reconcile", journal_text)
+
+        with tempfile.TemporaryDirectory() as directory:
+            body = marker("failure", "linux", 100, 80)
+            result = report(directory, "pass", linux="300", windows="400", body=body)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("closed #2", result.stdout)
+            journal_text = (pathlib.Path(directory) / "journal").read_text(encoding="utf-8")
+            self.assertNotIn("pending-reconcile", journal_text)
+
 
 def body_refresh(path):
-    """The lines a reporter uses to replace an open body only when its findings differ.
-
-    The findings are the lines the body quotes, so the open issue's own quoted lines are
-    what they are compared against: the opening line names the run, which changes every
-    run, and a step that always edited would rewrite the same set every night.
-    """
-    return (
-        f"findings=$(sed -n 's/^    //p' {path})\n"
-        + check_workflows.ISSUE_RUN_ID
-        + "\n"
-        'if [ -z "$number" ]; then\n'
-        f'  gh issue create --title "$AUDIT_ISSUE" --body-file {path}\n'
-        "else\n"
-        '  body=$(gh issue view "$number" --json body --jq \'.body\')\n'
-        "  "
-        + check_workflows.BODY_WRITER
-        + "\n"
-        "  "
-        + check_workflows.ISSUE_NEWER_REPORT
-        + "\n"
-        "    printf 'a newer run wrote the issue\\n'\n"
-        "  else\n"
-        f"    {check_workflows.ISSUE_OPEN_BODY}\n"
-        f"    {check_workflows.ISSUE_BODY_DIFFERS}\n"
-        f'      gh issue edit "$number" --body-file {path}\n'
-        "    fi\n"
-        "  fi\n"
-        "fi"
-    )
+    """The lines a reporter uses to replace an open body on every newer failure."""
+    return body_newest(path)
 
 
 def body_newest(path):
@@ -2358,14 +2421,20 @@ class VerifyReportRule(unittest.TestCase):
                 "fi",
                 "unjudged_failure=true",
                 "refresh_covering_passes",
+                check_workflows.VERIFY_FAILURE_ORDER
+                + ' "$linux_failure" "$linux_failure_assets" "$run_id" '
+                '"$covering_linux_pass" "$covering_linux_pass_run" || true',
                 check_workflows.VERIFY_FAILURE_PASS_GUARD,
-                "  if " + check_workflows.VERIFY_ASSET_RECHECK + "; then",
+                "  recheck_status=0",
+                "  " + check_workflows.VERIFY_RECHECK_REPORT + " || recheck_status=$?",
+                '  if [ "$recheck_status" = 0 ]; then',
                 "    " + check_workflows.VERIFY_RECONCILE,
                 "    exit 0",
                 "  fi",
                 "  history_unknown=true",
                 "fi",
-                "marker=$(result_marker failure linux 1; result_marker failure windows 2; "
+                'marker=$(result_marker failure linux "$linux_failure" "$linux_failure_assets" "$run_id"; '
+                'result_marker failure windows "$windows_failure" "$windows_failure_assets" "$run_id"; '
                 'result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS" run; '
                 'result_marker pass windows "$VERIFY_WINDOWS_ORDER" "$VERIFY_WINDOWS_ASSETS" run)',
                 'if [ "${{ inputs.simulate_failure }}" = \'true\' ]; then',
@@ -2388,14 +2457,14 @@ class VerifyReportRule(unittest.TestCase):
                 "    " + check_workflows.VERIFY_ISSUE_STATE,
                 "    " + check_workflows.VERIFY_CLOSED,
                 "      read_passes",
-                "      " + check_workflows.VERIFY_ASSET_RECHECK,
+                "      " + check_workflows.VERIFY_RECHECK_REPORT + " || true",
                 "      " + check_workflows.VERIFY_REPLACE_GUARD,
                 '        gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md',
                 "      fi",
                 "    fi",
                 "else",
                 "  read_passes",
-                "  " + check_workflows.VERIFY_ASSET_RECHECK,
+                "  " + check_workflows.VERIFY_RECHECK_REPORT + " || true",
                 "  " + check_workflows.VERIFY_REPLACE_GUARD,
                 '    gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md',
                 "  fi",
@@ -2437,6 +2506,8 @@ class VerifyReportRule(unittest.TestCase):
             "latest_order failure windows",
             "latest_matching_pass linux",
             "latest_matching_pass windows",
+            "latest_matching_pass_run linux",
+            "latest_matching_pass_run windows",
             r'select(.title == $journal_title and .user.login == \"github-actions[bot]\")',
             "-f state=closed --silent",
             "served_asset_id() {",
@@ -2445,11 +2516,30 @@ class VerifyReportRule(unittest.TestCase):
             "}",
             check_workflows.VERIFY_ASSET_RECHECK + "() {",
             "  sha256sum dist/recheck/mcp-installer-pack.tar.gz",
+            "  return 2",
+            "  return 1",
+            "}",
+            check_workflows.VERIFY_FAILURE_ORDER + "() {",
+            "  return 0",
+            "}",
+            check_workflows.VERIFY_RECHECK_REPORT + "() {",
+            "  return 0",
+            "}",
+            check_workflows.VERIFY_PENDING_NUMBER + "() {",
+            "  printf 'pending-reconcile'\n",
+            "}",
+            check_workflows.VERIFY_RECORD_PENDING + "() {",
+            "  :",
+            "}",
+            check_workflows.VERIFY_CLEAR_PENDING + "() {",
+            "  :",
             "}",
             "result_marker() {",
             "  printf 'assets=$4' \"$@\"",
+            '  result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS" "$run_id"',
             "}",
             "reconcile_alert() {",
+            "  pending_number=$(" + check_workflows.VERIFY_PENDING_NUMBER + ")",
             check_workflows.VERIFY_ISSUE_TITLE,
             check_workflows.VERIFY_ISSUE_LOOKUP,
             '  if [ -n "$number" ]; then',
@@ -2457,6 +2547,7 @@ class VerifyReportRule(unittest.TestCase):
             "    " + check_workflows.VERIFY_NEWER_FAILURE,
             "      printf 'stays open\n'",
             "    else",
+            "      " + check_workflows.VERIFY_RECORD_PENDING + ' "$number"',
             '      gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again. $marker"',
             "      read_passes",
             "      " + check_workflows.VERIFY_ASSET_RECHECK,
@@ -2472,6 +2563,10 @@ class VerifyReportRule(unittest.TestCase):
             '          gh issue reopen "$number" --comment "served assets changed"',
             "        fi",
             "      fi",
+            "      if [ \"$recheck_status\" = 2 ]; then",
+            "        return 2",
+            "      fi",
+            "      " + check_workflows.VERIFY_CLEAR_PENDING,
             "    fi",
             "  fi",
             "}",
@@ -2930,6 +3025,17 @@ class VerifyReportRule(unittest.TestCase):
             "does not stop with a non-zero status",
         )
 
+    def test_a_closer_that_exits_after_the_missing_identity_guard_fails(self):
+        closing = self.closing().replace(
+            "  exit 1\nfi\nrecord_passes",
+            "fi\nexit 1\nrecord_passes",
+            1,
+        )
+        self.assert_fails(
+            self.workflow(closing=closing),
+            "does not stop with a non-zero status",
+        )
+
     def test_a_closer_without_a_post_close_asset_recheck_fails(self):
         state = self.state().replace(
             "      " + check_workflows.VERIFY_ASSET_RECHECK + "\n", "", 1
@@ -2948,7 +3054,7 @@ class VerifyReportRule(unittest.TestCase):
 
     def test_a_filing_step_without_a_suppression_recheck_fails(self):
         script = self.filing().replace(
-            "  if " + check_workflows.VERIFY_ASSET_RECHECK + "; then",
+            "  " + check_workflows.VERIFY_RECHECK_REPORT + " || recheck_status=$?",
             "  if true; then",
         )
         self.assert_fails(
@@ -3772,7 +3878,7 @@ class ScheduledAuditRule:
         if closer is not False:
             steps.append(self.closer() if closer is True else closer)
         job = {"runs-on": "ubuntu-latest", "steps": steps}
-        if self.AUDIT.get("newest_reporter"):
+        if self.AUDIT.get("newest"):
             job["concurrency"] = {
                 "group": "pin-audit-issue",
                 "cancel-in-progress": False,
@@ -4080,61 +4186,16 @@ class ScheduledAuditRule:
             "also runs `gh issue comment`",
         )
 
-    def require_body_compare(self):
-        """Skip a case about `body_compare` on an audit that no longer declares it.
-
-        The pin audit replaces the body on every failing run, so the comparison is not
-        its contract; the ruleset and verify-release audits still declare it, and the
-        cases run there.
-        """
-        if not self.AUDIT.get("body_compare"):
-            self.skipTest("this audit replaces the body on every failing run")
-
-    def test_a_report_that_rewrites_without_reading_the_open_body_fails(self):
-        # The opening line names the run, so a step that always edits rewrites the same
-        # finding set every night. Reading what the open issue quotes is what lets a
-        # repeated set write nothing.
-        self.require_body_compare()
-        run = "\n".join(
-            line
-            for line in self.reporter()["run"].splitlines()
-            if "gh issue view" not in line
+    def test_a_report_that_skips_the_edit_when_findings_match_fails(self):
+        # The closer reads the run id from the opening line. Skipping the edit when the
+        # findings match leaves an older run id in the body, so a delayed passing run can
+        # close the issue over a newer failure.
+        run = self.reporter()["run"] + (
+            '\nif [ "$open" != "$findings" ]; then\n  :\nfi'
         )
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run)),
-            "never reads the open issue's own quoted lines",
-        )
-
-    def test_a_report_that_rewrites_every_run_fails(self):
-        self.require_body_compare()
-        run = "\n".join(
-            line
-            for line in self.reporter()["run"].splitlines()
-            if check_workflows.ISSUE_BODY_DIFFERS not in line
-        )
-        self.assert_fails(
-            self.workflow(env=self.token(), reporter=self.reporter(run=run)),
-            "never compares the two before it rewrites the body",
-        )
-
-    def test_a_report_that_edits_beside_the_comparison_fails(self):
-        # The comparison can be there and decide nothing: a step that leaves its branch
-        # empty and runs the edit on the next line keeps all three fragments and rewrites a
-        # body that already names these findings. The write has to sit inside the branch.
-        self.require_body_compare()
-        lines = self.reporter()["run"].splitlines()
-        at = next(
-            i for i, line in enumerate(lines) if check_workflows.ISSUE_BODY_DIFFERS in line
-        )
-        indent = lines[at][: len(lines[at]) - len(lines[at].lstrip())]
-        end = next(i for i in range(at + 1, len(lines)) if lines[i] == indent + "fi")
-        edit = next(i for i in range(at, end) if "gh issue edit" in lines[i])
-        moved = lines.pop(edit)
-        lines[at + 1 : end - 1] = [indent + "  :"]
-        lines.insert(end + 1, moved)
-        self.assert_fails(
-            self.workflow(env=self.token(), reporter=self.reporter(run="\n".join(lines))),
-            "outside the comparison",
+            "skips the body update when the findings match",
         )
 
     def test_a_dropped_close_step_fails(self):
@@ -4742,13 +4803,11 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
         )
 
     def test_a_job_without_the_shared_concurrency_group_fails(self):
-        self.require_newest_reporter()
         data = self.workflow(env=self.token())
         del data["jobs"]["audit"]["concurrency"]
         self.assert_fails(data, "no shared concurrency group")
 
     def test_a_shared_issue_group_cannot_depend_on_the_ref(self):
-        self.require_newest_reporter()
         data = self.workflow(env=self.token())
         group = data["jobs"]["audit"]["concurrency"]
         group["group"] += "-${{ github.ref_name }}"
@@ -4757,7 +4816,6 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
     def test_a_job_without_queue_max_fails(self):
         # `cancel-in-progress: false` still leaves only one pending run: a later trigger
         # replaces the one waiting, so its failure is never reported.
-        self.require_newest_reporter()
         data = self.workflow(env=self.token())
         data["jobs"]["audit"]["concurrency"].pop("queue")
         self.assert_fails(data, "no `queue: max`")
@@ -4884,6 +4942,11 @@ class KeyAuditNewestReportRule(unittest.TestCase):
                 "audit": {
                     "runs-on": "ubuntu-latest",
                     "timeout-minutes": 15,
+                    "concurrency": {
+                        "group": "key-drift-audit-issue",
+                        "cancel-in-progress": False,
+                        "queue": "max",
+                    },
                     "env": {"AUDIT_ISSUE": self.ISSUE, "AUDIT_DRILL_ISSUE": self.DRILL},
                     "steps": [drill, audit, reporter, closer],
                 }
@@ -9761,6 +9824,48 @@ class DispatcherIssueRule(unittest.TestCase):
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("does not write 'dispatcher-watch.log'", problems[0])
+
+    def test_a_reader_writing_a_suffixed_log_path_fails(self):
+        data = self.shipped()
+        step = next(
+            step
+            for job in data["jobs"].values()
+            for step in job.get("steps") or []
+            if "Tools/check-dispatcher.py" in str(step.get("run") or "")
+        )
+        step["run"] = step["run"].replace(
+            "tee dispatcher-watch.log", "tee dispatcher-watch.log.tmp"
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not write its output to 'dispatcher-watch.log'", problems[0])
+
+    def test_a_drill_writing_a_suffixed_log_path_fails(self):
+        data = self.shipped()
+        step = self.drill(data)
+        step["run"] = step["run"].replace(
+            "> dispatcher-watch.log", "> dispatcher-watch.log.tmp"
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not write 'dispatcher-watch.log'", problems[0])
+
+    def test_quoted_log_paths_pass(self):
+        data = self.shipped()
+        reader = next(
+            step
+            for job in data["jobs"].values()
+            for step in job.get("steps") or []
+            if "Tools/check-dispatcher.py" in str(step.get("run") or "")
+        )
+        reader["run"] = reader["run"].replace(
+            "tee dispatcher-watch.log", 'tee "dispatcher-watch.log"'
+        )
+        drill = self.drill(data)
+        drill["run"] = drill["run"].replace(
+            "> dispatcher-watch.log", "> 'dispatcher-watch.log'"
+        )
+        self.assertEqual(self.failures(data), [])
 
     def test_a_drill_gated_on_success_fails(self):
         # The drill writes the log the issue step reads on a run that asked for it, so a

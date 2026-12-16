@@ -15,10 +15,13 @@ cd infra/main-health-dispatch
 npx wrangler deploy
 ```
 
-Deploy this Worker with the workflow change that adds the `dispatched_by` marker. An
-older Worker sends no marker. Before the first marked run exists, a recent unmarked
-dispatch leaves the timer unknown, because it could be the older Worker or a hand press.
-Deploy promptly so a marked run establishes the new history.
+Deploy this Worker only after the workflow change that adds the `dispatched_by` marker
+is on `main`. The Worker dispatches the workflow on `main`, and GitHub can reject an
+input that `main` does not declare with HTTP 422, so a Worker deployed first starts no
+run for that cron slot. An older Worker sends no marker. Before the first marked run
+exists, a recent unmarked dispatch leaves the timer unknown because it could be the
+older Worker or a hand press. Deploy promptly after the merge, so a marked run
+establishes the new history.
 
 ## Token
 

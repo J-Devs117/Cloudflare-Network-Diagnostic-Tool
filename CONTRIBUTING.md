@@ -1231,8 +1231,17 @@ the report job's own status and is green under `always()`: the first drill again
 published tag found the filing step skipped on the run it exists for, with the closer
 running instead. The body quotes the download's error through `Tools/cap-issue-body.sh`,
 since a `gh` error is the one input nobody here bounds. A later verification of the same
-tag closes its report after both jobs conclude `success`, provided the body's opening
-sentence names no newer run. Both steps reject a tag that is not `vMAJOR.MINOR.PATCH`
+tag closes its report after both jobs conclude `success`, based on per-platform completion
+markers in the issue body and bot comments and on passes that match the served assets. A
+mixed run can also reconcile an alert when stored passes cover the remaining failures. An
+untimestamped failure (order `0`) is cleared only by a later pass on the same served pair
+whose run id is greater than the failure marker's run id; a failure on a replaced asset
+pair is suppressed once the served pair has passed, while a failure with no asset identity
+keeps the conservative order comparison. Before closing, the closer records the alert as
+pending reconciliation in the verification history; a retry resumes that alert even when it
+is closed, and clears the pending record only after the post-close asset recheck and any
+required reopen succeed. An inconclusive post-close recheck reopens the alert and fails the
+run so the operator retries. Both steps reject a tag that is not `vMAJOR.MINOR.PATCH`
 before any `gh` call, so a dispatch tag starting with `-` cannot be parsed as an option,
 and both read the served asset hashes through one helper in the shared verification state.
 Both steps use a title that includes the tag and look up only issues filed by the bot.

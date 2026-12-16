@@ -227,10 +227,11 @@ an `echo`, that step's `GITHUB_TOKEN` must be `${{ secrets.GITHUB_TOKEN }}` — 
 value authorises different requests, or none — and a step guarded by `if: failure()` must
 both open and refresh the issue, so the first failure is filed and later ones are
 reported on the same issue rather than a new one each — by a comment, or by replacing the
-body, which is what every audit here does and what its entry's `refresh` names, and an
-audit whose entry sets `body_compare` must read the findings its body quotes and the open
-body's own and rewrite the body only when the two differ, with that rewrite inside the
-branch the comparison opens rather than beside it — and a step
+body, which is what every audit here does and what its entry's `refresh` names. A body
+reporter must replace the body on every newer failure, even when the findings match: the
+opening line names the run that wrote it, and the closer reads that run id, so skipping
+the edit leaves an older run id in the body and lets a delayed passing run close the issue
+over a newer failure — and a step
 guarded by `if: success()` must close it
 again, or the issue outlives the fault it describes. Both steps find the issue by one
 title, kept in a job-level `AUDIT_ISSUE` each step must read: a copy in a step is a second
@@ -636,11 +637,17 @@ VERIFY_ASSET_ID = "served_asset_id"
 VERIFY_TAG_CHECK = 'if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+$ ]]; then'
 VERIFY_READ_FAILURE = "issue_has_current_failure"
 VERIFY_ASSET_RECHECK = "served_assets_unchanged"
+VERIFY_RECHECK_REPORT = "recheck_served_assets_for_report"
+VERIFY_FAILURE_ORDER = "failure_order_is_current"
+VERIFY_PENDING_NUMBER = "pending_reconcile_number"
+VERIFY_RECORD_PENDING = "record_pending_reconcile"
+VERIFY_CLEAR_PENDING = "clear_pending_reconcile"
+VERIFY_PENDING_MARKER = "pending-reconcile"
 VERIFY_ASSETS_CHANGED = 'elif [ "$assets_changed" = true ]; then'
 VERIFY_SERVED_ID_REQUIRED = 'if [ -z "$served_id" ]; then'
 VERIFY_FAILURE_PASS_GUARD = 'if ! failure_is_current; then'
 VERIFY_REPLACE_GUARD = 'if failure_is_current; then'
-VERIFY_NEWER_FAILURE = 'if [ "$current_failure" = true ]; then'
+VERIFY_NEWER_FAILURE = 'if failure_is_current; then'
 VERIFY_BODY_READ = "issue_body=$(gh issue view \"$number\" --json body --jq '.body')"
 VERIFY_COMMENTS_READ = (
     "issue_comments=$(gh api --paginate "
@@ -1127,7 +1134,6 @@ SCHEDULED_AUDITS = (
             "so the body that names the drift this run read is buried under one comment "
             "per failing run"
         ),
-        "body_compare": True,
         # The dispatch-only drill for the issue steps, which a passing run never reaches: a
         # real drift is the wrong way to try them, since un-requiring a check reopens merges
         # to `main`. `input` is what a dispatch sets, `marker` is what identifies the step
@@ -1476,7 +1482,6 @@ SCHEDULED_AUDITS = (
             "so the body that names every release without a green verification is buried "
             "under one comment per failing run"
         ),
-        "body_compare": True,
         # The dispatch-only drill, for the issue steps a passing run never reaches: a real
         # unverified release is the wrong way to try them, since publishing one to exercise
         # the reporter would ship exactly the bytes this audit exists to find unchecked.
@@ -3490,8 +3495,10 @@ def check_verify_report(label, data):
         (VERIFY_STATE_SOURCE, "does not load the persistent pass record functions"),
         (VERIFY_FAILURE_PASS_GUARD, "does not suppress a report superseded by a pass"),
         (VERIFY_REPLACE_GUARD, "does not check the pass again before creating an issue"),
-        ("result_marker failure linux", "does not record the Linux failure order"),
-        ("result_marker failure windows", "does not record the Windows failure order"),
+        ('result_marker failure linux "$linux_failure" "$linux_failure_assets" "$run_id"', "does not record the Linux failure order and asset identity"),
+        ('result_marker failure windows "$windows_failure" "$windows_failure_assets" "$run_id"', "does not record the Windows failure order and asset identity"),
+        (VERIFY_FAILURE_ORDER, "does not check whether a failed platform's assets still match the served pair"),
+        (VERIFY_RECHECK_REPORT, "does not report an inconclusive asset recheck"),
         ('result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS"', "does not include the Linux pass marker in a failure report"),
         ('result_marker pass windows "$VERIFY_WINDOWS_ORDER" "$VERIFY_WINDOWS_ASSETS"', "does not include the Windows pass marker in a failure report"),
         ("printf '\\n%s\\n' \"$marker\"", "does not write the failure markers into the body"),
@@ -3516,17 +3523,31 @@ def check_verify_report(label, data):
     if (
         "record_passes" not in before_lookup
         or "exit 0" not in suppressed
-        or VERIFY_ASSET_RECHECK not in suppressed
+        or VERIFY_RECHECK_REPORT not in suppressed
         or VERIFY_RECONCILE not in suppressed
     ):
         return fail(
             f"{label}: the failure step must re-check served assets, record passes, "
             "reconcile superseded alerts, and skip superseded reports"
         )
+    if not (
+        0 <= script.find("refresh_covering_passes")
+        < script.find(VERIFY_FAILURE_ORDER)
+        < script.find(VERIFY_FAILURE_PASS_GUARD)
+    ):
+        return fail(
+            f"{label}: the failure step does not compare each failed platform's asset "
+            "identity with the served pair before deciding whether the failure is current"
+        )
+    if script.count(VERIFY_RECHECK_REPORT) < 3:
+        return fail(
+            f"{label}: the failure step does not report an inconclusive asset recheck in "
+            "the suppression path and both creation paths"
+        )
     creates = command_count(script, "gh issue create")
     if creates != 2 or any(
         command_count(branch_body(path, VERIFY_REPLACE_GUARD) or "", "gh issue create") != 1
-        or not 0 <= path.find("read_passes") < path.find(VERIFY_ASSET_RECHECK) < path.find(VERIFY_REPLACE_GUARD)
+        or not 0 <= path.find("read_passes") < path.find(VERIFY_RECHECK_REPORT) < path.find(VERIFY_REPLACE_GUARD)
         for path in (closed_branch, branch_else_body(script, 'if [ -n "$number" ]; then') or "")
     ):
         return fail(
@@ -3614,6 +3635,14 @@ def check_verify_report(label, data):
         ("latest_matching_pass linux", "does not read a Linux pass that matches the served assets"),
         ("latest_matching_pass windows", "does not read a Windows pass that matches the served assets"),
         (VERIFY_ASSET_RECHECK + "() {", "has no post-close served-asset recheck helper"),
+        (VERIFY_RECHECK_REPORT + "() {", "has no reporter for an inconclusive asset recheck"),
+        (VERIFY_FAILURE_ORDER + "() {", "has no per-failure currency check"),
+        ("latest_matching_pass_run", "does not read the run id of a matching pass"),
+        (VERIFY_PENDING_NUMBER + "() {", "has no pending-reconciliation lookup"),
+        (VERIFY_RECORD_PENDING + "() {", "does not record an alert as pending reconciliation"),
+        (VERIFY_CLEAR_PENDING + "() {", "does not clear a pending reconciliation"),
+        (VERIFY_PENDING_MARKER, "does not write a pending-reconciliation marker"),
+        ('result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS" "$run_id"', "does not record the run id with a Linux pass"),
         (r'select(.title == $journal_title and .user.login == \"github-actions[bot]\")', "does not authenticate the pass record"),
         ('-f state=closed --silent', "does not persist passing results in the pass record"),
         (VERIFY_RECONCILE + "() {", "has no shared alert reconciliation"),
@@ -3627,6 +3656,11 @@ def check_verify_report(label, data):
     ):
         if line not in state_script:
             return fail(f"{label}: the shared release reporter state {problem}")
+    if "return 2" not in state_script or "return 1" not in state_script:
+        return fail(
+            f"{label}: the shared served-asset recheck does not distinguish an "
+            "inconclusive read from a verified mismatch"
+        )
     for what, text in (
         ("the step that files the issue", script),
         ("the step that closes the issue", closed),
@@ -3659,12 +3693,15 @@ def check_verify_report(label, data):
     served_at = command_at(closed, SERVED_ASSET_CALL)
     record_at = command_at(closed, RECORD_PASSES_CALL)
     guard_at = closed.find(VERIFY_SERVED_ID_REQUIRED)
-    guard_exit = closed.find("exit 1", guard_at) if guard_at >= 0 else -1
-    if not served_at < guard_at < guard_exit < record_at:
+    guard_body = branch_body(closed, VERIFY_SERVED_ID_REQUIRED) or ""
+    guard_end = guard_at + len(guard_body) if guard_at >= 0 else -1
+    if not (
+        served_at < guard_at < guard_end <= record_at and "exit 1" in guard_body
+    ):
         return fail(
-            f"{label}: the closer does not stop with a non-zero status when it cannot "
-            "download both served assets, so it can leave or close an alert without "
-            "knowing what is served"
+            f"{label}: the closer does not stop with a non-zero status inside the "
+            "missing-identity branch before it records a pass, so it can leave or close "
+            "an alert without knowing what is served"
         )
     if (
         'result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS"' not in closed
@@ -3682,6 +3719,26 @@ def check_verify_report(label, data):
         return fail(f"{label}: the shared alert reconciliation does not include the pass marker")
     if VERIFY_READ_FAILURE not in before or VERIFY_NEWER_FAILURE not in before:
         return fail(f"{label}: the shared alert reconciliation does not compare a newer failure before closing")
+    if not (
+        0 <= before.find(VERIFY_PENDING_NUMBER) < before.find("gh issue list")
+        and VERIFY_RECORD_PENDING in before
+    ):
+        return fail(
+            f"{label}: the shared alert reconciliation does not resume a recorded pending "
+            "alert or record the alert as pending before closing it"
+        )
+    if VERIFY_CLEAR_PENDING not in after:
+        return fail(
+            f"{label}: the shared alert reconciliation does not clear the pending record "
+            "after the recheck and any required reopen"
+        )
+    if not (
+        0 <= after.find("gh issue reopen") < after.find("return 2") < after.find(VERIFY_CLEAR_PENDING)
+    ):
+        return fail(
+            f"{label}: the shared alert reconciliation does not restore the alert and "
+            "return a non-zero status when the post-close asset recheck is inconclusive"
+        )
     pre_else = branch_else_body(helper, VERIFY_NEWER_FAILURE) or ""
     if "gh issue close" not in pre_else:
         return fail(f"{label}: the shared alert reconciliation does not close only when no failure is current")
@@ -4846,14 +4903,23 @@ def argument_value(script, argument):
     return ""
 
 
+WRITE_TARGET = re.compile(
+    r"(?:(?<![\w-])tee(?:\s+-a)?\s+|>>?\s*)([\"']?)([^\s\"'|;&]+)\1"
+)
+
+
 def writes_path(script, path):
-    """Whether a shell script writes to `path` through tee or a redirect."""
-    quoted = r"[\"']?" + re.escape(path) + r"[\"']?"
+    """Whether a shell script writes to `path` through tee or a redirect.
+
+    The whole shell argument is compared with `path`, so a suffixed name such as
+    `dispatcher-watch.log.tmp` is not accepted as a write to `dispatcher-watch.log`.
+    """
     for line in script.splitlines():
         if line.lstrip().startswith("#"):
             continue
-        if re.search(r"(?:\btee(?:\s+-a)?\s+|>>?\s*)" + quoted, line):
-            return True
+        for match in WRITE_TARGET.finditer(line):
+            if match.group(2) == path:
+                return True
     return False
 
 
@@ -4993,12 +5059,11 @@ past 65,536 characters is refused with a 422 that files nothing.
     the three audits here, whose comment per failing run would bury the set the issue is
     trying to show, and `comment` stays an accepted form for an audit that has to keep
     each run's own words. Each audit must carry its own form and none of the other, so
-    neither drifts into the other's way of writing without a case saying so. An audit that
-    declares `body_compare` is held further: its step reads the findings the body quotes
-    and the open body's own, and replaces the body only when the two differ, so a set that
-    did not change writes nothing at all. The replacement has to sit inside the branch
-    that comparison opens, since a step can keep the comparison, leave its branch empty
-    and write beside it.
+    neither drifts into the other's way of writing without a case saying so. A body
+    reporter must replace the body on every newer failure, even when the findings match:
+    the opening line names the run that wrote it, and the closer reads that run id, so a
+    comparison that skips the edit leaves an older run id in the body and lets a delayed
+    passing run close the issue over a newer failure.
 
     Either way the body has to be written before it is posted, and the rule holds that
     on its own: every `--body-file` the reporter hands `gh` must name a file the same
@@ -5174,48 +5239,17 @@ past 65,536 characters is refused with a 422 that files nothing.
     ):
         return
 
-    # A replaced body names the findings this run read, and a step that always replaces it
-    # rewrites the issue on every failing run even when nothing changed: the opening line
-    # carries the run's own URL, so the same set is written again every night. The audit's
-    # entry asks for that comparison with `body_compare`, and the step is held to reading
-    # the quoted lines of both bodies and replacing the one only when they differ, which is
-    # what keeps one issue per set rather than one comment per run.
-    if audit.get("body_compare"):
-        for line, missing, cost in (
-            (
-                ISSUE_FINDINGS_LINE,
-                "never reads the findings its body quotes",
-                "so it cannot tell a body that already names them from one that does not",
-            ),
-            (
-                ISSUE_BODY_READ,
-                "never reads the open issue's own quoted lines",
-                "so it has nothing to compare the findings it just composed against",
-            ),
-            (
-                ISSUE_OPEN_BODY,
-                "never pulls the quoted lines out of the open body",
-                "so it cannot compare the findings it just composed against the open ones",
-            ),
-            (
-                ISSUE_BODY_DIFFERS,
-                "never compares the two before it rewrites the body",
-                "so every failing run edits the issue even when the set of findings is "
-                "the same",
-            ),
-        ):
-            if line not in script:
-                fail(f"{label}: the failure report {missing}, {cost}")
-        # Holding the three fragments in place is not enough: a step can keep the
-        # comparison with an empty branch and run the edit on the next line, which passes
-        # every case that only deletes a fragment while a matching set still writes. What
-        # a repeated set must not do is write, so the edit sits inside that branch.
-        comparison = branch_body(script, ISSUE_BODY_DIFFERS)
-        if comparison is not None and f"issue {refresh}" not in comparison:
-            fail(
-                f"{label}: the failure report runs `gh issue {refresh}` outside the "
-                "comparison, so a run whose findings match the open body rewrites it anyway"
-            )
+    # A replaced body names the run that wrote it, and the closer reads that run id to
+    # decide whether a newer failure arrived. A comparison that skips the edit when the
+    # findings match leaves the older run id in the body, so a delayed passing run can
+    # close the issue over a newer failure. The body must be replaced on every newer
+    # failure, even when the findings are the same.
+    if ISSUE_BODY_DIFFERS in script or ISSUE_FINDINGS_LINE in script:
+        fail(
+            f"{label}: the failure report skips the body update when the findings match, "
+            "so the body keeps an older run id and a delayed passing run can close the "
+            "issue over a newer failure"
+        )
 
     # An issue that outlives its fault is worse than no issue: it reads as a current
     # failure every time someone looks at the list, so a passing run must close it.
@@ -6296,7 +6330,11 @@ past 65,536 characters is refused with a 422 that files nothing.
                     f"{label}: {who} runs `{edit_form}` outside the branch that keeps a "
                     "newer report, so a delayed older run overwrites the newer run's report"
                 )
-        first_edit = edit_steps[0]["script"] if edit_steps else guarded[0]["script"]
+    # Every audit's issue steps must take turns: a pass closer can read the issue and
+    # close it while a newer failure is reporting, and a reporter can read the open body
+    # before another edits it. The group is shared and retains pending runs.
+    if newest:
+        reporter_script = guarded[0]["script"]
         job = next(
             (
                 item
@@ -6304,7 +6342,7 @@ past 65,536 characters is refused with a 422 that files nothing.
                 if isinstance(item, dict)
                 and any(
                     isinstance(step, dict)
-                    and str(step.get("run") or "") == first_edit
+                    and str(step.get("run") or "") == reporter_script
                     for step in item.get("steps") or []
                 )
             ),

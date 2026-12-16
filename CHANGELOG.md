@@ -269,6 +269,17 @@ entries have been removed. The first version in this repository is `1.0.0`.
   reads as far from the bound as one past it does.
 
 ### Fixed
+- `.github/workflows/verify-release.yml` now clears an untimestamped failure (order `0`)
+  when a later pass on the same served pair has a greater run id, carries each failed
+  platform's asset identity into the comparison and stored markers, and suppresses a
+  failure on a replaced asset pair once the served pair has passed. The closer records the
+  alert as pending reconciliation before closing, resumes it on retry even when closed, and
+  clears the record only after the post-close asset recheck and any required reopen
+  succeed; an inconclusive recheck reopens the alert and fails the run. The ruleset and
+  verify-release audits now replace the issue body on every newer failure, and the
+  key-drift audit serialises its issue updates. `Tools/check-workflows.py` and
+  `Tools/test_check_workflows.py` cover each rule, including the missing-identity exit
+  guard, the whole dispatcher log filename, and the fake download directory.
 - `.github/workflows/verify-release.yml` now reports and closes a tag's issue in a
   serialised `report` job keyed on the release tag, so the failure reporter and passing
   closer cannot race into a duplicate alert. Each report carries a hidden marker with the

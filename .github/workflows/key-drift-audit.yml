@@ -79,8 +79,14 @@ jobs:
       # onto the issue that finding is reported in. So a drill files under a title of its
       # own, chosen in the step below before it looks the issue up.
       AUDIT_DRILL_ISSUE: 'Workflow key audit: a drill of the audit issue steps (nothing was judged)'
-    # No concurrency group: a dispatch and a scheduled run are not two attempts at one
-    # commit, and neither cancels the other.
+    # One issue is written by every failing run and closed by a passing one, so
+    # overlapping runs take turns. `queue: max` keeps every pending audit instead of
+    # letting a later trigger replace one while it waits, and the run id checked in the
+    # closer still decides whether a newer report arrived.
+    concurrency:
+      group: key-drift-audit-issue
+      cancel-in-progress: false
+      queue: max
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

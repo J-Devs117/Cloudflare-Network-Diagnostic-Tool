@@ -413,7 +413,15 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   red is filed as one issue from the `report` job, which waits on both with `if:
   always()`: the tag, both assets with their sizes, the digest the served archive hashes
   to against the one `SHA256SUMS` records, and which job was red, so the finding is in the
-  issue rather than in a log. A later verification of the same tag closes it. Each step
+  issue rather than in a log. A later verification of the same tag closes it when
+  per-platform completion markers in the issue body and bot comments show no current
+  failure, using passes that match the served assets; a mixed run can reconcile an alert
+  when stored passes cover the remaining failures. An untimestamped failure is cleared only
+  by a later pass on the same served pair with a greater run id, and a failure on a
+  replaced asset pair is suppressed once the served pair has passed. The closer records the
+  alert as pending reconciliation before closing, resumes it on retry even when closed, and
+  clears the record only after the post-close asset recheck and any required reopen
+  succeed; an inconclusive recheck reopens the alert and fails the run. Each step
   reads the conclusions in `needs.<job>.result` rather than `failure()` and `success()`,
   which report the report job's own status and are green under `always()` — a drill
   against a published tag found the filing step skipped on the run it exists for.

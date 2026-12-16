@@ -252,10 +252,7 @@ jobs:
           # that wrote it. A newer failing run replaces the body, even when its findings
           # are the same, so the closer reads the run the opening sentence names; an older
           # run that finishes late leaves the newer body alone. Comments are not read, so a
-          # participant cannot veto an update or a close. The quoted lines are still
-          # compared, so an unchanged set by a newer run stays one issue with no comment
-          # per run.
-          findings=$(sed -n 's/^    //p' ruleset-audit-issue.md)
+          # participant cannot veto an update or a close.
           run_id=${{ github.run_id }}
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"app/github-actions\") | .number" | head -1)
           if [ -z "$number" ]; then
@@ -266,10 +263,7 @@ jobs:
             if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
               printf 'run %s already wrote issue #%s, newer than this run %s, so the body stays\n' "$reported" "$number" "$run_id"
             else
-              open=$(printf '%s\n' "$body" | sed -n 's/^    //p')
-              if [ "$open" != "$findings" ]; then
-                gh issue edit "$number" --body-file ruleset-audit-issue.md
-              fi
+              gh issue edit "$number" --body-file ruleset-audit-issue.md
             fi
           fi
 

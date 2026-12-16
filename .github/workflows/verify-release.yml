@@ -307,6 +307,8 @@ jobs:
 
         # Re-download the pair after a decision point so the report never trusts a
         # snapshot the publisher can replace between reading pass history and acting.
+        # 0: the served pair is unchanged; 1: it changed; 2: the recheck could not read
+        # the pair, so the answer is inconclusive rather than a verified mismatch.
         served_assets_unchanged() {
           local dir='dist/recheck' id=''
           rm -rf "$dir"
@@ -315,10 +317,13 @@ jobs:
               --pattern mcp-installer-pack.tar.gz \
               --pattern SHA256SUMS \
               --dir "$dir" >/dev/null 2>&1; then
-            return 1
+            return 2
           fi
           id=$(asset_id_in "$dir")
-          [ -n "$id" ] && [ "$id" = "$served_id" ]
+          if [ -z "$id" ]; then
+            return 2
+          fi
+          [ "$id" = "$served_id" ] || return 1
         }
 
         result_marker() {
@@ -327,23 +332,39 @@ jobs:
         }
 
         latest_order() {
-          local orders
-          orders=$(awk -v result="result=$1" -v tag="tag=$tag_key" -v platform="platform=$2" '
-            /^<!-- / && $1 == "<!--" && $2 == "verify-release" && $3 == result && $4 == tag &&
-            ($5 == platform || (result == "result=failure" && $5 ~ /^order=[0-9]+$/)) {
-              field = ($5 == platform ? $6 : $5)
-              if (field ~ /^order=[0-9]+$/ && $NF == "-->") {
-                sub(/^order=/, "", field)
-                print field
-              }
-            }')
-          # An untimestamped failure (order 0) can be newer than every recorded pass,
-          # so it stays uncertain and cannot be covered by any pass.
-          if printf '%s\n' "$orders" | grep -qx '0'; then
-            printf 'unknown'
-            return 0
+          local result=$1 platform=$2 pass_order='' pass_run=''
+          if [ "$platform" = linux ]; then
+            pass_order=$covering_linux_pass
+            pass_run=$covering_linux_pass_run
+          else
+            pass_order=$covering_windows_pass
+            pass_run=$covering_windows_pass_run
           fi
-          printf '%s\n' "$orders" | sort -n | tail -1
+          awk -v result="result=$result" -v tag="tag=$tag_key" -v platform="platform=$platform" \
+              -v served="$served_id" -v pass_order="$pass_order" -v pass_run="$pass_run" '
+            /^<!-- / && $1 == "<!--" && $2 == "verify-release" && $3 == result && $4 == tag &&
+            ($5 == platform || (result == "result=failure" && $5 ~ /^order=[0-9]+$/)) && $NF == "-->" {
+              order = ""; assets = ""; run = ""
+              for (i = 1; i <= NF; i++) {
+                if ($i ~ /^order=/) { order = $i; sub(/^order=/, "", order) }
+                if ($i ~ /^assets=/) { assets = $i; sub(/^assets=/, "", assets) }
+                if ($i ~ /^run=/) { run = $i; sub(/^run=/, "", run) }
+              }
+              if (order !~ /^[0-9]+$/) next
+              current = 1
+              if (assets != "" && served != "" && assets != served && pass_order != "") {
+                # The failure checked a pair that has since been replaced by a pair
+                # that passed, so it does not describe the served pair.
+                current = 0
+              } else if (order == 0) {
+                # An untimestamped failure is superseded only by a later pass on the
+                # same served pair; run ids grow, so a higher pass run id is later.
+                if (run != "" && pass_run != "" && pass_run + 0 > run + 0) current = 0
+              } else if (assets == "" || assets == served) {
+                if (pass_order != "" && order + 0 <= pass_order + 0) current = 0
+              }
+              if (current) print order
+            }' | sort -n | tail -1
         }
 
         latest_matching_pass() {
@@ -357,6 +378,20 @@ jobs:
                 if ($i ~ /^assets=/) { assets = $i; sub(/^assets=/, "", assets) }
               }
               if (order ~ /^[0-9]+$/ && assets == wanted) print order
+            }' | sort -n | tail -1
+        }
+
+        latest_matching_pass_run() {
+          awk -v tag="tag=$tag_key" -v platform="platform=$1" -v wanted="$served_id" '
+            /^<!-- / && $1 == "<!--" && $2 == "verify-release" && $3 == "result=pass" &&
+            $4 == tag && $5 == platform && $NF == "-->" {
+              order = ""; assets = ""; run = ""
+              for (i = 1; i <= NF; i++) {
+                if ($i ~ /^order=/) { order = $i; sub(/^order=/, "", order) }
+                if ($i ~ /^assets=/) { assets = $i; sub(/^assets=/, "", assets) }
+                if ($i ~ /^run=/) { run = $i; sub(/^run=/, "", run) }
+              }
+              if (order ~ /^[0-9]+$/ && assets == wanted && run ~ /^[0-9]+$/) print run
             }' | sort -n | tail -1
         }
 
@@ -382,12 +417,16 @@ jobs:
             {
               printf '%s\n' "$journal_body"
               if [ "$VERIFY_RESULT" = success ] && [ -n "$VERIFY_ORDER" ] && [ -n "$VERIFY_ASSETS" ]; then
-                result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS"
+                result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS" "$run_id"
               fi
               if [ "$VERIFY_WINDOWS_RESULT" = success ] && [ -n "$VERIFY_WINDOWS_ORDER" ] && [ -n "$VERIFY_WINDOWS_ASSETS" ]; then
-                result_marker pass windows "$VERIFY_WINDOWS_ORDER" "$VERIFY_WINDOWS_ASSETS"
+                result_marker pass windows "$VERIFY_WINDOWS_ORDER" "$VERIFY_WINDOWS_ASSETS" "$run_id"
               fi
             } | awk -v tag="tag=$tag_key" '
+              /^<!-- / && $1 == "<!--" && $2 == "verify-release" && $3 == "pending-reconcile" && $4 == tag && $NF == "-->" {
+                pending[++pcount]=$0
+                next
+              }
               /^<!-- / && $1 == "<!--" && $2 == "verify-release" && $3 == "result=pass" && $4 == tag && $NF == "-->" {
                 platform=""; order=""; assets=""
                 for (i = 1; i <= NF; i++) {
@@ -404,10 +443,11 @@ jobs:
                 }
               }
               END {
-                if (count == 0) exit
+                if (count == 0 && pcount == 0) exit
                 print "Latest successful release verification on each platform."
                 print ""
                 for (i = 1; i <= count; i++) print best[keys[i]]
+                for (i = 1; i <= pcount; i++) print pending[i]
               }'
           )
           if [ -z "$body" ]; then
@@ -437,55 +477,167 @@ jobs:
         refresh_covering_passes() {
           covering_linux_pass=''
           covering_windows_pass=''
-          if [ "$history_unknown" = true ] || [ "$unjudged_failure" = true ] || [ -z "$served_id" ]; then
+          covering_linux_pass_run=''
+          covering_windows_pass_run=''
+          if [ "$history_unknown" = true ] || [ -z "$served_id" ]; then
             return 0
           fi
           covering_linux_pass=$(printf '%s\n' "$journal_body" | latest_matching_pass linux)
           covering_windows_pass=$(printf '%s\n' "$journal_body" | latest_matching_pass windows)
+          covering_linux_pass_run=$(printf '%s\n' "$journal_body" | latest_matching_pass_run linux)
+          covering_windows_pass_run=$(printf '%s\n' "$journal_body" | latest_matching_pass_run windows)
+        }
+
+        failure_order_is_current() {
+          local order=$1 assets=$2 run=$3 pass_order=$4 pass_run=$5
+          if [ -z "$order" ]; then
+            return 1
+          fi
+          if [ -n "$assets" ] && [ -n "$served_id" ] && [ "$assets" != "$served_id" ] && [ -n "$pass_order" ]; then
+            return 1
+          fi
+          if [ "$order" = 0 ]; then
+            if [ -n "$run" ] && [ -n "$pass_run" ] && [ "$pass_run" -gt "$run" ]; then
+              return 1
+            fi
+            return 0
+          fi
+          if [ -z "$assets" ] || [ "$assets" = "$served_id" ]; then
+            if [ -n "$pass_order" ] && [ "$order" -le "$pass_order" ]; then
+              return 1
+            fi
+          fi
+          return 0
         }
 
         failure_is_current() {
-          { [ "$linux_failure" = unknown ] || { [ -n "$linux_failure" ] && [ "$linux_failure" -gt "${covering_linux_pass:--1}" ]; }; } ||
-            { [ "$windows_failure" = unknown ] || { [ -n "$windows_failure" ] && [ "$windows_failure" -gt "${covering_windows_pass:--1}" ]; }; }
+          [ -n "$linux_failure" ] || [ -n "$windows_failure" ]
         }
 
         issue_has_current_failure() {
-          local issue_body issue_comments results linux_failure windows_failure
+          local issue_body issue_comments results
           local linux_pass windows_pass covering_linux_pass covering_windows_pass
+          local linux_pass_run windows_pass_run covering_linux_pass_run covering_windows_pass_run
           issue_body=$(gh issue view "$number" --json body --jq '.body') || return 1
           issue_comments=$(gh api --paginate "repos/$GH_REPO/issues/$number/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions") | .body') || return 1
           results=$(printf '%s\n%s\n' "$issue_body" "$issue_comments")
           linux_pass=''
           windows_pass=''
+          linux_pass_run=''
+          windows_pass_run=''
           if [ -n "$served_id" ]; then
             linux_pass=$( { printf '%s\n' "$journal_body" | latest_matching_pass linux; printf '%s\n' "$results" | latest_matching_pass linux; } | sort -n | tail -1 )
             windows_pass=$( { printf '%s\n' "$journal_body" | latest_matching_pass windows; printf '%s\n' "$results" | latest_matching_pass windows; } | sort -n | tail -1 )
+            linux_pass_run=$( { printf '%s\n' "$journal_body" | latest_matching_pass_run linux; printf '%s\n' "$results" | latest_matching_pass_run linux; } | sort -n | tail -1 )
+            windows_pass_run=$( { printf '%s\n' "$journal_body" | latest_matching_pass_run windows; printf '%s\n' "$results" | latest_matching_pass_run windows; } | sort -n | tail -1 )
           fi
           covering_linux_pass=$linux_pass
           covering_windows_pass=$windows_pass
+          covering_linux_pass_run=$linux_pass_run
+          covering_windows_pass_run=$windows_pass_run
           linux_failure=$(latest_order failure linux <<< "$results")
           windows_failure=$(latest_order failure windows <<< "$results")
           # An API error must abort the report, rather than look like no current failure.
           if failure_is_current; then current_failure=true; else current_failure=false; fi
         }
 
+        pending_reconcile_number() {
+          printf '%s\n' "$journal_body" | awk -v tag="tag=$tag_key" '
+            /^<!-- / && $1 == "<!--" && $2 == "verify-release" && $3 == "pending-reconcile" && $4 == tag && $NF == "-->" {
+              for (i = 1; i <= NF; i++) {
+                if ($i ~ /^issue=/) { issue = $i; sub(/^issue=/, "", issue) }
+              }
+              if (issue ~ /^[0-9]+$/) print issue
+            }' | tail -1
+        }
+
+        record_pending_reconcile() {
+          local number=$1 body marker
+          marker=$(printf '<!-- verify-release pending-reconcile tag=%s issue=%s run=%s -->' "$tag_key" "$number" "$run_id")
+          if [ -z "$journal_number" ]; then
+            journal_number=$(gh api "repos/$GH_REPO/issues" -f title="$journal" -f body="$marker" --jq .number) || return 1
+            journal_body=$marker
+            journal_state=OPEN
+            return 0
+          fi
+          body=$(printf '%s\n' "$journal_body" | awk -v tag="tag=$tag_key" '
+            /^<!-- / && $1 == "<!--" && $2 == "verify-release" && $3 == "pending-reconcile" && $4 == tag && $NF == "-->" { next }
+            { print }
+          ')
+          if [ -n "$body" ]; then
+            body="$body"$'\n'"$marker"
+          else
+            body=$marker
+          fi
+          gh api --method PATCH "repos/$GH_REPO/issues/$journal_number" -f body="$body" --silent || return 1
+          journal_body=$body
+        }
+
+        clear_pending_reconcile() {
+          local body
+          [ -n "$journal_number" ] || return 0
+          body=$(printf '%s\n' "$journal_body" | awk -v tag="tag=$tag_key" '
+            /^<!-- / && $1 == "<!--" && $2 == "verify-release" && $3 == "pending-reconcile" && $4 == tag && $NF == "-->" { next }
+            { print }
+          ')
+          if [ "$body" = "$journal_body" ]; then
+            return 0
+          fi
+          gh api --method PATCH "repos/$GH_REPO/issues/$journal_number" -f body="$body" --silent || return 1
+          journal_body=$body
+        }
+
+        recheck_served_assets_for_report() {
+          local status=0
+          served_assets_unchanged || status=$?
+          if [ "$status" = 2 ]; then
+            printf '::warning::could not re-check the served assets for %s while reporting; the recheck is inconclusive, so this failure is not suppressed\n' "$RELEASE_TAG" >&2
+            history_unknown=true
+          elif [ "$status" = 1 ]; then
+            printf '::warning::served assets for %s changed while reporting; not suppressing this failure\n' "$RELEASE_TAG" >&2
+            history_unknown=true
+          fi
+          return "$status"
+        }
+
         reconcile_alert() {
-          local issue_title number state assets_changed
+          local issue_title number state assets_changed recheck_status pending_number
           issue_title=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == $issue_title and .author.login == \"app/github-actions\") | .number" | head -1)
+          pending_number=$(pending_reconcile_number)
+          if [ -n "$pending_number" ]; then
+            number=$pending_number
+          else
+            number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == $issue_title and .author.login == \"app/github-actions\") | .number" | head -1)
+          fi
           if [ -n "$number" ]; then
             issue_has_current_failure
-            if [ "$current_failure" = true ]; then
+            if failure_is_current; then
+              if [ -n "$pending_number" ]; then
+                state=$(gh issue view "$number" --json state --jq '.state')
+                if [ "$state" = 'CLOSED' ]; then
+                  gh issue reopen "$number" --comment "A newer verification failure for $RELEASE_TAG keeps this issue open."
+                fi
+                clear_pending_reconcile
+              fi
               printf 'A newer verification failure for %s keeps issue #%s open.\n' "$RELEASE_TAG" "$number"
             else
-              gh issue close "$number" --comment "Verification results for $RELEASE_TAG now show no current failure as of run $run_url. The next failure opens a fresh alert."$'\n\n'"$marker"
+              state=$(gh issue view "$number" --json state --jq '.state')
+              if [ "$state" = 'OPEN' ]; then
+                if [ -z "$pending_number" ]; then
+                  record_pending_reconcile "$number" || return 1
+                  pending_number=$number
+                fi
+                gh issue close "$number" --comment "Verification results for $RELEASE_TAG now show no current failure as of run $run_url. The next failure opens a fresh alert."$'\n\n'"$marker"
+              fi
               read_passes || return 1
               assets_changed=false
-              if ! served_assets_unchanged; then
+              recheck_status=0
+              served_assets_unchanged || recheck_status=$?
+              if [ "$recheck_status" != 0 ]; then
                 assets_changed=true
               fi
               issue_has_current_failure
-              if [ "$current_failure" = true ]; then
+              if failure_is_current; then
                 state=$(gh issue view "$number" --json state --jq '.state')
                 if [ "$state" = 'CLOSED' ]; then
                   gh issue reopen "$number" --comment "A newer verification failure for $RELEASE_TAG keeps this issue open."
@@ -493,9 +645,18 @@ jobs:
               elif [ "$assets_changed" = true ]; then
                 state=$(gh issue view "$number" --json state --jq '.state')
                 if [ "$state" = 'CLOSED' ]; then
-                  gh issue reopen "$number" --comment "The served assets for $RELEASE_TAG changed after verification closed this alert, so it stays open."
+                  if [ "$recheck_status" = 2 ]; then
+                    gh issue reopen "$number" --comment "The served assets for $RELEASE_TAG could not be re-checked after verification closed this alert, so it stays open."
+                  else
+                    gh issue reopen "$number" --comment "The served assets for $RELEASE_TAG changed after verification closed this alert, so it stays open."
+                  fi
                 fi
               fi
+              if [ "$recheck_status" = 2 ]; then
+                printf '::error::could not re-check the served assets for %s after closing issue #%s; the recheck is inconclusive, so the alert was restored and this run must be retried\n' "$RELEASE_TAG" "$number" >&2
+                return 2
+              fi
+              clear_pending_reconcile
             fi
           fi
         }
@@ -523,6 +684,9 @@ jobs:
           set -o errexit
           # Functions loaded from VERIFY_STATE read and write these values in the shell.
           export archive actual history_unknown unjudged_failure served_id marker run_url
+          export covering_linux_pass covering_windows_pass covering_linux_pass_run covering_windows_pass_run
+          export linux_failure windows_failure linux_failure_assets windows_failure_assets current_failure
+          export journal_body journal_number journal_state tag_key
           # The issue lookup below pipes `gh` into `head`, and a pipeline reports the status
           # of its last command: without pipefail a failed lookup reads as "no issue", so
           # this step would file a second issue instead of commenting on the open one.
@@ -542,7 +706,10 @@ jobs:
           unjudged_failure=false
           linux_failure=''
           windows_failure=''
+          linux_failure_assets=''
+          windows_failure_assets=''
           if [ "$VERIFY_RESULT" = failure ]; then
+            linux_failure_assets=$VERIFY_ASSETS
             if [ -n "$VERIFY_ORDER" ]; then
               linux_failure=$VERIFY_ORDER
             else
@@ -551,6 +718,7 @@ jobs:
             fi
           fi
           if [ "$VERIFY_WINDOWS_RESULT" = failure ]; then
+            windows_failure_assets=$VERIFY_WINDOWS_ASSETS
             if [ -n "$VERIFY_WINDOWS_ORDER" ]; then
               windows_failure=$VERIFY_WINDOWS_ORDER
             else
@@ -558,6 +726,8 @@ jobs:
               unjudged_failure=true
             fi
           fi
+          linux_failure_raw=$linux_failure
+          windows_failure_raw=$windows_failure
           # The same two assets the verifier reads, downloaded again: the issue names what
           # the release actually serves rather than what it was meant to. A failed download
           # is the finding, not a reason to file nothing, so its output is kept and the
@@ -579,20 +749,28 @@ jobs:
             if [ "$VERIFY_WINDOWS_RESULT" = success ] && [ -n "$VERIFY_WINDOWS_ORDER" ]; then result_marker pass windows "$VERIFY_WINDOWS_ORDER" "$VERIFY_WINDOWS_ASSETS" "$run_id"; fi
           )
           refresh_covering_passes
+          if [ -n "$linux_failure" ] && ! failure_order_is_current "$linux_failure" "$linux_failure_assets" "$run_id" "$covering_linux_pass" "$covering_linux_pass_run"; then
+            linux_failure=''
+          fi
+          if [ -n "$windows_failure" ] && ! failure_order_is_current "$windows_failure" "$windows_failure_assets" "$run_id" "$covering_windows_pass" "$covering_windows_pass_run"; then
+            windows_failure=''
+          fi
           if ! failure_is_current; then
-            if served_assets_unchanged; then
+            recheck_status=0
+            recheck_served_assets_for_report || recheck_status=$?
+            if [ "$recheck_status" = 0 ]; then
               printf 'A newer pass already covers each failed platform for %s.\n' "$RELEASE_TAG"
               marker=$pass_marker
               reconcile_alert
               exit 0
             fi
-            printf '::warning::served assets for %s changed while reporting; not suppressing this failure\n' "$RELEASE_TAG" >&2
-            history_unknown=true
+            linux_failure=$linux_failure_raw
+            windows_failure=$windows_failure_raw
             refresh_covering_passes
           fi
           failure_marker=$(
-            if [ -n "$linux_failure" ]; then result_marker failure linux "$linux_failure" "" "$run_id"; fi
-            if [ -n "$windows_failure" ]; then result_marker failure windows "$windows_failure" "" "$run_id"; fi
+            if [ -n "$linux_failure" ]; then result_marker failure linux "$linux_failure" "$linux_failure_assets" "$run_id"; fi
+            if [ -n "$windows_failure" ]; then result_marker failure windows "$windows_failure" "$windows_failure_assets" "$run_id"; fi
           )
           marker=$failure_marker
           if [ -n "$pass_marker" ]; then
@@ -681,10 +859,7 @@ jobs:
               if ! read_passes; then
                 history_unknown=true
               fi
-              if ! served_assets_unchanged; then
-                printf '::warning::served assets for %s changed while reporting; not suppressing this failure\n' "$RELEASE_TAG" >&2
-                history_unknown=true
-              fi
+              recheck_served_assets_for_report || true
               refresh_covering_passes
               if failure_is_current; then
                 gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md
@@ -694,10 +869,7 @@ jobs:
             if ! read_passes; then
               history_unknown=true
             fi
-            if ! served_assets_unchanged; then
-              printf '::warning::served assets for %s changed while reporting; not suppressing this failure\n' "$RELEASE_TAG" >&2
-              history_unknown=true
-            fi
+            recheck_served_assets_for_report || true
             refresh_covering_passes
             if failure_is_current; then
               gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md
@@ -722,6 +894,8 @@ jobs:
           set -o errexit
           # Functions loaded from VERIFY_STATE read these values from the shell.
           export served_id marker run_url
+          export covering_linux_pass covering_windows_pass covering_linux_pass_run covering_windows_pass_run
+          export linux_failure windows_failure current_failure journal_body journal_number journal_state tag_key
           # `head` is the last command of the pipeline, so on its own it decides its status:
           # a refused lookup would look like "no issue open", and the issue would stay open
           # over a release that verifies again.
