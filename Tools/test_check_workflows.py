@@ -6743,7 +6743,11 @@ class AlertRegisterRule(unittest.TestCase):
 
 
 class CheckmarxScanRule(unittest.TestCase):
-    """A skipped Checkmarx scan must never leave the `build` check passing."""
+    """A skipped Checkmarx scan must never leave the `build` check passing.
+
+    The scan job also must not hold security-events write; the separate upload job
+    receives the report as an artifact and holds that permission alone.
+    """
 
     def setUp(self):
         check_workflows.problems.clear()
@@ -6786,16 +6790,53 @@ class CheckmarxScanRule(unittest.TestCase):
                 "build": {
                     "needs": "preflight",
                     "if": "needs.preflight.outputs.ready == 'true'",
+                    "permissions": {"contents": "read"},
                     "runs-on": "ubuntu-latest",
                     "timeout-minutes": 30,
                     "steps": [
+                        {
+                            "name": "Checkout repository",
+                            "uses": "actions/checkout@" + SHA,
+                        },
                         {
                             "name": "Checkmarx One scan",
                             "uses": "checkmarx/ast-github-action@" + SHA,
                         },
                         {
+                            "name": "Save SARIF report",
+                            "if": "${{ !cancelled() }}",
+                            "uses": "actions/upload-artifact@" + SHA,
+                            "with": {
+                                "name": "checkmarx-sarif",
+                                "path": "cx_result.sarif",
+                                "if-no-files-found": "error",
+                            },
+                        },
+                    ],
+                },
+                "upload": {
+                    "needs": "build",
+                    "if": (
+                        "${{ always() && (needs.build.result == 'success' || "
+                        "needs.build.result == 'failure') }}"
+                    ),
+                    "permissions": {
+                        "actions": "read",
+                        "contents": "read",
+                        "security-events": "write",
+                    },
+                    "runs-on": "ubuntu-latest",
+                    "timeout-minutes": 10,
+                    "steps": [
+                        {
+                            "name": "Download SARIF report",
+                            "uses": "actions/download-artifact@" + SHA,
+                            "with": {"name": "checkmarx-sarif"},
+                        },
+                        {
                             "name": "Upload SARIF file",
                             "uses": "github/codeql-action/upload-sarif@" + SHA,
+                            "with": {"sarif_file": "cx_result.sarif"},
                         },
                     ],
                 },
@@ -6819,37 +6860,84 @@ class CheckmarxScanRule(unittest.TestCase):
         ]
         self.assert_fails(data, "has no checkmarx/ast-github-action step")
 
+    def test_missing_upload_job_fails(self):
+        data = self.workflow()
+        del data["jobs"]["upload"]
+        self.assert_fails(data, "has no 'upload' job")
+
     def test_missing_sarif_upload_fails(self):
+        data = self.workflow()
+        data["jobs"]["upload"]["steps"] = [
+            step
+            for step in data["jobs"]["upload"]["steps"]
+            if "github/codeql-action/upload-sarif" not in step.get("uses", "")
+        ]
+        self.assert_fails(
+            data,
+            "job 'upload' has no github/codeql-action/upload-sarif step",
+        )
+
+    def test_missing_artifact_step_fails(self):
         data = self.workflow()
         data["jobs"]["build"]["steps"] = [
             step
             for step in data["jobs"]["build"]["steps"]
-            if "github/codeql-action/upload-sarif" not in step.get("uses", "")
+            if "actions/upload-artifact" not in step.get("uses", "")
         ]
-        self.assert_fails(data, "has no github/codeql-action/upload-sarif step")
+        self.assert_fails(data, "has no actions/upload-artifact step")
 
     def test_disabled_scan_step_fails(self):
         data = self.workflow()
-        data["jobs"]["build"]["steps"][0]["if"] = False
+        data["jobs"]["build"]["steps"][1]["if"] = False
         self.assert_fails(
             data,
             "the Checkmarx scan step in job 'build' is conditional",
         )
 
-    def test_disabled_sarif_upload_step_fails(self):
+    def test_artifact_step_that_skips_a_failed_scan_fails(self):
         data = self.workflow()
-        data["jobs"]["build"]["steps"][1]["if"] = False
+        step = data["jobs"]["build"]["steps"][2]
+        step.pop("if")
         self.assert_fails(
             data,
-            "the SARIF upload step in job 'build' is conditional",
+            "the SARIF artifact step in job 'build' is not guarded by "
+            "if: '!cancelled()'",
         )
 
-    def test_upload_after_policy_failure_condition_passes(self):
+    def test_artifact_step_without_error_on_missing_report_fails(self):
         data = self.workflow()
-        data["jobs"]["build"]["steps"][1]["if"] = (
-            "${{ !cancelled() && hashFiles('cx_result.sarif') != '' }}"
+        data["jobs"]["build"]["steps"][2]["with"].pop("if-no-files-found")
+        self.assert_fails(
+            data,
+            "must save 'checkmarx-sarif' from 'cx_result.sarif' and fail when "
+            "the report is missing",
         )
+
+    def test_save_report_after_policy_failure_condition_passes(self):
+        data = self.workflow()
+        data["jobs"]["build"]["steps"][2]["if"] = "${{ !cancelled() }}"
         self.assertEqual(self.failures(data), [])
+
+    def test_disabled_sarif_upload_step_fails(self):
+        data = self.workflow()
+        data["jobs"]["upload"]["steps"][1]["if"] = False
+        self.assert_fails(
+            data,
+            "the SARIF upload step in job 'upload' is conditional",
+        )
+
+    def test_upload_step_in_the_scan_job_fails(self):
+        data = self.workflow()
+        data["jobs"]["build"]["steps"].append(
+            {
+                "name": "Upload SARIF file",
+                "uses": "github/codeql-action/upload-sarif@" + SHA,
+            }
+        )
+        self.assert_fails(
+            data,
+            "job 'build' runs github/codeql-action/upload-sarif",
+        )
 
     def test_missing_file_fails(self):
         problems = self.failures(None)
@@ -6865,6 +6953,55 @@ class CheckmarxScanRule(unittest.TestCase):
         data = self.workflow()
         del data["jobs"]["build"]
         self.assert_fails(data, "has no 'build' job")
+
+    def test_build_with_security_events_write_fails(self):
+        data = self.workflow()
+        data["jobs"]["build"]["permissions"]["security-events"] = "write"
+        self.assert_fails(
+            data,
+            "job 'build' holds security-events: write",
+        )
+
+    def test_build_without_its_own_permissions_fails(self):
+        data = self.workflow()
+        del data["jobs"]["build"]["permissions"]
+        self.assert_fails(
+            data,
+            "job 'build' does not set its own permissions",
+        )
+
+    def test_upload_without_security_events_write_fails(self):
+        data = self.workflow()
+        del data["jobs"]["upload"]["permissions"]["security-events"]
+        self.assert_fails(
+            data,
+            "job 'upload' does not hold security-events: write",
+        )
+
+    def test_upload_job_without_build_needs_fails(self):
+        data = self.workflow()
+        del data["jobs"]["upload"]["needs"]
+        self.assert_fails(data, "job 'upload' does not need 'build'")
+
+    def test_upload_job_gate_that_skips_a_failed_scan_fails(self):
+        data = self.workflow()
+        data["jobs"]["upload"]["if"] = "${{ success() }}"
+        self.assert_fails(
+            data,
+            "job 'upload' has if: 'success()'",
+        )
+
+    def test_upload_job_without_download_fails(self):
+        data = self.workflow()
+        data["jobs"]["upload"]["steps"] = [
+            step
+            for step in data["jobs"]["upload"]["steps"]
+            if "actions/download-artifact" not in step.get("uses", "")
+        ]
+        self.assert_fails(
+            data,
+            "job 'upload' has no actions/download-artifact step",
+        )
 
     def test_build_without_needs_fails(self):
         data = self.workflow()

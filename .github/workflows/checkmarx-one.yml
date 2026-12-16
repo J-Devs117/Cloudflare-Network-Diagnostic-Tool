@@ -1,7 +1,10 @@
 # Checkmarx One scan and SARIF upload for pull requests. The scan needs three
 # Actions secrets: CX_TENANT, CX_CLIENT_ID and CX_CLIENT_SECRET. When one is
-# absent, preflight publishes ready=false and the build job is skipped, so its
-# check does not pass.
+# absent, preflight publishes ready=false and the build and upload jobs are
+# skipped, so neither check passes.
+# Do not add `build` (or `upload`) to the required checks on main. GitHub can
+# count a skipped job as a passed required check, so a required `build` would
+# let a missing secret or an excluded pull request satisfy it without a scan.
 # Action and authentication docs:
 # https://checkmarx.com/resource/documents/en/34965-68702-checkmarx-one-github-actions.html
 
@@ -43,7 +46,7 @@ jobs:
           else
             echo "ready=false" >> "$GITHUB_OUTPUT"
             echo "The Checkmarx scan was skipped because one or more scan secrets are absent." >> "$GITHUB_STEP_SUMMARY"
-            echo "The build job is skipped too, so its check does not pass."
+            echo "The build and upload jobs are skipped too, so neither check passes." >> "$GITHUB_STEP_SUMMARY"
             echo "These Actions secrets are not set:"
             for name in CX_TENANT CX_CLIENT_ID CX_CLIENT_SECRET; do
               flag="${name}_SET"
@@ -55,14 +58,13 @@ jobs:
           fi
 
   # Runs only when all three scan secrets are present; otherwise GitHub marks
-  # this job skipped.
+  # this job skipped. This job holds no write permission: it scans and saves
+  # the report for the separate upload job.
   build:
     needs: preflight
     if: needs.preflight.outputs.ready == 'true'
     permissions:
       contents: read # for actions/checkout
-      security-events: write # for upload-sarif
-      actions: read # only required for a private repository by upload-sarif
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -79,10 +81,36 @@ jobs:
           cx_client_secret: ${{ secrets.CX_CLIENT_SECRET }}
           cx_tenant: ${{ secrets.CX_TENANT }}
           scan_params: --report-format sarif --output-path .
-      # A policy violation fails the scan after writing the report, so upload a report
-      # that exists even on failure without clearing the scan's failure.
+      # A policy violation fails the scan after writing the report, so save a
+      # report that exists even on failure; a missing report fails this step.
+      - name: Save SARIF report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checkmarx-sarif
+          path: cx_result.sarif
+          if-no-files-found: error
+
+  # Runs after a successful or failed scan, but not when the scan was skipped
+  # because its secrets are absent. This is the only job with security-events
+  # write, and it receives the report as an artifact.
+  upload:
+    name: Upload SARIF
+    needs: build
+    if: ${{ always() && (needs.build.result == 'success' || needs.build.result == 'failure') }}
+    permissions:
+      actions: read # only required for a private repository by upload-sarif
+      contents: read # for upload-sarif
+      security-events: write # for upload-sarif
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Download SARIF report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: checkmarx-sarif
       - name: Upload SARIF file
-        if: ${{ !cancelled() && hashFiles('cx_result.sarif') != '' }}
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: cx_result.sarif

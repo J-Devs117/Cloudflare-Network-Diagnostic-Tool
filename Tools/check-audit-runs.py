@@ -1835,6 +1835,37 @@ def base_is_current(repo, base, token=None, request=None):
     return tip is not None and tip["sha"] == base
 
 
+def workflow_blob_sha(repo, workflow, ref, token=None, request=None):
+    """The blob sha GitHub records for a workflow file at a ref, or None if unreadable.
+
+    The contents API's `sha` is the Git blob hash: equal hashes at two commits mean the
+    same file bytes, without decoding the base64 content. A missing file or an unreadable
+    answer is None, which refuses trust rather than assuming the workflow is unchanged.
+    """
+    body, problem = (request or ask)(contents_url(repo, workflow, ref), token)
+    if problem is not None or not isinstance(body, dict):
+        return None
+    if body.get("type") != "file":
+        return None
+    sha = body.get("sha")
+    return sha if isinstance(sha, str) and sha else None
+
+
+def pin_review_unchanged(repo, base, head, token=None, request=None):
+    """Whether the Pin review workflow is identical at the pull request base and head.
+
+    A pull request that modifies `pin-review.yml` runs its own copy of the workflow, so
+    the pin-check step and base marker it reports do not independently prove that the
+    trusted audit code ran. Only an unchanged workflow is trusted for the rollback
+    exception; any difference or unreadable answer refuses it.
+    """
+    base_sha = workflow_blob_sha(repo, PIN_REVIEW, base, token, request)
+    if base_sha is None:
+        return False
+    head_sha = workflow_blob_sha(repo, PIN_REVIEW, head, token, request)
+    return head_sha is not None and head_sha == base_sha
+
+
 def ask(url, token=None):
     """The parsed body, or None and why there is none.
 
@@ -1866,12 +1897,17 @@ def pin_review_checked(
     conclusion is the proof, read through the run's jobs. Only runs for this pull request
     are read, and the run must have completed on the current base, because a review of an
     earlier base did not check the tree the merge will create; that base is read from the
-    step the workflow names with it. A run still queued or working is read for again up to
+    step the workflow names with it. A pull request that modifies `pin-review.yml` runs
+    its own copy of the workflow, so the exception is refused unless that file is the
+    same at the base and the head. A run still queued or working is read for again up to
     `PIN_REVIEW_TRIES` times, so Validate does not fail a rollback while Pin review is
-    finishing. Any answer short of a successful pin check on this head and base, or a
-    base that is no longer the tip of `main`, refuses the rollback exception.
+    finishing. Any answer short of a successful pin check on this head and base, a
+    changed Pin review workflow, or a base that is no longer the tip of `main`, refuses
+    the rollback exception.
     """
     if not isinstance(base, str) or not base or not number:
+        return False
+    if not pin_review_unchanged(repo, base, head, token, request):
         return False
     for attempt in range(PIN_REVIEW_TRIES):
         body, problem = (request or ask)(review_runs_url(repo, head), token)

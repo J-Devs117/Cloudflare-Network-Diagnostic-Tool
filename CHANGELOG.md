@@ -18,11 +18,17 @@ entries have been removed. The first version in this repository is `1.0.0`.
   uploads `cx_result.sarif` to code scanning. A `preflight` job maps `CX_TENANT`,
   `CX_CLIENT_ID` and `CX_CLIENT_SECRET` to booleans and publishes `ready`; `build` needs
   that job and runs only when all three secrets exist, so a missing secret skips the
-  check instead of reporting it green. Fork and Dependabot runs skip the preflight, all
-  three actions are pinned to commit SHAs, and `checkmarx` joins the workflow
-  allow-list. `Tools/check-pins.py` accepts the action's unprefixed release tag
-  (`2.3.48`), and `Tools/check-workflows.py` holds the secret gate and scan step in
-  place, lets the upload run after a failed scan when `cx_result.sarif` exists, and
+  scan instead of reporting `build` green. `build` must not be a required check: GitHub
+  can count a skipped job as passing, so a required `build` would let a missing secret
+  or an excluded pull request satisfy it without a scan. The scan job holds only
+  `contents: read` and saves `cx_result.sarif` as the `checkmarx-sarif` artifact under
+  `!cancelled()`, so a policy violation that fails the scan still leaves its report for
+  upload. A separate `upload` job needs `build`, runs after a successful or failed scan
+  but not a skipped one, holds `security-events: write`, and uploads that artifact. Fork
+  and Dependabot runs skip the preflight, every action is pinned to a commit SHA, and
+  `checkmarx` joins the workflow allow-list. `Tools/check-pins.py` accepts the action's
+  unprefixed release tag (`2.3.48`), and `Tools/check-workflows.py` holds the secret
+  gate, the split job permissions, the artifact handoff and the scan step in place, and
   rejects step env overrides or readiness writes outside the checked branches.
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
   `infra/main-health-dispatch/` last started it with `workflow_dispatch`, and files one
@@ -93,9 +99,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `ci.yml` passes the head, base and pull request number, `pin-review.yml` records the
   base in a step name and counts changed and deleted workflows without a diff filter,
   and Validate waits for a bounded time while an in-flight review finishes. It reads
-  only that pull request's newest review and checks that the base is still the tip of
-  `main`. A skipped pin check, an older or moved base, an unclear base, or an audit
-  that never succeeded does not get the exception.
+  only that pull request's newest review, trusts the pin check only when
+  `.github/workflows/pin-review.yml` is identical at the pull request base and head so a
+  pull request that changes Pin review gets no exception, and checks that the base is
+  still the tip of `main`. A changed or unreadable Pin review workflow, a skipped pin
+  check, an older or moved base, an unclear base, or an audit that never succeeded does
+  not get the exception.
 - Both servers cap one request line at 1 MiB of UTF-8 bytes. Python's
   `for line in sys.stdin` and Node's growing buffer read until a newline arrived, so one
   client could make either process hold a line of any size. A longer line now gets one

@@ -252,12 +252,18 @@ check is where an exception goes, with its listing checked by hand.
 `.github/workflows/checkmarx-one.yml` scans pull requests with the Marketplace-verified
 `checkmarx/ast-github-action` when `CX_TENANT`, `CX_CLIENT_ID` and `CX_CLIENT_SECRET`
 exist: a `preflight` job publishes whether all three are set and `build` needs that
-output, so a missing secret skips the check instead of reporting it green. The same rule
-holds the scan and SARIF upload steps in place: the scan step must be unconditional,
-and the upload step may use only the post-failure guard that uploads an existing report.
-It also refuses secret-flag overrides on the step and readiness writes outside the
-checked branches, so the gate cannot be bypassed while `build` passes. The workflow
-joins the pull-request workflows with no branch filter. A `run:` block line that
+output, so a missing secret skips `build` and `upload` instead of reporting `build`
+green. `build` must not be a required check: GitHub can count a skipped job as passing,
+so a required `build` would let a missing secret or a fork or Dependabot run satisfy it
+without a scan. The scan job holds only `contents: read` and saves `cx_result.sarif` as
+the `checkmarx-sarif` artifact under `!cancelled()`, failing if the report is missing. A
+separate `upload` job needs `build`, runs after a successful or failed scan but not a
+skipped one, holds `security-events: write`, downloads that artifact and uploads the
+report. The same rule holds the scan step unconditional, refuses `upload-sarif` in the
+scan job, and requires the upload step in `upload` to be unconditional. It also refuses
+secret-flag overrides on the step and readiness writes outside the checked branches, so
+the gate cannot be bypassed while `build` passes. The workflow joins the pull-request
+workflows with no branch filter. A `run:` block line that
 ends in a continuation character followed by whitespace fails too — a backtick in pwsh, a
 backslash in bash — because the shell ends the line there and runs the rest of the command as
 its own statement, which only a runner would report, and only at run time; which character to
@@ -697,10 +703,14 @@ On a pull request whose `Pin audit` is stale on `main`, the script accepts a suc
 `Pin review` pin-check step only on that pull request's newest review for its head,
 current base and pull request number, waiting up to a bounded time while the review is
 in flight and checking that the base is still the tip of `main`: the merge's push then
-runs `Pin audit` on the repaired tree. The base is read from a step name in the review's
-jobs listing, because the run's nested pull-request refs follow the current pull request.
-A skipped pin check, an unreadable answer, an older or moved base, an unclear base, or an
-audit that never succeeded does not get that exception.
+runs `Pin audit` on the repaired tree. It trusts that evidence only when
+`.github/workflows/pin-review.yml` is identical at the pull request base and head: a
+pull request that modifies Pin review could make its own run report the checked step, so
+it gets no exception. The base is read from a step name in the review's jobs listing,
+because the run's nested pull-request refs follow the current pull request. A changed or
+unreadable Pin review workflow, a skipped pin check, an unreadable answer, an older or
+moved base, an unclear base, or an audit that never succeeded does not get that
+exception.
 
 The cron was then put on trial directly, rather than inferred from the audits: a probe
 workflow merged to `main` on 2026-12-04 at 03:51:30Z carried one trigger — `schedule` with
