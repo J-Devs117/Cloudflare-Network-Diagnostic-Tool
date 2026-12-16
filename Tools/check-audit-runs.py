@@ -185,10 +185,11 @@ unanswerable request is.
 
 A stale `Pin audit` on `main` has one pull-request exception: a rollback pull request can
 remove the bad pin, but it cannot refresh `main` before it merges. On a pull request with a
-head commit and a base commit, this accepts a successful `Pin review` run on that head only
-when its pin check step concluded `success` and the review ran against the current base,
-read from a step name in its jobs listing; a review still in flight is read for a bounded
-time first. A skipped pin check, an older base, an answer that cannot establish the base,
+head commit, a base commit and a number, this accepts a successful `Pin review` run for
+that pull request and head only when its pin check step concluded `success`, the review
+ran against the current base read from a step name in its jobs listing, and that base is
+still the tip of `main`. A review still in flight is read for a bounded time first. A
+skipped pin check, an older base, a moved base, an answer that cannot establish the base,
 or a failed lookup still fails. The exception needs an earlier success on `main`, because
 an audit that never succeeded is not a stale rollback case. The merge's push then runs
 `Pin audit` on the repaired tree.
@@ -1624,16 +1625,40 @@ def runs_url(repo, workflow, ref):
 
 
 def review_runs_url(repo, sha):
-    """The lookup for the newest Pin review run on a pull request head.
+    """The lookup for Pin review runs on a pull request head, newest first.
 
     The status filter is left off so an in-flight review can be awaited instead of read as
-    missing. The caller checks completion, head and base: the run's nested pull request
+    missing. Two pull requests can share a head commit, so the caller filters the list to
+    the pull request number before reading its newest run; the run's nested pull request
     refs follow the pull request and do not record the base a run checked out.
     """
     return (
         f"https://api.github.com/repos/{repo}/actions/workflows/{PIN_REVIEW}/runs"
-        f"?head_sha={sha}&per_page=1"
+        f"?head_sha={sha}&per_page=10"
     )
+
+
+def newest_review_run(body, number):
+    """The newest Pin review run for pull request `number`, or None when there is none.
+
+    Runs for another pull request that shares the head commit are skipped: their base and
+    pin check are about a different candidate tree.
+    """
+    runs = body.get("workflow_runs") if isinstance(body, dict) else None
+    if not isinstance(runs, list):
+        return None
+    for run in runs:
+        if not isinstance(run, dict):
+            return None
+        pulls = run.get("pull_requests")
+        if not isinstance(pulls, list):
+            continue
+        if any(
+            isinstance(pull, dict) and str(pull.get("number")) == str(number)
+            for pull in pulls
+        ):
+            return run
+    return None
 
 
 def review_jobs_url(repo, run_id):
@@ -1797,6 +1822,19 @@ def scan_record_note(name, body, problem, now):
     )
 
 
+def base_is_current(repo, base, token=None, request=None):
+    """Whether the saved pull request base is still the tip of `main`.
+
+    `PR_BASE_SHA` comes from the event that started the run. If `main` moved after that
+    event, a Pin review of the saved base no longer covers the tree the merge will make.
+    """
+    body, problem = (request or ask)(commits_url(repo), token)
+    if problem is not None:
+        return False
+    tip = tip_of(body)
+    return tip is not None and tip["sha"] == base
+
+
 def ask(url, token=None):
     """The parsed body, or None and why there is none.
 
@@ -1818,25 +1856,28 @@ def ask(url, token=None):
         return None, f"api.github.com returned something this cannot read ({error})"
 
 
-def pin_review_checked(repo, head, base, token=None, request=None, pause=None):
+def pin_review_checked(
+    repo, head, base, number, token=None, request=None, pause=None
+):
     """Whether Pin review completed its pin check and passed on a head and current base.
 
     The review reports green on every pull request and skips its pin check unless the
     change touches a workflow, so a green run alone proves nothing: the step's own
-    conclusion is the proof, read through the run's jobs. The run must have completed on
-    the pull request's current base, because a review of an earlier base did not check the
-    tree the merge will create; that base is read from the step the workflow names with
-    it. A run still queued or working is read for again up to `PIN_REVIEW_TRIES` times, so
-    Validate does not fail a rollback while Pin review is finishing. Any answer short of a
-    successful pin check on this head and base refuses the rollback exception.
+    conclusion is the proof, read through the run's jobs. Only runs for this pull request
+    are read, and the run must have completed on the current base, because a review of an
+    earlier base did not check the tree the merge will create; that base is read from the
+    step the workflow names with it. A run still queued or working is read for again up to
+    `PIN_REVIEW_TRIES` times, so Validate does not fail a rollback while Pin review is
+    finishing. Any answer short of a successful pin check on this head and base, or a
+    base that is no longer the tip of `main`, refuses the rollback exception.
     """
-    if not isinstance(base, str) or not base:
+    if not isinstance(base, str) or not base or not number:
         return False
     for attempt in range(PIN_REVIEW_TRIES):
         body, problem = (request or ask)(review_runs_url(repo, head), token)
         if problem is not None:
             return False
-        run = newest_run(body)
+        run = newest_review_run(body, number)
         if run is None or run.get("head_sha") != head:
             return False
         status = run.get("status")
@@ -1853,7 +1894,9 @@ def pin_review_checked(repo, head, base, token=None, request=None, pause=None):
         jobs, problem = (request or ask)(review_jobs_url(repo, run_id), token)
         if problem is not None:
             return False
-        return pin_check_ran(jobs) and pin_review_base(jobs) == base
+        if not (pin_check_ran(jobs) and pin_review_base(jobs) == base):
+            return False
+        return base_is_current(repo, base, token, request)
     return False
 
 
@@ -2408,11 +2451,13 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
                 and os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
                 and os.environ.get("PR_HEAD_SHA")
                 and os.environ.get("PR_BASE_SHA")
+                and os.environ.get("PR_NUMBER")
             ):
                 head = os.environ["PR_HEAD_SHA"]
                 base = os.environ["PR_BASE_SHA"]
+                number = os.environ["PR_NUMBER"]
                 if pin_review_checked(
-                    args.repo, head, base, token, request, pause
+                    args.repo, head, base, number, token, request, pause
                 ):
                     state = True
                     message = (

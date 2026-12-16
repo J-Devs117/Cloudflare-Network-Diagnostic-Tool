@@ -253,9 +253,11 @@ check is where an exception goes, with its listing checked by hand.
 `checkmarx/ast-github-action` when `CX_TENANT`, `CX_CLIENT_ID` and `CX_CLIENT_SECRET`
 exist: a `preflight` job publishes whether all three are set and `build` needs that
 output, so a missing secret skips the check instead of reporting it green. The same rule
-holds the scan and SARIF upload steps in place and refuses an `if:` on either, so
-neither can be skipped while `build` passes. The workflow joins the pull-request
-workflows with no branch filter. A `run:` block line that
+holds the scan and SARIF upload steps in place: the scan step must be unconditional,
+and the upload step may use only the post-failure guard that uploads an existing report.
+It also refuses secret-flag overrides on the step and readiness writes outside the
+checked branches, so the gate cannot be bypassed while `build` passes. The workflow
+joins the pull-request workflows with no branch filter. A `run:` block line that
 ends in a continuation character followed by whitespace fails too — a backtick in pwsh, a
 backslash in bash — because the shell ends the line there and runs the rest of the command as
 its own statement, which only a runner would report, and only at run time; which character to
@@ -692,12 +694,13 @@ unwatched. The stale line names the audit, its age and the event behind it, and 
 holds `actions: read` and cannot start a run, so the one thing the reader needs from a red
 required check is the file that can, and `Tools/test_check_audit_runs.py` pins the name.
 On a pull request whose `Pin audit` is stale on `main`, the script accepts a successful
-`Pin review` pin-check step only on that pull request's head and current base, waiting up
-to a bounded time while the review is in flight: the merge's push then runs `Pin audit`
-on the repaired tree. The base is read from a step name in the review's jobs listing,
-because the run's nested pull-request refs follow the current pull request. A skipped pin
-check, an unreadable answer, an older base, an unclear base, or an audit that never
-succeeded does not get that exception.
+`Pin review` pin-check step only on that pull request's newest review for its head,
+current base and pull request number, waiting up to a bounded time while the review is
+in flight and checking that the base is still the tip of `main`: the merge's push then
+runs `Pin audit` on the repaired tree. The base is read from a step name in the review's
+jobs listing, because the run's nested pull-request refs follow the current pull request.
+A skipped pin check, an unreadable answer, an older or moved base, an unclear base, or an
+audit that never succeeded does not get that exception.
 
 The cron was then put on trial directly, rather than inferred from the audits: a probe
 workflow merged to `main` on 2026-12-04 at 03:51:30Z carried one trigger — `schedule` with

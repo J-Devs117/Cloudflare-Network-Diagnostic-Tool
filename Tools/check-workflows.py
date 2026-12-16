@@ -83,9 +83,10 @@ booleans in its `env` and publishes `ready`, true only when all three are set. T
 `needs.preflight.outputs.ready == 'true'`, so GitHub reports it as skipped when a secret
 is absent. A job that runs with the scan steps skipped is the fault this rule catches:
 the row is green while nothing scanned. The workflow must run on a pull request with no
-branch filter, and its `build` job must keep unconditional Checkmarx scan and SARIF
-upload steps, so removing or disabling either cannot leave a green job that scans
-nothing.
+branch filter, and its `build` job must keep the Checkmarx scan and SARIF upload steps.
+The scan step must be unconditional. The upload step may be unconditional or use the
+checked post-failure guard so a policy failure still uploads an existing report. A
+missing or wrongly conditional step cannot leave a green job that scans nothing.
 
 Pins: an action referenced by tag, branch or nothing can change under a commit that
 already passed. Every `uses:` must name a commit SHA, a docker image digest, or a local
@@ -780,6 +781,9 @@ CHECKMARX_PREFLIGHT = "preflight"
 CHECKMARX_BUILD = "build"
 CHECKMARX_READY = "ready"
 CHECKMARX_SECRETS = ("CX_TENANT", "CX_CLIENT_ID", "CX_CLIENT_SECRET")
+# The upload may also run after a failed scan when a policy violation still wrote the
+# report; without this condition GitHub's default success() skips the upload.
+CHECKMARX_UPLOAD_IF = "!cancelled() && hashFiles('cx_result.sarif') != ''"
 # The job output must read the step's output, not a literal or another field.
 CHECKMARX_OUTPUT = re.compile(
     r"^\$\{\{\s*steps\.([\w-]+)\.outputs\.ready\s*\}\}$"
@@ -6189,6 +6193,15 @@ def check_checkmarx_scan(label, data):
         )
         return
 
+    step_env = check.get("env") if isinstance(check.get("env"), dict) else {}
+    for secret in CHECKMARX_SECRETS:
+        flag = secret + "_SET"
+        if flag in step_env:
+            fail(
+                f"{label}: the step producing {CHECKMARX_READY!r} overrides "
+                f"{flag!r} in its own env"
+            )
+
     script = str(check.get("run") or "")
     condition = CHECKMARX_READY_CHECK.search(script)
     if condition is None:
@@ -6207,6 +6220,7 @@ def check_checkmarx_scan(label, data):
             then_body, else_body = branches
             then_writes = CHECKMARX_READY_WRITE.findall(then_body)
             else_writes = CHECKMARX_READY_WRITE.findall(else_body)
+            script_writes = CHECKMARX_READY_WRITE.findall(script)
             if not then_writes or any(value != "true" for value in then_writes):
                 fail(
                     f"{label}: the step producing {CHECKMARX_READY!r} never writes "
@@ -6217,6 +6231,19 @@ def check_checkmarx_scan(label, data):
                     f"{label}: the step producing {CHECKMARX_READY!r} never writes "
                     "ready=false to $GITHUB_OUTPUT in the else branch"
                 )
+            elif len(script_writes) != len(then_writes) + len(else_writes):
+                fail(
+                    f"{label}: the step producing {CHECKMARX_READY!r} writes ready "
+                    "outside its checked if/else branches"
+                )
+
+    def allowed_step_condition(step, allowed):
+        if "if" not in step:
+            return True
+        value = str(step.get("if") or "").strip()
+        if value.startswith("${{") and value.endswith("}}"):
+            value = value[3:-2].strip()
+        return " ".join(value.split()) in allowed
 
     build_steps = [
         step for step in build.get("steps") or [] if isinstance(step, dict)
@@ -6227,15 +6254,17 @@ def check_checkmarx_scan(label, data):
             "Checkmarx scan",
             "has no checkmarx/ast-github-action step, so the gated job runs "
             "without scanning",
+            (),
         ),
         (
             "github/codeql-action/upload-sarif@",
             "SARIF upload",
             "has no github/codeql-action/upload-sarif step, so scan results "
             "are never uploaded",
+            (CHECKMARX_UPLOAD_IF,),
         ),
     )
-    for prefix, name, missing in required_steps:
+    for prefix, name, missing, allowed in required_steps:
         matching = [
             step
             for step in build_steps
@@ -6243,7 +6272,7 @@ def check_checkmarx_scan(label, data):
         ]
         if not matching:
             fail(f"{label}: job {CHECKMARX_BUILD!r} {missing}")
-        elif not any("if" not in step for step in matching):
+        elif not any(allowed_step_condition(step, allowed) for step in matching):
             fail(
                 f"{label}: the {name} step in job {CHECKMARX_BUILD!r} is "
                 "conditional, so it can be skipped while the build check passes"

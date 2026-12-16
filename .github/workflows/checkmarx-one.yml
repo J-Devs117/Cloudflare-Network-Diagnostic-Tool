@@ -79,7 +79,10 @@ jobs:
           cx_client_secret: ${{ secrets.CX_CLIENT_SECRET }}
           cx_tenant: ${{ secrets.CX_TENANT }}
           scan_params: --report-format sarif --output-path .
+      # A policy violation fails the scan after writing the report, so upload a report
+      # that exists even on failure without clearing the scan's failure.
       - name: Upload SARIF file
+        if: ${{ !cancelled() && hashFiles('cx_result.sarif') != '' }}
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: cx_result.sarif

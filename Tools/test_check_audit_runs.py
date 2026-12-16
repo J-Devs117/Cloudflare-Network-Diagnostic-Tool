@@ -461,6 +461,7 @@ ACTIONS_CONTEXT = (
     "GITHUB_SHA",
     "PR_HEAD_SHA",
     "PR_BASE_SHA",
+    "PR_NUMBER",
     "GITHUB_STEP_SUMMARY",
 )
 
@@ -4597,13 +4598,15 @@ class Rollback(unittest.TestCase):
     """A rollback pull request whose Pin review passed while Pin audit is stale."""
 
     HEAD = "c" * 40
-    BASE = "d" * 40
+    BASE = TIP
+    NUMBER = 390
 
     def pr(self):
         return {
             "GITHUB_EVENT_NAME": "pull_request",
             "PR_HEAD_SHA": self.HEAD,
             "PR_BASE_SHA": self.BASE,
+            "PR_NUMBER": str(self.NUMBER),
         }
 
     def jobs(self, conclusion, base=BASE):
@@ -4646,6 +4649,7 @@ class Rollback(unittest.TestCase):
                     "head_sha": self.HEAD,
                     "status": status,
                     "conclusion": conclusion,
+                    "pull_requests": [{"number": self.NUMBER}],
                 }
             ],
         }
@@ -4767,6 +4771,22 @@ class Rollback(unittest.TestCase):
             environ={
                 "GITHUB_EVENT_NAME": "pull_request",
                 "PR_HEAD_SHA": self.HEAD,
+                "PR_NUMBER": str(self.NUMBER),
+            },
+        )
+        self.assertEqual(status, 1)
+        self.assertNotIn("pin check passed on this pull request", out)
+        self.assertIn("FAIL: pin-audit.yml last succeeded 40.0h ago", err)
+
+    def test_a_missing_pull_request_number_is_not_excused(self):
+        status, out, err = run_main(
+            request=replies(
+                healthy(**{"pin-audit.yml": (answer(40), None)})
+            ),
+            environ={
+                "GITHUB_EVENT_NAME": "pull_request",
+                "PR_HEAD_SHA": self.HEAD,
+                "PR_BASE_SHA": self.BASE,
             },
         )
         self.assertEqual(status, 1)
@@ -4830,6 +4850,51 @@ class Rollback(unittest.TestCase):
         )
         self.assertNotIn("pin check passed on this pull request", out)
         self.assertIn("FAIL: pin-audit.yml last succeeded 40.0h ago", err)
+
+    def test_a_live_base_advance_does_not_excuse_it(self):
+        status, out, err = run_main(
+            request=replies(
+                healthy(
+                    **{
+                        "pin-audit.yml": (answer(40), None),
+                        "pin-review.yml/runs?head_sha": (self.review(), None),
+                        "actions/runs/1/jobs": (self.jobs("success"), None),
+                        "commits?sha=main": (commits(("f" * 40, 1.0)), None),
+                    }
+                )
+            ),
+            environ=self.pr(),
+        )
+        self.assertEqual(status, 1)
+        self.assertNotIn("pin check passed on this pull request", out)
+        self.assertIn("FAIL: pin-audit.yml last succeeded 40.0h ago", err)
+
+    def test_another_pull_requests_newer_review_does_not_hide_this_one(self):
+        other = {
+            "id": 2,
+            "head_sha": self.HEAD,
+            "status": "completed",
+            "conclusion": "failure",
+            "pull_requests": [{"number": self.NUMBER + 1}],
+        }
+        body = {
+            "total_count": 2,
+            "workflow_runs": [other, self.review()["workflow_runs"][0]],
+        }
+        status, out, err = run_main(
+            request=replies(
+                healthy(
+                    **{
+                        "pin-audit.yml": (answer(40), None),
+                        "pin-review.yml/runs?head_sha": (body, None),
+                        "actions/runs/1/jobs": (self.jobs("success"), None),
+                    }
+                )
+            ),
+            environ=self.pr(),
+        )
+        self.assertEqual(status, 0)
+        self.assertIn("pin check passed", out)
 
     def test_a_pin_review_whose_jobs_cannot_be_read_does_not_excuse_it(self):
         status, out, err = run_main(

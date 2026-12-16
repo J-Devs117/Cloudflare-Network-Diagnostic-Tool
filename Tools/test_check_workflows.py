@@ -6844,6 +6844,13 @@ class CheckmarxScanRule(unittest.TestCase):
             "the SARIF upload step in job 'build' is conditional",
         )
 
+    def test_upload_after_policy_failure_condition_passes(self):
+        data = self.workflow()
+        data["jobs"]["build"]["steps"][1]["if"] = (
+            "${{ !cancelled() && hashFiles('cx_result.sarif') != '' }}"
+        )
+        self.assertEqual(self.failures(data), [])
+
     def test_missing_file_fails(self):
         problems = self.failures(None)
         self.assertEqual(len(problems), 1, problems)
@@ -6932,6 +6939,14 @@ class CheckmarxScanRule(unittest.TestCase):
         )
         self.assert_fails(data, "is not reported as false")
 
+    def test_step_env_override_fails(self):
+        data = self.workflow()
+        data["jobs"]["preflight"]["steps"][0]["env"] = {"CX_TENANT_SET": "true"}
+        self.assert_fails(
+            data,
+            "the step producing 'ready' overrides 'CX_TENANT_SET' in its own env",
+        )
+
     def test_ready_check_that_drops_a_secret_fails(self):
         data = self.workflow()
         step = data["jobs"]["preflight"]["steps"][0]
@@ -6985,6 +7000,12 @@ class CheckmarxScanRule(unittest.TestCase):
             '  # echo "ready=true" >> "$GITHUB_OUTPUT"\n',
         )
         self.assert_fails(data, "never writes ready=true to $GITHUB_OUTPUT")
+
+    def test_ready_write_after_fi_fails(self):
+        data = self.workflow()
+        step = data["jobs"]["preflight"]["steps"][0]
+        step["run"] += 'echo "ready=true" >> "$GITHUB_OUTPUT"\n'
+        self.assert_fails(data, "writes ready outside its checked if/else branches")
 
     @unittest.skipUnless(HAVE_YAML, "the shipped workflow is parsed from disk")
     def test_the_shipped_workflow_passes(self):
