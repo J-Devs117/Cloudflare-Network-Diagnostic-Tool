@@ -634,7 +634,10 @@ VERIFY_CHECKS = {
 VERIFY_STATE_SOURCE = 'source <(printf "%s\\n" "$VERIFY_STATE")'
 VERIFY_ASSET_ID = "served_asset_id"
 VERIFY_TAG_CHECK = 'if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+$ ]]; then'
-VERIFY_READ_FAILURE = 'issue_has_current_failure "$linux_pass" "$windows_pass"'
+VERIFY_READ_FAILURE = "issue_has_current_failure"
+VERIFY_ASSET_RECHECK = "served_assets_unchanged"
+VERIFY_ASSETS_CHANGED = 'elif [ "$assets_changed" = true ]; then'
+VERIFY_SERVED_ID_REQUIRED = 'if [ -z "$served_id" ]; then'
 VERIFY_FAILURE_PASS_GUARD = 'if ! failure_is_current; then'
 VERIFY_REPLACE_GUARD = 'if failure_is_current; then'
 VERIFY_NEWER_FAILURE = 'if [ "$current_failure" = true ]; then'
@@ -3139,6 +3142,20 @@ def command_at(script, pattern):
     return found.start() if found else -1
 
 
+def command_block(script, pattern):
+    """The command at `pattern` and its backslash continuations."""
+    at = command_at(script, pattern)
+    if at < 0:
+        return ""
+    lines = script[at:].splitlines()
+    block = [lines[0]]
+    for line in lines[1:]:
+        if not block[-1].rstrip().endswith("\\"):
+            break
+        block.append(line)
+    return "\n".join(block)
+
+
 def check_verify_report(label, data):
     """`verify-release.yml` must report a failed verification in an issue.
 
@@ -3262,10 +3279,19 @@ def check_verify_report(label, data):
             and actions_expression(step.get("if")) == "always()"
             and writes_github_output(str(step.get("run") or ""), "at")
         ]
-        asset_positions = [
-            i for i, step in enumerate(steps)
+        asset_steps = [
+            step for step in steps
             if step.get("id") == "verified_assets"
             and writes_github_output(str(step.get("run") or ""), "id")
+        ]
+        skipped_asset_steps = [
+            step for step in asset_steps
+            if actions_expression(step.get("if")) not in ("", "success()")
+        ]
+        asset_positions = [
+            i for i, step in enumerate(steps)
+            if step in asset_steps
+            and actions_expression(step.get("if")) in ("", "success()")
         ]
         checks = VERIFY_CHECKS.get(verifier, ())
         stamped = len(stamp_positions) == 1 and all(
@@ -3289,6 +3315,13 @@ def check_verify_report(label, data):
             return fail(
                 f"{label}: job '{verifier}' must write its `verified_at` output "
                 "under `if: always()` after its verification steps"
+            )
+        if skipped_asset_steps:
+            return fail(
+                f"{label}: job '{verifier}' guards its `verified_assets` step with "
+                f"{str(skipped_asset_steps[0].get('if')).strip()!r}, so a passing "
+                "verification can skip recording the asset identity; keep it on the "
+                "success path with no skip guard"
             )
         if not assets_recorded:
             return fail(
@@ -3459,6 +3492,8 @@ def check_verify_report(label, data):
         (VERIFY_REPLACE_GUARD, "does not check the pass again before creating an issue"),
         ("result_marker failure linux", "does not record the Linux failure order"),
         ("result_marker failure windows", "does not record the Windows failure order"),
+        ('result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS"', "does not include the Linux pass marker in a failure report"),
+        ('result_marker pass windows "$VERIFY_WINDOWS_ORDER" "$VERIFY_WINDOWS_ASSETS"', "does not include the Windows pass marker in a failure report"),
         ("printf '\\n%s\\n' \"$marker\"", "does not write the failure markers into the body"),
         ("if ! record_passes; then", "does not continue reporting when pass history cannot be read or saved"),
         ("unjudged_failure=true", "does not treat a failed job without a completion stamp as current"),
@@ -3481,16 +3516,17 @@ def check_verify_report(label, data):
     if (
         "record_passes" not in before_lookup
         or "exit 0" not in suppressed
+        or VERIFY_ASSET_RECHECK not in suppressed
         or VERIFY_RECONCILE not in suppressed
     ):
         return fail(
-            f"{label}: the failure step must record passes, reconcile superseded alerts, "
-            "and skip superseded reports"
+            f"{label}: the failure step must re-check served assets, record passes, "
+            "reconcile superseded alerts, and skip superseded reports"
         )
     creates = command_count(script, "gh issue create")
     if creates != 2 or any(
         command_count(branch_body(path, VERIFY_REPLACE_GUARD) or "", "gh issue create") != 1
-        or not 0 <= path.find("read_passes") < path.find(VERIFY_REPLACE_GUARD)
+        or not 0 <= path.find("read_passes") < path.find(VERIFY_ASSET_RECHECK) < path.find(VERIFY_REPLACE_GUARD)
         for path in (closed_branch, branch_else_body(script, 'if [ -n "$number" ]; then') or "")
     ):
         return fail(
@@ -3505,6 +3541,20 @@ def check_verify_report(label, data):
         )
     closed_step = closers[0][2]
     closed = closed_step["run"]
+    for what, text in (
+        ("the step that files the issue", script),
+        ("the step that closes the issue", closed),
+    ):
+        block = command_block(text, DOWNLOAD_COMMAND)
+        missing_patterns = [
+            asset for asset in REPORT_ASSETS if f"--pattern {asset}" not in block
+        ]
+        if missing_patterns:
+            return fail(
+                f"{label}: {what} does not download {', '.join(missing_patterns)} "
+                "with `--pattern`, so a missing asset reads as the served pair and can "
+                "clear or suppress a failure"
+            )
     close_guard = str(closed_step.get("if") or "")
     unclosed = [
         other
@@ -3561,12 +3611,9 @@ def check_verify_report(label, data):
         (VERIFY_COMMENTS_READ, "does not read only bot-authored comments"),
         ("latest_order failure linux", "does not read the Linux failure order"),
         ("latest_order failure windows", "does not read the Windows failure order"),
-        ("latest_pass linux", "does not read the latest Linux pass"),
-        ("latest_pass windows", "does not read the latest Windows pass"),
         ("latest_matching_pass linux", "does not read a Linux pass that matches the served assets"),
         ("latest_matching_pass windows", "does not read a Windows pass that matches the served assets"),
-        ("linux_pass_assets", "does not record the assets a Linux pass checked"),
-        ("windows_pass_assets", "does not record the assets a Windows pass checked"),
+        (VERIFY_ASSET_RECHECK + "() {", "has no post-close served-asset recheck helper"),
         (r'select(.title == $journal_title and .user.login == \"github-actions[bot]\")', "does not authenticate the pass record"),
         ('-f state=closed --silent', "does not persist passing results in the pass record"),
         (VERIFY_RECONCILE + "() {", "has no shared alert reconciliation"),
@@ -3609,6 +3656,16 @@ def check_verify_report(label, data):
             f"{label}: the closer must download and read the assets served now before it "
             "records a pass"
         )
+    served_at = command_at(closed, SERVED_ASSET_CALL)
+    record_at = command_at(closed, RECORD_PASSES_CALL)
+    guard_at = closed.find(VERIFY_SERVED_ID_REQUIRED)
+    guard_exit = closed.find("exit 1", guard_at) if guard_at >= 0 else -1
+    if not served_at < guard_at < guard_exit < record_at:
+        return fail(
+            f"{label}: the closer does not stop with a non-zero status when it cannot "
+            "download both served assets, so it can leave or close an alert without "
+            "knowing what is served"
+        )
     if (
         'result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS"' not in closed
         or 'result_marker pass windows "$VERIFY_WINDOWS_ORDER" "$VERIFY_WINDOWS_ASSETS"' not in closed
@@ -3628,8 +3685,8 @@ def check_verify_report(label, data):
     pre_else = branch_else_body(helper, VERIFY_NEWER_FAILURE) or ""
     if "gh issue close" not in pre_else:
         return fail(f"{label}: the shared alert reconciliation does not close only when no failure is current")
-    if not 0 <= after.find("read_passes") < after.find(VERIFY_READ_FAILURE) < after.find(VERIFY_NEWER_FAILURE):
-        return fail(f"{label}: the shared alert reconciliation does not reread the issue and pass record after the close")
+    if not 0 <= after.find("read_passes") < after.find(VERIFY_ASSET_RECHECK) < after.find(VERIFY_READ_FAILURE) < after.find(VERIFY_NEWER_FAILURE):
+        return fail(f"{label}: the shared alert reconciliation does not reread the issue and pass record after the close, or does not re-check the served assets before deciding to reopen")
     outer = branch_body(after, VERIFY_NEWER_FAILURE) or ""
     if VERIFY_ISSUE_STATE not in outer or VERIFY_CLOSED not in outer:
         return fail(
@@ -3641,6 +3698,12 @@ def check_verify_report(label, data):
         return fail(
             f"{label}: the shared alert reconciliation does not reopen inside both the "
             "newer-failure branch and the CLOSED branch"
+        )
+    changed = branch_body(after, VERIFY_ASSETS_CHANGED) or ""
+    if VERIFY_ISSUE_STATE not in changed or VERIFY_CLOSED not in changed or "gh issue reopen" not in changed:
+        return fail(
+            f"{label}: the shared alert reconciliation does not reopen inside the CLOSED "
+            "branch when the served assets change after the close"
         )
 
     # The drill is what makes the two steps above reachable on GitHub at all, since the
@@ -4569,7 +4632,6 @@ def check_dispatcher_issue(label, data, sources=None):
             step
             for step in preceding
             if DISPATCHER_ISSUE_INPUT in str(step.get("if") or "")
-            and "dispatcher-watch.log" in str(step.get("run") or "")
             and DISPATCHER_ISSUE_SCRIPT not in str(step.get("run") or "")
         ),
         None,
@@ -4622,6 +4684,19 @@ def check_dispatcher_issue(label, data, sources=None):
                 f"{argument} a path to {DISPATCHER_ISSUE_SCRIPT}, so the file the plan "
                 "names is written by nothing and `gh` reads a name that is not there"
             )
+    log_path = argument_value(block, "--log")
+    if log_path and reader is not None and not writes_path(str(reader.get("run") or ""), log_path):
+        fail(
+            f"{label}: the read of the timer does not write its output to {log_path!r}, "
+            "the log the issue step passes as --log, so the issue step reads a log "
+            "nothing wrote and reports no timer"
+        )
+    if log_path and drill is not None and not writes_path(str(drill.get("run") or ""), log_path):
+        fail(
+            f"{label}: the drill that stages a stopped timer does not write "
+            f"{log_path!r}, the log the issue step passes as --log, so the drill "
+            "files nothing and its filing branch is never reached"
+        )
     text = body_source(DISPATCHER_ISSUE_SCRIPT, sources)
     if not text:
         fail(
@@ -4756,6 +4831,28 @@ def passes_argument(script, argument):
         if line.lstrip().startswith("#"):
             continue
         if re.search(re.escape(argument) + r"\s+\S", line):
+            return True
+    return False
+
+
+def argument_value(script, argument):
+    """The first non-comment value passed to `argument` in `script`."""
+    for line in script.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        match = re.search(re.escape(argument) + r"\s+(\S+)", line)
+        if match:
+            return match.group(1).strip("\"'")
+    return ""
+
+
+def writes_path(script, path):
+    """Whether a shell script writes to `path` through tee or a redirect."""
+    quoted = r"[\"']?" + re.escape(path) + r"[\"']?"
+    for line in script.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        if re.search(r"(?:\btee(?:\s+-a)?\s+|>>?\s*)" + quoted, line):
             return True
     return False
 

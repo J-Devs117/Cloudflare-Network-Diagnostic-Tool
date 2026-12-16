@@ -267,6 +267,11 @@ DISPATCH_ISSUE='Audit issue'
     'issue reopen') printf 'reopened #%s\n' "$3" ;;
     'issue comment')
       printf 'commented #%s\n' "$3"
+      take=''
+      for arg in "$@"; do
+        if [ "$take" = yes ]; then cp "$arg" comment-body; break; fi
+        if [ "$arg" = '--body-file' ]; then take=yes; fi
+      done
       if [ -n "$PASS_ON_COMMENT" ]; then printf '%s\n' "$PASS_ON_COMMENT" > journal; fi ;;
     'issue create')
       take=''
@@ -276,9 +281,30 @@ DISPATCH_ISSUE='Audit issue'
       done
       printf 'created alert\n' ;;
     'release download')
-      mkdir -p dist/report
-      printf '%s' "$RELEASE_ARCHIVE" > dist/report/mcp-installer-pack.tar.gz
-      printf '%s' "$RELEASE_SUMS" > dist/report/SHA256SUMS ;;
+      dir='dist/report'
+      want_archive=no
+      want_sums=no
+      prev=''
+      for arg in "$@"; do
+        if [ "$prev" = '--dir' ]; then dir="$arg"; fi
+        if [ "$prev" = '--pattern' ]; then
+          if [ "$arg" = 'mcp-installer-pack.tar.gz' ]; then want_archive=yes; fi
+          if [ "$arg" = 'SHA256SUMS' ]; then want_sums=yes; fi
+        fi
+        prev="$arg"
+      done
+      if [ "$RELEASE_DOWNLOAD_FAIL" = yes ]; then printf 'download failed\n' >&2; return 1; fi
+      source_archive="$RELEASE_ARCHIVE"
+      source_sums="$RELEASE_SUMS"
+      case "$dir" in
+        *recheck*)
+          if [ -n "$RECHECK_ARCHIVE" ]; then source_archive="$RECHECK_ARCHIVE"; fi
+          if [ -n "$RECHECK_SUMS" ]; then source_sums="$RECHECK_SUMS"; fi ;;
+      esac
+      mkdir -p "$dir"
+      if [ "$want_archive" = yes ]; then printf '%s' "$source_archive" > "$dir/mcp-installer-pack.tar.gz"; fi
+      if [ "$want_sums" = yes ]; then printf '%s' "$source_sums" > "$dir/SHA256SUMS"; fi
+      if [ "$want_archive" != yes ] && [ "$want_sums" != yes ]; then return 1; fi ;;
     *) return 2 ;;
   esac
 }
@@ -289,6 +315,7 @@ DISPATCH_ISSUE='Audit issue'
                    linux_result="success", windows_result="success",
                    linux_assets=None, windows_assets=None,
                    release_archive=ARCHIVE, release_sums=SUMS,
+                   recheck_archive="", recheck_sums="", download_fail=False,
                    fail_journal_patch=False, history_read_error=False):
             if action is None:
                 action = "pass" if linux_result == windows_result == "success" else "failure"
@@ -321,6 +348,8 @@ DISPATCH_ISSUE='Audit issue'
                 "VERIFY_STATE": job["env"]["VERIFY_STATE"],
                 "VERIFY_RESULT": linux_result, "VERIFY_WINDOWS_RESULT": windows_result,
                 "RELEASE_ARCHIVE": release_archive, "RELEASE_SUMS": release_sums,
+                "RECHECK_ARCHIVE": recheck_archive, "RECHECK_SUMS": recheck_sums,
+                "RELEASE_DOWNLOAD_FAIL": "yes" if download_fail else "",
                 "HISTORY_READ_ERROR": "yes" if history_read_error else "",
             }
             for key, value in values.items():
@@ -414,6 +443,9 @@ DISPATCH_ISSUE='Audit issue'
             )
             self.assertEqual(unsaved.returncode, 0, unsaved.stderr)
             self.assertIn("created alert", unsaved.stdout)
+            body = (pathlib.Path(directory) / "created-body").read_text(encoding="utf-8")
+            self.assertIn(marker("failure", "linux", 250, 100), body)
+            self.assertIn(marker("pass", "windows", 500, 100, assets), body)
 
         with tempfile.TemporaryDirectory() as directory:
             only_windows = report(
@@ -424,6 +456,7 @@ DISPATCH_ISSUE='Audit issue'
             self.assertIn("created alert", only_windows.stdout)
             body = (pathlib.Path(directory) / "created-body").read_text(encoding="utf-8")
             self.assertIn(marker("failure", "windows", 450, 100), body)
+            self.assertIn(marker("pass", "linux", 200, 100, assets), body)
 
         old_assets = asset_id("old-archive", "old-sums")
         with tempfile.TemporaryDirectory() as directory:
@@ -470,6 +503,127 @@ DISPATCH_ISSUE='Audit issue'
             )
             self.assertEqual(mixed.returncode, 0, mixed.stderr)
             self.assertIn("closed #2", mixed.stdout)
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = pathlib.Path(directory) / "journal"
+            journal.write_text(
+                "Latest successful release verification on each platform.\n\n"
+                + marker("pass", "linux", 300, assets=assets) + "\n",
+                encoding="utf-8",
+            )
+            (pathlib.Path(directory) / "journal-state").write_text("CLOSED\n", encoding="utf-8")
+            pair_b = asset_id("b-archive", "b-sums")
+            delayed = report(
+                directory, "pass", linux="400", windows="400", alert=False,
+                release_archive="b-archive", release_sums="b-sums",
+            )
+            self.assertEqual(delayed.returncode, 0, delayed.stderr)
+            journal_text = journal.read_text(encoding="utf-8")
+            self.assertIn(marker("pass", "linux", 300, assets=assets), journal_text)
+            self.assertIn(marker("pass", "linux", 400, assets=pair_b), journal_text)
+            self.assertIn(marker("pass", "windows", 400, assets=pair_b), journal_text)
+            covered = report(directory, "failure", linux="250", windows="500", alert=False)
+            self.assertEqual(covered.returncode, 0, covered.stderr)
+            self.assertNotIn("created alert", covered.stdout)
+            newer = report(directory, "failure", linux="350", windows="500", alert=False)
+            self.assertEqual(newer.returncode, 0, newer.stderr)
+            self.assertIn("created alert", newer.stdout)
+
+        with tempfile.TemporaryDirectory() as directory:
+            body = marker("failure", "linux", 0, 105)
+            result = report(directory, "pass", linux="500", windows="500", body=body)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("closed #2", result.stdout)
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = pathlib.Path(directory) / "journal"
+            journal.write_text(
+                "Latest successful release verification on each platform.\n\n"
+                + marker("pass", "windows", 500, assets=assets) + "\n",
+                encoding="utf-8",
+            )
+            (pathlib.Path(directory) / "journal-state").write_text("CLOSED\n", encoding="utf-8")
+            mixed_delayed = report(
+                directory, "failure", linux="200", windows="450",
+                linux_result="success", windows_result="failure",
+                body=marker("failure", "linux", 0, 105),
+            )
+            self.assertEqual(mixed_delayed.returncode, 0, mixed_delayed.stderr)
+            self.assertNotIn("closed #2", mixed_delayed.stdout)
+            self.assertIn("keeps issue #2 open", mixed_delayed.stdout)
+
+        with tempfile.TemporaryDirectory() as directory:
+            result = report(
+                directory, "pass", linux="300", windows="400",
+                body=marker("failure", "linux", 100, 80),
+                recheck_archive="changed-archive", recheck_sums="changed-sums",
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("closed #2", result.stdout)
+            self.assertIn("reopened #2", result.stdout)
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = pathlib.Path(directory) / "journal"
+            pair_b = asset_id("b-archive", "b-sums")
+            journal.write_text(
+                "Latest successful release verification on each platform.\n\n"
+                + marker("pass", "linux", 300, assets=pair_b) + "\n",
+                encoding="utf-8",
+            )
+            (pathlib.Path(directory) / "journal-state").write_text("CLOSED\n", encoding="utf-8")
+            changed = report(
+                directory, "failure", linux="100", windows="400",
+                linux_result="failure", windows_result="success", alert=False,
+                release_archive="b-archive", release_sums="b-sums",
+                recheck_archive=ARCHIVE, recheck_sums=SUMS,
+            )
+            self.assertEqual(changed.returncode, 0, changed.stderr)
+            self.assertIn("created alert", changed.stdout)
+            self.assertIn("changed while reporting", changed.stderr)
+
+        with tempfile.TemporaryDirectory() as directory:
+            mixed_comment = report(
+                directory, "failure", linux="200", windows="450",
+                linux_result="success", windows_result="failure",
+                body=marker("failure", "windows", 400, 80),
+            )
+            self.assertEqual(mixed_comment.returncode, 0, mixed_comment.stderr)
+            self.assertIn("commented #2", mixed_comment.stdout)
+            comment_body = (pathlib.Path(directory) / "comment-body").read_text(encoding="utf-8")
+            self.assertIn(marker("failure", "windows", 450, 100), comment_body)
+            self.assertIn(marker("pass", "linux", 200, 100, assets), comment_body)
+
+        with tempfile.TemporaryDirectory() as directory:
+            body = (marker("failure", "linux", 180, 80) + "\n"
+                    + marker("pass", "linux", 200, assets=assets))
+            result = report(directory, "pass", linux="150", windows="150", body=body)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("closed #2", result.stdout)
+            self.assertNotIn("reopened #2", result.stdout)
+
+        with tempfile.TemporaryDirectory() as directory:
+            result = report(
+                directory, "pass", body=marker("failure", "linux", 100, 80),
+                download_fail=True,
+            )
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertNotIn("closed #2", result.stdout)
+            self.assertIn("could not download both release assets", result.stderr)
+
+        original_pass = steps["pass"]
+        pattern_line = "  --pattern SHA256SUMS \\\n"
+        self.assertIn(pattern_line, original_pass)
+        steps["pass"] = original_pass.replace(pattern_line, "", 1)
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                result = report(
+                    directory, "pass", body=marker("failure", "linux", 100, 80),
+                )
+        finally:
+            steps["pass"] = original_pass
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn("closed #2", result.stdout)
+        self.assertIn("could not download both release assets", result.stderr)
 
 
 def body_refresh(path):
@@ -2205,10 +2359,15 @@ class VerifyReportRule(unittest.TestCase):
                 "unjudged_failure=true",
                 "refresh_covering_passes",
                 check_workflows.VERIFY_FAILURE_PASS_GUARD,
-                "  " + check_workflows.VERIFY_RECONCILE,
-                "  exit 0",
+                "  if " + check_workflows.VERIFY_ASSET_RECHECK + "; then",
+                "    " + check_workflows.VERIFY_RECONCILE,
+                "    exit 0",
+                "  fi",
+                "  history_unknown=true",
                 "fi",
-                "marker=$(result_marker failure linux 1; result_marker failure windows 2)",
+                "marker=$(result_marker failure linux 1; result_marker failure windows 2; "
+                'result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS" run; '
+                'result_marker pass windows "$VERIFY_WINDOWS_ORDER" "$VERIFY_WINDOWS_ASSETS" run)',
                 'if [ "${{ inputs.simulate_failure }}" = \'true\' ]; then',
                 "  drilled='true'",
                 "  opening=$(printf 'Verifying %s was drilled on run %s by workflow_dispatch "
@@ -2229,12 +2388,14 @@ class VerifyReportRule(unittest.TestCase):
                 "    " + check_workflows.VERIFY_ISSUE_STATE,
                 "    " + check_workflows.VERIFY_CLOSED,
                 "      read_passes",
+                "      " + check_workflows.VERIFY_ASSET_RECHECK,
                 "      " + check_workflows.VERIFY_REPLACE_GUARD,
                 '        gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md',
                 "      fi",
                 "    fi",
                 "else",
                 "  read_passes",
+                "  " + check_workflows.VERIFY_ASSET_RECHECK,
                 "  " + check_workflows.VERIFY_REPLACE_GUARD,
                 '    gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md',
                 "  fi",
@@ -2252,8 +2413,13 @@ class VerifyReportRule(unittest.TestCase):
                 "  exit 1",
                 "fi",
                 check_workflows.VERIFY_STATE_SOURCE,
-                'gh release download "$RELEASE_TAG" --pattern mcp-installer-pack.tar.gz',
+                'gh release download "$RELEASE_TAG" \\',
+                "  --pattern mcp-installer-pack.tar.gz --pattern SHA256SUMS --dir dist/report",
                 check_workflows.VERIFY_ASSET_ID,
+                check_workflows.VERIFY_SERVED_ID_REQUIRED,
+                "  printf '::error::could not download both release assets: %s\\n' \"$download\" >&2",
+                "  exit 1",
+                "fi",
                 "record_passes",
                 "marker=(",
                 '  result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS" "$run_id"',
@@ -2269,17 +2435,16 @@ class VerifyReportRule(unittest.TestCase):
             check_workflows.VERIFY_COMMENTS_READ,
             "latest_order failure linux",
             "latest_order failure windows",
-            "latest_pass linux",
-            "latest_pass windows",
             "latest_matching_pass linux",
             "latest_matching_pass windows",
-            "linux_pass_assets",
-            "windows_pass_assets",
             r'select(.title == $journal_title and .user.login == \"github-actions[bot]\")',
             "-f state=closed --silent",
             "served_asset_id() {",
             "  sha256sum dist/report/mcp-installer-pack.tar.gz",
             '  served_id="${actual}:${sums_sha}"',
+            "}",
+            check_workflows.VERIFY_ASSET_RECHECK + "() {",
+            "  sha256sum dist/recheck/mcp-installer-pack.tar.gz",
             "}",
             "result_marker() {",
             "  printf 'assets=$4' \"$@\"",
@@ -2294,11 +2459,17 @@ class VerifyReportRule(unittest.TestCase):
             "    else",
             '      gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again. $marker"',
             "      read_passes",
+            "      " + check_workflows.VERIFY_ASSET_RECHECK,
             "      " + check_workflows.VERIFY_READ_FAILURE,
             "      " + check_workflows.VERIFY_NEWER_FAILURE,
             "        " + check_workflows.VERIFY_ISSUE_STATE,
             "        " + check_workflows.VERIFY_CLOSED,
             '          gh issue reopen "$number" --comment "newer failure"',
+            "        fi",
+            "      " + check_workflows.VERIFY_ASSETS_CHANGED,
+            "        " + check_workflows.VERIFY_ISSUE_STATE,
+            "        " + check_workflows.VERIFY_CLOSED,
+            '          gh issue reopen "$number" --comment "served assets changed"',
             "        fi",
             "      fi",
             "    fi",
@@ -2722,6 +2893,66 @@ class VerifyReportRule(unittest.TestCase):
         script = self.filing().replace(" --pattern SHA256SUMS", "")
         self.assert_fails(
             self.workflow(filing=script), "does not name SHA256SUMS"
+        )
+
+    def test_a_closer_that_downloads_one_asset_fails(self):
+        closing = self.closing().replace(" --pattern SHA256SUMS", "")
+        self.assert_fails(
+            self.workflow(closing=closing),
+            "does not download SHA256SUMS with `--pattern`",
+        )
+
+    def test_a_filing_step_downloading_one_asset_fails(self):
+        script = self.filing().replace(" --pattern SHA256SUMS", "") + "\n# SHA256SUMS\n"
+        self.assert_fails(
+            self.workflow(filing=script),
+            "does not download SHA256SUMS with `--pattern`",
+        )
+
+    def test_a_verifier_asset_step_skipped_on_success_fails(self):
+        for job in ("verify", "verify-windows"):
+            with self.subTest(job=job):
+                check_workflows.problems.clear()
+                data = self.workflow()
+                asset = next(
+                    step for step in data["jobs"][job]["steps"]
+                    if step.get("id") == "verified_assets"
+                )
+                asset["if"] = "${{ false }}"
+                self.assert_fails(data, "can skip recording the asset identity")
+
+    def test_a_closer_that_ignores_a_failed_download_fails(self):
+        closing = self.closing().replace(
+            check_workflows.VERIFY_SERVED_ID_REQUIRED, "if false; then"
+        )
+        self.assert_fails(
+            self.workflow(closing=closing),
+            "does not stop with a non-zero status",
+        )
+
+    def test_a_closer_without_a_post_close_asset_recheck_fails(self):
+        state = self.state().replace(
+            "      " + check_workflows.VERIFY_ASSET_RECHECK + "\n", "", 1
+        )
+        data = self.workflow()
+        data["jobs"]["report"]["env"]["VERIFY_STATE"] = state
+        self.assert_fails(data, "does not re-check the served assets")
+
+    def test_a_closer_without_reopening_on_changed_assets_fails(self):
+        state = self.state().replace(
+            check_workflows.VERIFY_ASSETS_CHANGED, "      :"
+        )
+        data = self.workflow()
+        data["jobs"]["report"]["env"]["VERIFY_STATE"] = state
+        self.assert_fails(data, "when the served assets change after the close")
+
+    def test_a_filing_step_without_a_suppression_recheck_fails(self):
+        script = self.filing().replace(
+            "  if " + check_workflows.VERIFY_ASSET_RECHECK + "; then",
+            "  if true; then",
+        )
+        self.assert_fails(
+            self.workflow(filing=script), "must re-check served assets"
         )
 
     def test_a_report_that_hashes_nothing_fails(self):
@@ -9509,6 +9740,27 @@ class DispatcherIssueRule(unittest.TestCase):
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("before the issue step in its job", problems[0])
+
+    def test_a_reader_writing_another_log_path_fails(self):
+        data = self.shipped()
+        step = next(
+            step
+            for job in data["jobs"].values()
+            for step in job.get("steps") or []
+            if "Tools/check-dispatcher.py" in str(step.get("run") or "")
+        )
+        step["run"] = step["run"].replace("tee dispatcher-watch.log", "tee timer.log")
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not write its output to 'dispatcher-watch.log'", problems[0])
+
+    def test_a_drill_writing_another_log_path_fails(self):
+        data = self.shipped()
+        step = self.drill(data)
+        step["run"] = step["run"].replace("> dispatcher-watch.log", "> timer.log")
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not write 'dispatcher-watch.log'", problems[0])
 
     def test_a_drill_gated_on_success_fails(self):
         # The drill writes the log the issue step reads on a run that asked for it, so a
