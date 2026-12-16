@@ -2279,7 +2279,7 @@ class VerifyReportRule(unittest.TestCase):
             "-f state=closed --silent",
             "served_asset_id() {",
             "  sha256sum dist/report/mcp-installer-pack.tar.gz",
-            '  served_id="${archive_sha}:${sums_sha}"',
+            '  served_id="${actual}:${sums_sha}"',
             "}",
             "result_marker() {",
             "  printf 'assets=$4' \"$@\"",
