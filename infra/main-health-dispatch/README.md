@@ -16,8 +16,9 @@ npx wrangler deploy
 ```
 
 Deploy this Worker with the workflow change that adds the `dispatched_by` marker. An
-older Worker sends no marker, so the watch cannot count its runs and reports a stopped
-timer.
+older Worker sends no marker. Before the first marked run exists, a recent unmarked
+dispatch leaves the timer unknown, because it could be the older Worker or a hand press.
+Deploy promptly so a marked run establishes the new history.
 
 ## Token
 

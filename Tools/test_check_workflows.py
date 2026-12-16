@@ -487,9 +487,8 @@ def body_refresh(path):
         f'  gh issue create --title "$AUDIT_ISSUE" --body-file {path}\n'
         "else\n"
         '  body=$(gh issue view "$number" --json body --jq \'.body\')\n'
-        "  comments=''\n"
         "  "
-        + check_workflows.ISSUE_LAST_RUN
+        + check_workflows.BODY_WRITER
         + "\n"
         "  "
         + check_workflows.ISSUE_NEWER_REPORT
@@ -514,9 +513,8 @@ def body_newest(path):
         f'  gh issue create --title "$AUDIT_ISSUE" --body-file {path}\n'
         "else\n"
         '  body=$(gh issue view "$number" --json body --jq \'.body\')\n'
-        "  comments=''\n"
         "  "
-        + check_workflows.ISSUE_LAST_RUN
+        + check_workflows.BODY_WRITER
         + "\n"
         "  "
         + check_workflows.ISSUE_NEWER_REPORT
@@ -2188,11 +2186,18 @@ class VerifyReportRule(unittest.TestCase):
             [
                 "set -o errexit",
                 "set -o pipefail",
+                check_workflows.VERIFY_TAG_CHECK,
+                "  exit 1",
+                "fi",
                 "run_id=${{ github.run_id }}",
                 'run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/'
                 '${{ github.run_id }}"',
                 check_workflows.VERIFY_STATE_SOURCE,
-                "served_id=\"${archive_sha}:${sums_sha}\"",
+                "mkdir -p dist/report",
+                'gh release download "$RELEASE_TAG" \\',
+                "  --pattern mcp-installer-pack.tar.gz --pattern SHA256SUMS --dir dist/report",
+                'actual=$(sha256sum dist/report/mcp-installer-pack.tar.gz | cut -d " " -f 1)',
+                check_workflows.VERIFY_ASSET_ID,
                 "history_unknown=false",
                 "if ! record_passes; then",
                 "  history_unknown=true",
@@ -2213,9 +2218,7 @@ class VerifyReportRule(unittest.TestCase):
                 "  opening=$(printf 'Verifying %s failed on run %s: %s.' \"$RELEASE_TAG\" "
                 "\"$run_url\" \"$outcomes\")",
                 "fi",
-                'gh release download "$RELEASE_TAG" \\',
-                "  --pattern mcp-installer-pack.tar.gz --pattern SHA256SUMS --dir dist/report",
-                'actual=$(sha256sum dist/report/mcp-installer-pack.tar.gz | cut -d " " -f 1)',
+                "listing=''",
                 *check_workflows.ISSUE_CAP_LINES,
                 "printf '\\n%s\\n' \"$marker\"",
                 "{ :; } > verify-report-issue.md",
@@ -2245,10 +2248,12 @@ class VerifyReportRule(unittest.TestCase):
             [
                 "set -o errexit",
                 "set -o pipefail",
+                check_workflows.VERIFY_TAG_CHECK,
+                "  exit 1",
+                "fi",
                 check_workflows.VERIFY_STATE_SOURCE,
                 'gh release download "$RELEASE_TAG" --pattern mcp-installer-pack.tar.gz',
-                'sha256sum dist/report/mcp-installer-pack.tar.gz',
-                'served_id="${archive_sha}:${sums_sha}"',
+                check_workflows.VERIFY_ASSET_ID,
                 "record_passes",
                 "marker=(",
                 '  result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS" "$run_id"',
@@ -2272,6 +2277,10 @@ class VerifyReportRule(unittest.TestCase):
             "windows_pass_assets",
             r'select(.title == $journal_title and .user.login == \"github-actions[bot]\")',
             "-f state=closed --silent",
+            "served_asset_id() {",
+            "  sha256sum dist/report/mcp-installer-pack.tar.gz",
+            '  served_id="${archive_sha}:${sums_sha}"',
+            "}",
             "result_marker() {",
             "  printf 'assets=$4' \"$@\"",
             "}",
@@ -2652,6 +2661,63 @@ class VerifyReportRule(unittest.TestCase):
             self.workflow(filing=script), "does not run under `set -o pipefail`"
         )
 
+    def test_a_report_without_the_tag_check_fails(self):
+        tag = check_workflows.VERIFY_TAG_CHECK + "\n  exit 1\nfi\n"
+        self.assert_fails(
+            self.workflow(filing=self.filing().replace(tag, "")),
+            "does not reject a tag",
+        )
+
+    def test_a_report_that_validates_the_tag_after_download_fails(self):
+        tag = check_workflows.VERIFY_TAG_CHECK + "\n  exit 1\nfi\n"
+        script = self.filing().replace(tag, "")
+        script = script.replace(
+            "  --pattern mcp-installer-pack.tar.gz --pattern SHA256SUMS --dir dist/report\n",
+            "  --pattern mcp-installer-pack.tar.gz --pattern SHA256SUMS --dir dist/report\n"
+            + tag,
+            1,
+        )
+        self.assert_fails(self.workflow(filing=script), "before `gh` reads it")
+
+    def test_a_closer_without_the_tag_check_fails(self):
+        tag = check_workflows.VERIFY_TAG_CHECK + "\n  exit 1\nfi\n"
+        self.assert_fails(
+            self.workflow(closing=self.closing().replace(tag, "")),
+            "does not reject a tag",
+        )
+
+    def test_a_report_that_does_not_use_the_shared_asset_helper_fails(self):
+        script = self.filing().replace(check_workflows.VERIFY_ASSET_ID, "sha256sum", 1)
+        self.assert_fails(
+            self.workflow(filing=script), "does not read the served archive hash"
+        )
+
+    def test_a_report_that_reads_the_asset_identity_before_download_fails(self):
+        script = self.filing().replace(check_workflows.VERIFY_ASSET_ID + "\n", "", 1)
+        script = script.replace(
+            'gh release download "$RELEASE_TAG" \\',
+            check_workflows.VERIFY_ASSET_ID + '\ngh release download "$RELEASE_TAG" \\',
+            1,
+        )
+        self.assert_fails(
+            self.workflow(filing=script),
+            "must download and read the assets served now",
+        )
+
+    def test_a_closer_that_hashes_without_the_shared_helper_fails(self):
+        closing = self.closing().replace(check_workflows.VERIFY_ASSET_ID, "sha256sum", 1)
+        self.assert_fails(
+            self.workflow(closing=closing),
+            "must download and read the assets served now",
+        )
+
+    def test_a_state_without_the_served_asset_helper_fails(self):
+        data = self.workflow()
+        data["jobs"]["report"]["env"]["VERIFY_STATE"] = self.state().replace(
+            "served_asset_id() {", "other_asset() {"
+        )
+        self.assert_fails(data, "no shared served-asset hash helper")
+
     def test_a_report_that_names_only_one_asset_fails(self):
         script = self.filing().replace(" --pattern SHA256SUMS", "")
         self.assert_fails(
@@ -2659,10 +2725,11 @@ class VerifyReportRule(unittest.TestCase):
         )
 
     def test_a_report_that_hashes_nothing_fails(self):
-        script = self.filing().replace("sha256sum", "cat")
-        self.assert_fails(
-            self.workflow(filing=script), "does not hash the served archive"
+        data = self.workflow()
+        data["jobs"]["report"]["env"]["VERIFY_STATE"] = self.state().replace(
+            "sha256sum", "cat"
         )
+        self.assert_fails(data, "does not hash the served archive")
 
     def test_a_report_with_its_own_lookup_fails(self):
         script = self.filing().replace(
@@ -2914,9 +2981,9 @@ class VerifyReportRule(unittest.TestCase):
         script = self.filing().replace(
             "was drilled on run", "was run"
         ).replace(
-            "fi\ngh release download",
+            "fi\nlisting=''",
             "fi\nprintf 'Verifying %s was drilled on run %s\\n' "
-            "\"$RELEASE_TAG\" \"$run_url\"\ngh release download",
+            "\"$RELEASE_TAG\" \"$run_url\"\nlisting=''",
             1,
         )
         self.assert_fails(
@@ -3416,7 +3483,7 @@ class ScheduledAuditRule:
             "if": "success()",
             "run": run
             or ("set -o pipefail\n" if pipefail else "")
-            + read_runs_definition()
+            + check_workflows.BODY_WRITER
             + "\n"
             + check_workflows.ISSUE_RUN_ID
             + "\n"
@@ -4022,7 +4089,7 @@ class ScheduledAuditRule:
         and `assert_fails` holds each case to one problem.
         """
         return (
-            read_runs_definition()
+            check_workflows.BODY_WRITER
             + "\n"
             + check_workflows.ISSUE_RUN_ID
             + "\n"
@@ -4424,6 +4491,25 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
             "outside the branch that keeps a newer report",
         )
 
+    def test_a_reporter_that_reads_comments_fails(self):
+        self.require_newest_reporter()
+        run = self.reporter(drill=False)["run"].replace(
+            check_workflows.BODY_WRITER, check_workflows.ISSUE_LAST_RUN, 1
+        )
+        self.assert_reports(
+            self.workflow(env=self.token(), reporter=self.reporter(run=run, drill=False)),
+            "does not read the run the issue body names",
+        )
+
+    def test_a_closer_that_reads_comments_fails(self):
+        run = self.closer()["run"].replace(
+            check_workflows.BODY_WRITER, check_workflows.ISSUE_LAST_RUN, 1
+        )
+        self.assert_fails(
+            self.workflow(env=self.token(), closer=self.closer(run=run)),
+            "does not read the newest run",
+        )
+
     def test_a_job_without_the_shared_concurrency_group_fails(self):
         self.require_newest_reporter()
         data = self.workflow(env=self.token())
@@ -4507,9 +4593,9 @@ class KeyAuditNewestReportRule(unittest.TestCase):
 
     An older run can finish after a newer one has reported a failure, and a close there
     takes that report away. The key audit's closer reads the newest run the issue's body
-    and comments name, and closes only when that run is not newer than itself: the read and
-    the guard it feeds are pinned as `ISSUE_LAST_RUN` and `ISSUE_NEWER_REPORT`, and the
-    entry declares them with `newest`.
+    and bot-authored comments name, and closes only when that run is not newer than itself:
+    the read and the guard it feeds are pinned as `ISSUE_LAST_RUN` and
+    `ISSUE_NEWER_REPORT`, and the entry declares them with `newest`.
     """
 
     AUDIT = check_workflows.SCHEDULED_AUDITS[4]
@@ -4592,7 +4678,11 @@ class KeyAuditNewestReportRule(unittest.TestCase):
         """A closer that reads the newest run and compares it, as far as the flags say."""
         run = ""
         if read:
-            run += read_runs_definition() + "\n"
+            run += (
+                'comments=$(gh api --paginate "repos/example/repo/issues/$1/comments" '
+                "--jq '.[] | " + check_workflows.BOT_COMMENT_FILTER + " | .body')\n"
+            )
+            run += check_workflows.ISSUE_LAST_RUN + "\n"
         run += LOOKUP + '\nif [ -n "$number" ]; then\n'
         if read:
             run += '  read_runs "$number"\n'
@@ -4657,6 +4747,17 @@ class KeyAuditNewestReportRule(unittest.TestCase):
         problems = self.problems_for(self.closer(self.close(read=False)))
         self.assertTrue(
             any("does not read the newest run" in problem for problem in problems), problems
+        )
+
+    def test_a_closer_that_reads_every_comment_fails(self):
+        run = self.close().replace(check_workflows.BOT_COMMENT_FILTER, "True", 1)
+        problems = self.problems_for(self.closer(run))
+        self.assertTrue(
+            any(
+                "does not read only bot-authored comments" in problem
+                for problem in problems
+            ),
+            problems,
         )
 
     def test_a_closer_that_reads_the_run_and_never_compares_it_fails(self):
@@ -4807,11 +4908,9 @@ class MainHealthNewestReportRule(unittest.TestCase):
     covered by nothing in this file even though the workflow carried them. Each step is now
     dropped one of the four pinned lines in turn, and the rule must name that step.
 
-    The pass closer reads the issue under `body` and `comments`, the three other steps under
-    `issue_body` and `issue_comments`, because each composes a body of its own in `$body`.
-    The rule takes one of those two reads and never neither. Two tests of their own cover
-    the other three steps under the second name: one drops the paged read, and one swaps it
-    for the unfiltered read that lets another account steer the close.
+    The pass closer reads the opening sentence under `body`, and the three other steps
+    read it under `issue_body`, because each composes a body of its own in `$body`. Neither
+    reads comments, so a participant cannot veto an update or a close.
     """
 
     LABEL = ".github/workflows/main-health-audit.yml"
@@ -4883,7 +4982,7 @@ class MainHealthNewestReportRule(unittest.TestCase):
     def test_each_closing_step_carries_one_of_the_two_reads(self):
         # The read is the opening sentence's writer id, never a scan of every run URL or
         # comment: quoted details can name other runs and a comment cannot veto an update.
-        forms = check_workflows.MAIN_HEALTH_WRITER_FORMS
+        forms = check_workflows.BODY_WRITER_FORMS
         for name in self.STEPS:
             with self.subTest(step=name):
                 run = self.step(self.shipped(), name)["run"]
@@ -4896,12 +4995,8 @@ class MainHealthNewestReportRule(unittest.TestCase):
     def test_the_dispatcher_guard_does_not_read_comments(self):
         data = self.shipped()
         step = self.step(data, "File or close the dispatcher issue")
-        generic = (
-            "reported=$(printf '%s\\n%s\\n' \"$issue_body\" \"$issue_comments\" | "
-            "grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)"
-        )
         step["run"] = step["run"].replace(
-            check_workflows.MAIN_HEALTH_WRITER_KEPT, generic, 1
+            check_workflows.BODY_WRITER_KEPT, check_workflows.ISSUE_LAST_RUN, 1
         )
         self.assertIn(
             "the step 'File or close the dispatcher issue' does not read the newest run",
@@ -4910,7 +5005,7 @@ class MainHealthNewestReportRule(unittest.TestCase):
 
     @unittest.skipUnless(HAVE_YAML, PATTERN)
     def test_a_step_that_stops_reading_the_newest_report_fails(self):
-        forms = check_workflows.MAIN_HEALTH_WRITER_FORMS
+        forms = check_workflows.BODY_WRITER_FORMS
         for name in self.STEPS:
             with self.subTest(step=name):
                 data = self.shipped()

@@ -22,7 +22,11 @@ is the value the Worker sends; the Worker's runs carry the title
 `Main health [main-health-dispatch]`, and every other dispatch carries a title without
 it. Only runs with that title count here, so a maintainer press, a drill, or any number of
 presses cannot clear a finding. One marked dispatch inside the bound is a clear: the
-marker says the Worker started it, so the timer is asking for runs again. The bound is
+marker says the Worker started it, so the timer is asking for runs again. Before the
+first marked run exists, a recent unmarked dispatch leaves the answer unknown rather than
+reporting a stop: it could be an older Worker without the marker or a hand dispatch, and
+neither can establish the Worker's new history. Once a marked run exists, hand dispatches
+still cannot hide a stop. The bound is
 `--max-age-hours` (3 by default): the timer asks for a run every fifteen minutes, so
 twelve slots in a row with none is a fault, and three hours is far longer than the write a
 healthy dispatch takes — the audit finished in nine seconds on 2026-12-12.
@@ -203,10 +207,27 @@ def verdict(runs, now, bound_hours, binding=FROM_CODE):
     The bound is exclusive — a dispatch exactly `bound_hours` old still counts — so the
     first age that fails is the one a test can pin from both sides. Only marked Worker
     runs are judged, because a press or a drill leaves no marker and cannot clear a stop.
-    `None` is a run that judged neither way: it files nothing and closes nothing.
+    Before the first marked run exists, a recent unmarked dispatch is unknown rather than
+    a stop, because it could be an older Worker or a press. `None` is a run that judged
+    neither way: it files nothing and closes nothing.
     """
-    runs = [run for run in runs if from_worker(run)]
+    all_runs = list(runs)
+    runs = [run for run in all_runs if from_worker(run)]
     if not runs:
+        recent = []
+        for run in all_runs:
+            moment = started_of(run)
+            if moment is not None and (now - moment).total_seconds() / 3600.0 <= bound_hours:
+                recent.append(moment)
+        if recent:
+            at = max(recent).strftime(STAMP)
+            return None, (
+                f"no {EVENT} run of {WORKFLOW} on {BRANCH} carries the Worker run-name "
+                f"`{WORKER_TITLE}` yet, and an unmarked dispatch began at {at} inside "
+                f"the {bound_hours:g}h bound: it could be an older Worker or a hand "
+                "dispatch, so this run does not report a stop. Deploy the Worker with "
+                "the marker so a marked run establishes the new history"
+            )
         return False, (
             f"the Actions API lists no {EVENT} run of {WORKFLOW} on {BRANCH} started by "
             f"main-health-dispatch (run-name `{WORKER_TITLE}`) at all, so the Worker has "

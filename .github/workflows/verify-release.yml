@@ -282,6 +282,22 @@ jobs:
           journal="Verify release: $RELEASE_TAG verification history"
         }
 
+        served_asset_id() {
+          local sums_sha=''
+          archive='dist/report/mcp-installer-pack.tar.gz'
+          actual=''
+          served_id=''
+          if [ -f "$archive" ]; then
+            actual=$(sha256sum "$archive" | cut -d ' ' -f 1)
+          fi
+          if [ -f dist/report/SHA256SUMS ]; then
+            sums_sha=$(sha256sum dist/report/SHA256SUMS | cut -d ' ' -f 1)
+          fi
+          if [ -n "$actual" ] && [ -n "$sums_sha" ]; then
+            served_id="${actual}:${sums_sha}"
+          fi
+        }
+
         result_marker() {
           printf '<!-- verify-release result=%s tag=%s platform=%s order=%s%s%s -->\n' \
             "$1" "$tag_key" "$2" "$3" "${4:+ assets=$4}" "${5:+ run=$5}"
@@ -482,6 +498,13 @@ jobs:
           # of its last command: without pipefail a failed lookup reads as "no issue", so
           # this step would file a second issue instead of commenting on the open one.
           set -o pipefail
+          # A dispatch tag is text a person can type, and `gh` reads a leading `-` as an
+          # option. Verify jobs already reject anything but vMAJOR.MINOR.PATCH; repeat the
+          # check here before any `gh` call reads the tag.
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid release tag: ${RELEASE_TAG} (expected vMAJOR.MINOR.PATCH with no suffix)" >&2
+            exit 1
+          fi
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           # shellcheck disable=SC1090
           source <(printf "%s\n" "$VERIFY_STATE")
@@ -509,26 +532,14 @@ jobs:
           # The same two assets the verifier reads, downloaded again: the issue names what
           # the release actually serves rather than what it was meant to. A failed download
           # is the finding, not a reason to file nothing, so its output is kept and the
-          # digest below says what is missing. Hashing both files gives the identity of
-          # the assets served now, which a recorded pass must match to clear a failure.
+          # digest below says what is missing. `served_asset_id` hashes both files and sets
+          # the identity a recorded pass must match to clear a failure.
           mkdir -p dist/report
           download=$(gh release download "$RELEASE_TAG" \
             --pattern mcp-installer-pack.tar.gz \
             --pattern SHA256SUMS \
             --dir dist/report 2>&1) || true
-          archive='dist/report/mcp-installer-pack.tar.gz'
-          actual=''
-          sums_sha=''
-          served_id=''
-          if [ -f "$archive" ]; then
-            actual=$(sha256sum "$archive" | cut -d ' ' -f 1)
-          fi
-          if [ -f dist/report/SHA256SUMS ]; then
-            sums_sha=$(sha256sum dist/report/SHA256SUMS | cut -d ' ' -f 1)
-          fi
-          if [ -n "$actual" ] && [ -n "$sums_sha" ]; then
-            served_id="${actual}:${sums_sha}"
-          fi
+          served_asset_id
           history_unknown=false
           if ! record_passes; then
             history_unknown=true
@@ -668,6 +679,11 @@ jobs:
           # a refused lookup would look like "no issue open", and the issue would stay open
           # over a release that verifies again.
           set -o pipefail
+          # The same tag check the verification and filing steps apply before `gh` reads it.
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid release tag: ${RELEASE_TAG} (expected vMAJOR.MINOR.PATCH with no suffix)" >&2
+            exit 1
+          fi
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           # shellcheck disable=SC1090
           source <(printf "%s\n" "$VERIFY_STATE")
@@ -678,13 +694,7 @@ jobs:
             --pattern mcp-installer-pack.tar.gz \
             --pattern SHA256SUMS \
             --dir dist/report >/dev/null 2>&1 || true
-          archive='dist/report/mcp-installer-pack.tar.gz'
-          served_id=''
-          if [ -f "$archive" ] && [ -f dist/report/SHA256SUMS ]; then
-            archive_sha=$(sha256sum "$archive" | cut -d ' ' -f 1)
-            sums_sha=$(sha256sum dist/report/SHA256SUMS | cut -d ' ' -f 1)
-            served_id="${archive_sha}:${sums_sha}"
-          fi
+          served_asset_id
           record_passes
           marker=$(
             if [ -n "$VERIFY_ORDER" ]; then result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS" "$run_id"; fi

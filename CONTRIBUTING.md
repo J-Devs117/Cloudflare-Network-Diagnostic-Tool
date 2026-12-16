@@ -292,8 +292,9 @@ for the cadence the file promises), its `workflow_dispatch` trigger, a positive
 `timeout-minutes`, and a step that hands `Tools/check-pins.py` to a python interpreter with
 `GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}` — the path in an `echo` audits nothing, and a
 literal or other expression authorises different lookups or none — and, guarded by
-`if: failure()`, a step that runs both `gh issue create` and `gh issue comment`, so the first
-failure is filed and later ones are comments rather than one issue per run; a step that
+`if: failure()`, a step that runs both `gh issue create` and `gh issue edit`, so the first
+failure opens an issue and later ones replace its body rather than one issue per run; a
+step that
 writes the issue without the failure guard would file it on a passing run, and
 `gh issue close` alone is a closer, not a report — and a step guarded by `if: success()` that
 runs `gh issue close`, so the issue filed for a fixed fault is closed instead of staying open
@@ -320,28 +321,21 @@ way — a second issue filed, or nothing closed. The rule pins that lookup whole
 `gh issue list` must be that exact `--limit 1000` command, so a comment cannot stand in for
 it, a command wrapped over two lines is not it, and a second lookup beside it fails rather
 than borrowing its arguments, and a line that drops the author is not it either. Every
-step that closes an issue also leaves it open when a newer run has written on it: it reads
-the newest run id the issue's body and the comments `github-actions[bot]` wrote, since a
-run id only grows, and closes only when that run is not newer than itself, so a pass that
-finishes after a newer revision reported a failure cannot take that report away. Only the
-bot's comments count: the issue lookup checks the issue author, but a participant can
-comment on that issue, and `ISSUE_COMMENTS` pins the paged read that selects that login.
-Run ids longer than 18 digits are ignored, so an oversized number in a link cannot become
-the newest report. `ISSUE_COMMENTS`, `ISSUE_COMMENTS_KEPT`, `ISSUE_LAST_RUN`,
-`ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` pin the filtered comment read, the read it feeds,
-the id it compares against and the guard; the guard compares digit strings by length then
-order, so an out-of-range value cannot make `[ -gt ]` fail open into the close branch. The
-rule also requires exactly one `/comments` line in a closer, the pinned filtered line, so
-a second unfiltered read or a commented-out filter cannot hide an unfiltered read beside
-it. All five `SCHEDULED_AUDITS` entries declare them with `newest`, so an audit added
-without them fails `Validate`. `.github/workflows/verify-release.yml`'s closer carries the
-same lines, held by `check_verify_report` in that file's rule: an older verification of a
-tag can finish after a newer one reported a failure, and a close there takes that report
-away. The rule holds every step whose script can close an issue,
-`main-health-audit.yml`'s four included: its pass closer reads `$body` and `$comments`,
-and the three steps that compose a body of their own read it through `issue_body` and
-`issue_comments`, so the read never overwrites the body they file. The reporter also names
-`GH_REPO: ${{ github.repository }}` in
+step that closes an issue also leaves it open when a newer run has reported on it: it reads
+the newest run id the issue names, since a run id only grows, and closes only when that run
+is not newer than itself, so a pass that finishes after a newer revision reported a failure
+cannot take that report away. `BODY_WRITER`, `ISSUE_LAST_RUN`, `ISSUE_RUN_ID` and
+`ISSUE_NEWER_REPORT` pin the reads, the id it compares against and the guard, and all five
+`SCHEDULED_AUDITS` entries declare them with `newest`, so an audit added without them
+fails `Validate`. The four body-writing audits read the writer from the opening sentence
+of the issue body (`BODY_WRITER`), which names the run that wrote it; they do not read
+comments, so a participant cannot veto an update or a close. Main-health's pass closer reads under `$body`,
+and its three steps that compose a body of their own read under `issue_body`, so the read
+never overwrites the body they file. The key audit reports later failures as bot-authored
+comments, so its closer reads only comments authored by `github-actions[bot]` or
+`app/github-actions`; reading every comment would let a participant veto a close by quoting
+a higher run id. The
+reporter also names `GH_REPO: ${{ github.repository }}` in
 its own env: a failed checkout leaves `gh` no `origin` to infer the repository from, and that
 reporter is the step such a run reaches, so without it the body is written and nothing is
 filed. That report step must survive a failure ahead of the audit too: a checkout or
@@ -1236,14 +1230,18 @@ the report job's own status and is green under `always()`: the first drill again
 published tag found the filing step skipped on the run it exists for, with the closer
 running instead. The body quotes the download's error through `Tools/cap-issue-body.sh`,
 since a `gh` error is the one input nobody here bounds. A later verification of the same
-tag closes its report after both jobs conclude `success`, provided the body and comments
-do not name a newer run. Both steps use a title that includes the tag and look up only
-issues filed by the bot. Older reports with the shared title are left open for manual
-review because they can contain failures for several tags.
+tag closes its report after both jobs conclude `success`, provided the body's opening
+sentence names no newer run. Both steps reject a tag that is not `vMAJOR.MINOR.PATCH`
+before any `gh` call, so a dispatch tag starting with `-` cannot be parsed as an option,
+and both read the served asset hashes through one helper in the shared verification state.
+Both steps use a title that includes the tag and look up only issues filed by the bot.
+Older reports with the shared title are left open for manual review because they can
+contain failures for several tags.
 `Tools/check-workflows.py` fails a `verify-release.yml` that drops the reporter, the
 `always()` job or its two guards, either verification from `needs`, `issues: write`, the
-title, the tag, a token or repository, pipefail, either asset, the digest comparison, the
-pinned lookup, the cap or the closer, and `Tools/test_check_workflows.py` pins each half.
+title, the tag, the tag format check before `gh`, a token or repository, pipefail, either
+asset, the digest comparison, the shared served-asset helper, the pinned lookup, the cap or
+the closer, and `Tools/test_check_workflows.py` pins each half.
 
 That reading is held generally, not only in this reporter: any step in a job with `needs`
 and an `if:` holding `always()` must read `needs.<job>.result`, because `failure()` and

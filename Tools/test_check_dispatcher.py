@@ -95,9 +95,23 @@ class VerdictTest(unittest.TestCase):
         self.assertIn("for 4.0h", line)
         self.assertIn("more than the 3h bound", line)
 
-    def test_hand_dispatches_alone_never_count_as_a_timer(self):
+    def test_unmarked_dispatches_before_the_first_marker_are_unknown(self):
+        # An older Worker sends no marker, and a hand press looks the same in the listing.
+        # Until a marked run exists, a recent unmarked dispatch leaves the timer unknown
+        # rather than reporting a stop that the merge itself could cause.
         fresh, line = self.judge(
             [run(hours=0.05, worker=False), run(hours=0.2, worker=False)]
+        )
+        self.assertIsNone(fresh)
+        self.assertIn("unmarked dispatch", line)
+        self.assertIn("older Worker or a hand dispatch", line)
+        self.assertIn("does not report a stop", line)
+
+    def test_unmarked_dispatches_past_the_bound_still_report_a_stop(self):
+        # A hand press cannot hide a stop once the Worker has a marker history, and with
+        # no marked run at all an old unmarked run still leaves the timer stopped.
+        fresh, line = self.judge(
+            [run(hours=4.0, worker=False), run(hours=5.0, worker=False)]
         )
         self.assertIs(fresh, False)
         self.assertIn("started by main-health-dispatch", line)
@@ -121,7 +135,7 @@ class VerdictTest(unittest.TestCase):
 
     def test_a_run_without_a_display_title_is_not_the_worker(self):
         fresh, line = self.judge(
-            [run(hours=0.1, display_title=None), run(hours=0.2, display_title="Main health")]
+            [run(hours=4.0, display_title=None), run(hours=5.0, display_title="Main health")]
         )
         self.assertIs(fresh, False)
         self.assertIn("no workflow_dispatch run", line)

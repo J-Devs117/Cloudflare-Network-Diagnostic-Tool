@@ -189,20 +189,20 @@ jobs:
           if [ "${{ inputs.simulate_failure }}" = 'true' ]; then
             AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
           fi
-          # The body quotes what this run read, and it names the run that wrote it. A
-          # newer failing run replaces the body, even when the findings are the same: the
-          # closer reads the newest run the issue names, so a body left alone would keep an
-          # older run's URL as the newest report, and a passing run that started before
+          # The body quotes what this run read, and its opening sentence names the run
+          # that wrote it. A newer failing run replaces the body, even when the findings
+          # are the same: the closer reads the run the opening sentence names, so a body
+          # left alone would keep an older run's URL, and a passing run that started before
           # this failure could then close the issue over it. An older run that finishes
-          # late leaves the newer body alone. One issue, and no comment per run.
+          # late leaves the newer body alone. One issue, no comment per run, and comments
+          # are not read, so a participant cannot veto an update or a close.
           run_id=${{ github.run_id }}
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"app/github-actions\") | .number" | head -1)
           if [ -z "$number" ]; then
             gh issue create --title "$AUDIT_ISSUE" --body-file pin-audit-issue.md
           else
             body=$(gh issue view "$number" --json body --jq '.body')
-            comments=''
-            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+            reported=$(printf '%s\n' "$body" | head -1 | grep -oE 'on run https?://[^ ]*actions/runs/[0-9]+' | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' || true)
             if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
               printf 'run %s already wrote issue #%s, newer than this run %s, so the body stays\n' "$reported" "$number" "$run_id"
             else
@@ -230,20 +230,18 @@ jobs:
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"app/github-actions\") | .number" | head -1)
           # A pass proves only its own checkout. An older run on `main` can finish after a
           # newer one has reported a failure, and closing here would take that report away:
-          # every body and comment this workflow writes names the run that wrote it, and a
-          # run id only grows, so the newest id the issue names says whether anything was
-          # written since this run started. The comments are paged through rather than read
-          # from `gh issue view`, which answers with the first hundred: the newest report in
-          # a long thread is the last one. A read that fails stops the step, because an issue
-          # this step cannot read is not one it may close.
+          # the failure report's opening sentence names the run that wrote it, and a run id
+          # only grows, so that id says whether anything was written since this run started.
+          # Quoted details can name other runs and comments are not read, so neither can
+          # veto a close. A read that fails stops the step, because an issue this step
+          # cannot read is not one it may close.
           # This run's own id, kept in a shell variable: a comparison against the
           # expression itself reads to shellcheck as an invalid number, and an unquoted
           # expansion there is the one place this step could compare the wrong thing.
           run_id=${{ github.run_id }}
           read_runs() {
             body=$(gh issue view "$1" --json body --jq '.body')
-            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
-            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, "", n); if (n != "" && length(n) <= 18) print n}' | sort -n | tail -1 || true)
+            reported=$(printf '%s\n' "$body" | head -1 | grep -oE 'on run https?://[^ ]*actions/runs/[0-9]+' | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' || true)
           }
           if [ -n "$number" ]; then
             read_runs "$number"
