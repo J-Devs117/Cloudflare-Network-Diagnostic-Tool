@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Test the secret-name check offline, on the real tree and on trees built to drift.
 
-The check holds two files together, and the fault it exists for is one name edited on one
-side only. Nothing in a deploy, a dashboard save or a cron says so: the Worker keeps
-throwing a line naming a secret the README never gives. The rule is therefore pinned here,
-case by case: the tree as it is, a name changed in the prose, in a command and in the
-quoted error line, the name dropped from that quote, a throw that names no secret, two
-throws of which only one does, a README with no quote at all, and a credential-shaped name
-that is not this secret.
+The check holds the Worker's code, its README and the two runbook notes that copy the
+name by hand together, and the fault it exists for is one name edited on one side only.
+Nothing in a deploy, a dashboard save or a cron says so: the Worker keeps throwing a line
+naming a secret the README never gives, and a runbook note keeps naming a secret the
+Worker no longer reads. The rule is therefore pinned here, case by case: the tree as it
+is, a name changed in the prose, in a command and in the quoted error line, the name
+dropped from that quote, a throw that names no secret, two throws of which only one does,
+a README with no quote at all, a credential-shaped name that is not this secret, and a
+runbook note whose copy is stale, one of its two copies stale, or missing.
 
 `main` is held to its printed line and its status as well, because `Tools/run-tests.py`
 reads only the status: a check that reported nothing and a check that found nothing have to
@@ -24,6 +26,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SECRET = "GITHUB_DISPATCH_TOKEN"
 OTHER = "GITHUB_RELEASE_TOKEN"
+DOC_NAME = "docs/Workers-Builds.md"
 
 
 def load(name, filename):
@@ -55,16 +58,23 @@ README = (
     "\n"
     "A failed run shows `outcome: exception` with `" + SECRET + " is not set`.\n"
 )
+DOC = (
+    "**The dispatch cron still throws the token error.**\n"
+    "`main-health-dispatch` has no `" + SECRET + "` secret, so every run ends in an\n"
+    "exception carrying `" + SECRET + " is not set`.\n"
+)
 
 
 class AgreementTest(unittest.TestCase):
     """What one Worker and one README say to each other."""
 
     def test_the_tree_as_it_is_passes(self):
+        docs = [(name, path.read_text(encoding="utf-8")) for name, path in secret.DOCS]
         self.assertEqual(
             secret.check(
                 secret.CODE.read_text(encoding="utf-8"),
                 secret.README.read_text(encoding="utf-8"),
+                docs,
             ),
             [],
         )
@@ -145,20 +155,51 @@ class AgreementTest(unittest.TestCase):
         self.assertIn(f"{secret.README_NAME}:4", findings[1])
         self.assertIn(f"{secret.README_NAME}:7", findings[2])
 
+    def test_a_doc_naming_the_secret_twice_passes(self):
+        self.assertEqual(secret.check(CODE, README, [(DOC_NAME, DOC)]), [])
+
+    def test_a_stale_name_in_a_doc_is_a_finding_at_each_line(self):
+        stale = DOC.replace(SECRET, OTHER)
+        findings = secret.check(CODE, README, [(DOC_NAME, stale)])
+        self.assertEqual(len(findings), 2)
+        self.assertIn(f"{DOC_NAME}:2", findings[0])
+        self.assertIn(f"{DOC_NAME}:3", findings[1])
+        self.assertIn(OTHER, findings[0])
+        self.assertIn(SECRET, findings[0])
+
+    def test_one_stale_name_in_a_doc_leaves_the_good_copy_passing(self):
+        stale = DOC.replace(SECRET, OTHER, 1)
+        findings = secret.check(CODE, README, [(DOC_NAME, stale)])
+        self.assertEqual(len(findings), 1)
+        self.assertIn(f"{DOC_NAME}:2", findings[0])
+        self.assertIn(OTHER, findings[0])
+
+    def test_a_doc_with_no_name_is_a_finding(self):
+        findings = secret.check(CODE, README, [(DOC_NAME, "No secret is set here.\n")])
+        self.assertEqual(len(findings), 1)
+        self.assertIn(f"{DOC_NAME} names no {SECRET}", findings[0])
+
+    def test_a_credential_in_a_paragraph_naming_no_worker_is_left_alone(self):
+        # Part G's `API_TOKEN` is a placeholder for the Cloudflare API, not this secret.
+        other = "Part G calls the API with `Bearer <API_TOKEN>`.\n"
+        self.assertEqual(secret.check(CODE, README, [(DOC_NAME, DOC + "\n" + other)]), [])
+
 
 class MainTest(unittest.TestCase):
     """What the command prints, and the status the suite reads."""
 
-    def run_main(self, code_text, readme_text):
-        """Run `main` against two files written to a temporary directory."""
+    def run_main(self, code_text, readme_text, doc_text=DOC):
+        """Run `main` against three files written to a temporary directory."""
         with tempfile.TemporaryDirectory() as folder:
             code = Path(folder) / "index.js"
             readme = Path(folder) / "README.md"
+            doc = Path(folder) / "Workers-Builds.md"
             code.write_text(code_text, encoding="utf-8")
             readme.write_text(readme_text, encoding="utf-8")
+            doc.write_text(doc_text, encoding="utf-8")
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                status = secret.main(code=code, readme=readme)
+                status = secret.main(code=code, readme=readme, docs=[(DOC_NAME, doc)])
             return status, out.getvalue()
 
     def test_a_tree_that_agrees_says_ok_and_exits_zero(self):
@@ -174,11 +215,18 @@ class MainTest(unittest.TestCase):
         self.assertIn("1 finding(s)", text)
         self.assertIn("must be the name", text)
 
+    def test_a_doc_that_drifts_exits_one_and_names_the_doc_line(self):
+        status, text = self.run_main(CODE, README, DOC.replace(SECRET, OTHER, 1))
+        self.assertEqual(status, 1)
+        self.assertIn(f"{DOC_NAME}:2", text)
+        self.assertIn("1 finding(s)", text)
+
     def test_the_real_tree_exits_zero(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             status = secret.main()
         self.assertEqual(status, 0, out.getvalue())
+        self.assertIn("and 2 docs", out.getvalue())
 
 
 if __name__ == "__main__":

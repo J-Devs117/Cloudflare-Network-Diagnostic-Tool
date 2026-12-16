@@ -16,13 +16,22 @@ not written here: its first clause is the sentence a log row carries, and the RE
 quote that sentence, so a reworded throw fails here rather than leaving a reader searching
 for a line nothing prints.
 
+Two runbook notes also give the name by hand: `docs/Workers-Builds.md` and its
+`.artifact.md` twin. They are dated readings rather than instructions, but a reader takes
+the name in them as current. Both notes cover many credentials, so only the paragraphs
+that name the Worker itself (its directory name, taken from `CODE`) are read: every
+credential-shaped name in one of those paragraphs is held to the same binding, and at
+least one of them must name it. A placeholder for another token, like `API_TOKEN` in
+Part G, sits in a paragraph that names no Worker there and is left alone.
+
 The code is read as text rather than through a parser. No parser of JavaScript is in the
 suite's packages, and the three facts this needs — one binding, one thrown message, one
 name — are each a single pattern.
 
     python3 Tools/check-worker-secret.py
 
-Stdlib only, and nothing here reads anything but those two files.
+Stdlib only, and nothing here reads anything but the Worker's code, its README and those
+two runbook notes.
 """
 
 import re
@@ -35,6 +44,19 @@ CODE = ROOT / INFRA / "src" / "index.js"
 README = ROOT / INFRA / "README.md"
 CODE_NAME = INFRA + "/src/index.js"
 README_NAME = INFRA + "/README.md"
+# The Worker's directory name, which is its script name. A runbook paragraph that names
+# it is read for copies of its secret; any other paragraph speaks of something else.
+WORKER = Path(INFRA).name
+# The runbook notes that also give the secret's name by hand, each with the name it is
+# reported under. The second is a copy of the first that `check-runbook-copies.py`
+# already holds to it; both are read here so neither can carry a stale name.
+DOCS = (
+    ("docs/Workers-Builds.md", ROOT / "docs" / "Workers-Builds.md"),
+    (
+        "docs/Workers-Builds.artifact.md",
+        ROOT / "docs" / "Workers-Builds.artifact.md",
+    ),
+)
 # The binding the Worker reads: `env.NAME`. Only the first is taken, since one Worker
 # here has one secret to set.
 BINDING = re.compile(r"\benv\.([A-Za-z_$][\w$]*)")
@@ -72,8 +94,21 @@ def names_on(line):
     return set(CREDENTIAL.findall(line))
 
 
-def check(code_text, readme_text):
-    """Every finding for one Worker and its README, one line each, ready to print."""
+def paragraphs(text):
+    """Each paragraph as `(line number, line)` pairs, split on blank lines."""
+    lines = []
+    for index, line in enumerate(text.splitlines(), 1):
+        if line.strip():
+            lines.append((index, line))
+        elif lines:
+            yield lines
+            lines = []
+    if lines:
+        yield lines
+
+
+def check(code_text, readme_text, docs=()):
+    """Every finding for one Worker, its README and its runbook notes, one line each."""
     binding = binding_name(code_text)
     if binding is None:
         # With no binding there is no name a README copy could agree with, so every copy
@@ -114,24 +149,52 @@ def check(code_text, readme_text):
             f"{README_NAME} quotes no {clause!r} line: that line is what a reader "
             "searches the logs for when every cron fails"
         )
+    for doc_name, doc_text in docs:
+        named = False
+        stale = False
+        for lines in paragraphs(doc_text):
+            if not any(WORKER in line for _, line in lines):
+                continue
+            for index, line in lines:
+                names = names_on(line)
+                if binding in names:
+                    named = True
+                wrong = sorted(name for name in names if name != binding)
+                if wrong:
+                    stale = True
+                    findings.append(
+                        f"{doc_name}:{index} names the secret {', '.join(wrong)}, but "
+                        f"{CODE_NAME} reads {binding}"
+                    )
+        # A note whose name was renamed has its finding on that line above; one with no
+        # name at all cannot say whether it followed a rename.
+        if not named and not stale:
+            findings.append(
+                f"{doc_name} names no {binding} in a paragraph naming {WORKER}: the "
+                f"note must give the name {CODE_NAME} reads"
+            )
     return findings
 
 
-def main(code=CODE, readme=README):
-    """Print every finding; 1 if there is one, 0 when the two agree."""
+def main(code=CODE, readme=README, docs=DOCS):
+    """Print every finding; 1 if there is one, 0 when the Worker and its copies agree."""
     code_text = code.read_text(encoding="utf-8")
-    findings = check(code_text, readme.read_text(encoding="utf-8"))
+    findings = check(
+        code_text,
+        readme.read_text(encoding="utf-8"),
+        [(name, path.read_text(encoding="utf-8")) for name, path in docs],
+    )
     for finding in findings:
         print(finding)
     if findings:
         print(
             f"{len(findings)} finding(s): the secret {CODE_NAME} reads must be the "
-            f"name every copy in {README_NAME} gives it"
+            f"name {README_NAME} and the docs give it"
         )
         return 1
     print(
-        f"ok {README_NAME}: every copy names {binding_name(code_text)}, the secret "
-        f"{CODE_NAME} reads"
+        f"ok {README_NAME} and {len(docs)} docs: every copy names "
+        f"{binding_name(code_text)}, the secret {CODE_NAME} reads"
     )
     return 0
 

@@ -96,7 +96,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
   reworded message fails there too. A rename on one side leaves every cron logging a name
   the README never mentions, with its only record in Workers Logs.
   `Tools/test_check_worker_secret.py` holds the rule to the tree as it is and to the trees
-  that drift, and `Tools/run-tests.py` discovers both by name.
+  that drift, and `Tools/run-tests.py` discovers both by name. The two hand-written copies
+  of the name in `docs/Workers-Builds.md` and its `.artifact.md` twin are held to the same
+  binding in the paragraphs that name the Worker, and each note must name it there, so a
+  rename in the Worker cannot leave them stale; another placeholder such as Part G's
+  `API_TOKEN` sits in a paragraph that names no Worker and is left alone. The tests pin a
+  stale doc line, one stale copy among two, a doc with no name at all, an unrelated
+  credential beside a passing note and the real notes passing.
 - `infra/main-health-dispatch/wrangler.toml` now pins `account_id` to the account that
   holds the Worker, so `npx wrangler deploy`, `npx wrangler secret put` and `npx wrangler
   tail` reach it whatever account `wrangler login` picked, and a login with no access to
