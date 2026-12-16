@@ -110,7 +110,10 @@ entries have been removed. The first version in this repository is `1.0.0`.
   failure as a comment or new issue and records a pass as a resolution comment on the open
   or newest closed tag issue, without changing issue state. Both verification jobs record
   the UTC epoch time when their asset download finishes as an `observed_at` output, so the
-  ordering key is bound to the asset version the job fetched. Failure and resolution
+  ordering key is bound to the asset version the job fetched. When the download fails, the
+  download step records the same time and exits with the download's status; the job
+  output falls back to it, so the failure is dated when the missing asset was seen rather
+  than when the report job later runs. Failure and resolution
   markers carry the run attempt and that time: a failure uses the latest time among the
   failed jobs that recorded one and falls back to the report time when no failed job did,
   even if the other job recorded a timestamp; a pass uses the earliest available job
@@ -140,16 +143,20 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `Tools/check-workflows.py` requires the split, the case-safe concurrency group and
   `queue: max`, the matching report and reconcile titles, paginated author-filtered open
   and closed lookups, the exact app-login comment filter, the verification jobs'
-  unconditional `observed_at` steps after the download, the guarded report-time fallback,
-  positional marker timestamps, ordering by read time with run id and attempt
-  tie-breakers, the winning failure's issue and state inside its `is_newer` branch, the
-  reread before closing, the exact release-lookup diagnostic, the fail-closed history
-  reads, and active close and reopen command lines;
+  unconditional `observed_at` steps with no condition after the download, the
+  download-step failure observation and job output fallback, the complete marker formats
+  with their arguments, the guarded report-time fallback after the complete read-time
+  selection block, ordering by read time with run id and attempt tie-breakers, the winning
+  failure's issue and state inside its `is_newer` branch, the reread before closing, the
+  exact release-lookup diagnostic, the fail-closed history reads, and active close and
+  reopen command lines;
   `Tools/test_check_workflows.py` covers the interleavings, pagination past the first
   page, pull-request filtering, a newer pass staying closed after an older reconcile runs,
   a delayed pass over older assets leaving a later successor failure open, distinct
-  timestamps across two issues, and a failure on a closed predecessor keeping an open
-  successor from closing.
+  timestamps across two issues, a failure on a closed predecessor keeping an open
+  successor from closing, download-failure observation in both verification jobs,
+  complete-marker format changes with unchanged arguments, fallback blocks moved above
+  selection, and a bare `false` condition on an observation step.
 - `ruleset-audit.yml` and `verify-release-audit.yml` now serialize their audit job per
   effective issue title with `cancel-in-progress: false`, so two overlapping failures
   cannot both read the same body and let the older edit replace the newer findings, and

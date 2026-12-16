@@ -1717,14 +1717,26 @@ RELEASE_FALLBACK_LINES = (
     "observed_at=$(date -u +%s)",
     "fi",
 )
-RELEASE_OBSERVED_AT_ARG = '"$observed_at"'
 RELEASE_FAILURE_MARKER_ARGS = '"$run_url" "${{ github.run_attempt }}" "$observed_at"'
 RELEASE_RESOLUTION_MARKER_ARGS = (
     '"$RELEASE_TAG" "$run_url" "$run_url" "${{ github.run_attempt }}" "$observed_at"'
 )
-RELEASE_VERIFY_OBSERVED_OUTPUT = "${{ steps.observed_at.outputs.at }}"
+RELEASE_VERIFY_OBSERVED_OUTPUT = (
+    "${{ steps.observed_at.outputs.at || steps.download.outputs.at }}"
+)
 RELEASE_VERIFY_OBSERVED_AT = "${{ needs.verify.outputs.observed_at }}"
 RELEASE_WINDOWS_OBSERVED_AT = "${{ needs.verify-windows.outputs.observed_at }}"
+RELEASE_DOWNLOAD_OBSERVED_LINES = (
+    "status=0",
+    'gh release download "$RELEASE_TAG" \\',
+    "--pattern mcp-installer-pack.tar.gz \\",
+    "--pattern SHA256SUMS \\",
+    '--dir "dist/v${VERSION}" || status=$?',
+    'if [ "$status" -ne 0 ]; then',
+    'echo "at=$(date -u +%s)" >> "$GITHUB_OUTPUT"',
+    'exit "$status"',
+    "fi",
+)
 RELEASE_OBSERVED_STEP_LINE = 'echo "at=$(date -u +%s)" >> "$GITHUB_OUTPUT"'
 RELEASE_FAILURE_OBSERVED_LINES = (
     "observed_at=''",
@@ -1747,7 +1759,22 @@ RELEASE_RESOLUTION_OBSERVED_LINES = (
     "done",
 )
 RELEASE_REPORT_MARKER_FORMAT = "<!-- failure-report: %s attempt=%s at=%s -->"
+RELEASE_FAILURE_MARKER_LINE = (
+    f"printf '{RELEASE_REPORT_MARKER_FORMAT}\\n' " + RELEASE_FAILURE_MARKER_ARGS
+)
 RELEASE_RESOLUTION_MARKER_FORMAT = "<!-- resolution: %s attempt=%s at=%s -->"
+RELEASE_RESOLUTION_PRINTF_FORMAT = (
+    "Verifying %s passed again as of run %s, so both jobs applied the release "
+    "contract to the bytes GitHub serves.\\n\\n" + RELEASE_RESOLUTION_MARKER_FORMAT
+)
+RELEASE_RESOLUTION_MARKER_LINE = (
+    'gh issue comment "$number" --body "$(printf '
+    + "'"
+    + RELEASE_RESOLUTION_PRINTF_FORMAT
+    + "' "
+    + RELEASE_RESOLUTION_MARKER_ARGS
+    + ')"'
+)
 RELEASE_KEY_LINES = (
     "release_key() {",
     "grep -o 'actions/runs/[0-9]*\\( attempt=[0-9]*\\)\\?\\( at=[0-9]*\\)\\?' | awk '{",
@@ -1996,28 +2023,25 @@ REOPENING_AUDITS = (
 )
 
 
+def lines_span(script, lines):
+    """The start and end offsets of the first contiguous match after stripping indentation."""
+    raw = script.splitlines(keepends=True)
+    wanted = [line.strip() for line in lines]
+    if not wanted:
+        return 0, 0
+    stripped = [line.strip() for line in raw]
+    offset = 0
+    for index, line in enumerate(raw):
+        if stripped[index : index + len(wanted)] == wanted:
+            end = offset + sum(len(part) for part in raw[index : index + len(wanted)])
+            return offset, end
+        offset += len(line)
+    return None
+
+
 def has_lines(script, lines):
     """Whether `script` contains `lines`, compared after stripping indentation."""
-    stripped = [line.strip() for line in script.splitlines()]
-    wanted = list(lines)
-    return any(
-        stripped[index : index + len(wanted)] == wanted
-        for index in range(len(stripped) - len(wanted) + 1)
-    )
-
-
-def printf_marker_args(line, marker_format):
-    """The shell arguments passed after the quoted printf format holding a marker."""
-    at = line.find(marker_format)
-    if at < 0:
-        return None
-    end = line.find("'", at)
-    if end < 0:
-        return None
-    tail = line[end + 1 :].strip()
-    if tail.endswith(')"'):
-        tail = tail[:-2].rstrip()
-    return tail
+    return lines_span(script, lines) is not None
 
 
 def has_active_command(script, prefix):
@@ -3549,19 +3573,40 @@ def check_verify_report(label, data):
                 "`at` to `$GITHUB_OUTPUT`, so the report cannot order by when the release "
                 "was read"
             )
-        if str(observed_steps[0][1].get("if") or "").strip():
+        if "if" in observed_steps[0][1]:
             return fail(
                 f"{label}: job {job_id!r}'s `observed_at` step has a step-level condition "
                 f"{observed_steps[0][1].get('if')!r}; it must run on every normal "
                 "verification so the marker carries when the downloaded assets were read"
             )
         downloads = [
-            index
+            (index, item)
             for index, item in enumerate(job_steps)
             if isinstance(item, dict)
             and item.get("name") == "Download the published assets"
         ]
-        if not downloads or observed_steps[0][0] <= downloads[0]:
+        if len(downloads) != 1:
+            return fail(
+                f"{label}: job {job_id!r} has no single `Download the published assets` "
+                "step, so the observation time cannot be tied to one download attempt"
+            )
+        download_index, download_step = downloads[0]
+        if (
+            download_step.get("id") != "download"
+            or download_step.get("shell") != "bash"
+            or not has_lines(
+                str(download_step.get("run") or ""),
+                RELEASE_DOWNLOAD_OBSERVED_LINES,
+            )
+        ):
+            return fail(
+                f"{label}: job {job_id!r}'s download step does not preserve the "
+                "download's failing exit status while recording `at` to the `download` "
+                "output, so a failed download either exits 0 or has no observation time "
+                "and its report is dated at report time instead of when the missing asset "
+                "was seen"
+            )
+        if observed_steps[0][0] <= download_index:
             return fail(
                 f"{label}: job {job_id!r} records its observation before downloading the "
                 "release, so the ordering key is sampled before the asset version is known "
@@ -3768,9 +3813,9 @@ def check_verify_report(label, data):
             f"{label}: the failure report records its observation time after writing the "
             "failure marker, so the marker carries no time to order it by"
         )
-    if not has_lines(script, RELEASE_FAILURE_OBSERVED_LINES) or script.find(
-        RELEASE_FAILURE_OBSERVED_LINES[0]
-    ) > script.find(RELEASE_REPORT_MARKER_FORMAT):
+    report_marker_at = script.find(RELEASE_REPORT_MARKER_FORMAT)
+    failure_selection = lines_span(script, RELEASE_FAILURE_OBSERVED_LINES)
+    if failure_selection is None or failure_selection[0] > report_marker_at:
         return fail(
             f"{label}: the failure report does not order its marker by the failed "
             "verification jobs' `observed_at` outputs, so a delayed pass over older "
@@ -3784,27 +3829,31 @@ def check_verify_report(label, data):
         ),
         "",
     )
-    if (
-        RELEASE_RUN_ATTEMPT not in report_marker_line
-        or RELEASE_OBSERVED_AT_ARG not in report_marker_line
-        or printf_marker_args(report_marker_line, RELEASE_REPORT_MARKER_FORMAT)
-        != RELEASE_FAILURE_MARKER_ARGS
-    ):
+    if report_marker_line.strip() != RELEASE_FAILURE_MARKER_LINE:
         return fail(
             f"{label}: the failure report does not pass github.run_attempt and "
-            "`$observed_at` to its marker in the positions its format requires, so the "
-            "time it orders by can be empty or wrong"
+            "`$observed_at` to its marker in the positions its format requires, or its "
+            "complete printf format has an extra conversion or text; the complete marker "
+            "format and its arguments must match together, so the time it orders by "
+            "cannot be empty or wrong"
         )
-    if (
-        script.count(RELEASE_OBSERVED_AT) != 1
-        or not has_lines(script, RELEASE_FALLBACK_LINES)
-        or script.find(RELEASE_FALLBACK_LINES[0])
-        > script.find(RELEASE_REPORT_MARKER_FORMAT)
-    ):
+    failure_fallback = lines_span(script, RELEASE_FALLBACK_LINES)
+    if script.count(RELEASE_OBSERVED_AT) != 1 or failure_fallback is None:
         return fail(
             f"{label}: the failure report assigns the report-time fallback without an "
             "empty-value guard, so it can overwrite the verification read time the marker "
             "should carry"
+        )
+    if (
+        failure_fallback[0] < failure_selection[1]
+        or failure_fallback[1] > report_marker_at
+    ):
+        return fail(
+            f"{label}: the failure report places its report-time fallback before the "
+            "complete verification read-time selection or after the failure marker, so "
+            "selecting the read time clears the fallback and the marker can carry an "
+            "empty time; the fallback must follow the complete selection block and "
+            "precede the marker"
         )
     for asset in REPORT_ASSETS:
         if asset not in script:
@@ -3947,9 +3996,12 @@ def check_verify_report(label, data):
             f"{label}: the resolution records its observation time after writing the "
             "resolution marker, so the marker carries no time to order it by"
         )
-    if not has_lines(recorded, RELEASE_RESOLUTION_OBSERVED_LINES) or recorded.find(
-        RELEASE_RESOLUTION_OBSERVED_LINES[0]
-    ) > recorded.find(RELEASE_RESOLUTION_MARKER_FORMAT):
+    resolution_marker_at = recorded.find(RELEASE_RESOLUTION_MARKER_FORMAT)
+    resolution_selection = lines_span(recorded, RELEASE_RESOLUTION_OBSERVED_LINES)
+    if (
+        resolution_selection is None
+        or resolution_selection[0] > resolution_marker_at
+    ):
         return fail(
             f"{label}: the resolution comment does not order its marker by the "
             "verification jobs' `observed_at` outputs, so a delayed pass over older "
@@ -3963,29 +4015,31 @@ def check_verify_report(label, data):
         ),
         "",
     )
-    if (
-        RELEASE_RUN_ATTEMPT not in resolution_marker_line
-        or RELEASE_OBSERVED_AT_ARG not in resolution_marker_line
-        or printf_marker_args(
-            resolution_marker_line, RELEASE_RESOLUTION_MARKER_FORMAT
-        )
-        != RELEASE_RESOLUTION_MARKER_ARGS
-    ):
+    if resolution_marker_line.strip() != RELEASE_RESOLUTION_MARKER_LINE:
         return fail(
             f"{label}: the resolution comment does not pass github.run_attempt and "
-            "`$observed_at` to its marker in the positions its format requires, so the "
-            "time it orders by can be empty or wrong"
+            "`$observed_at` to its marker in the positions its format requires, or its "
+            "complete printf format has an extra conversion or text; the complete marker "
+            "format and its arguments must match together, so the time it orders by "
+            "cannot be empty or wrong"
         )
-    if (
-        recorded.count(RELEASE_OBSERVED_AT) != 1
-        or not has_lines(recorded, RELEASE_FALLBACK_LINES)
-        or recorded.find(RELEASE_FALLBACK_LINES[0])
-        > recorded.find(RELEASE_RESOLUTION_MARKER_FORMAT)
-    ):
+    resolution_fallback = lines_span(recorded, RELEASE_FALLBACK_LINES)
+    if recorded.count(RELEASE_OBSERVED_AT) != 1 or resolution_fallback is None:
         return fail(
             f"{label}: the resolution comment assigns the report-time fallback without "
             "an empty-value guard, so it can overwrite the verification read time the "
             "marker should carry"
+        )
+    if (
+        resolution_fallback[0] < resolution_selection[1]
+        or resolution_fallback[1] > resolution_marker_at
+    ):
+        return fail(
+            f"{label}: the resolution comment places its report-time fallback before "
+            "the complete verification read-time selection or after the resolution "
+            "marker, so selecting the read time clears the fallback and the marker can "
+            "carry an empty time; the fallback must follow the complete selection block "
+            "and precede the marker"
         )
     if changes_issue_state(recorded):
         return fail(

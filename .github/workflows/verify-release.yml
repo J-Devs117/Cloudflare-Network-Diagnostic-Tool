@@ -56,7 +56,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
-      observed_at: ${{ steps.observed_at.outputs.at }}
+      observed_at: ${{ steps.observed_at.outputs.at || steps.download.outputs.at }}
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
       # `gh release download` reads the API with this token; read access is enough.
@@ -96,14 +96,23 @@ jobs:
 
       # Both assets, by name: check-release-assets.sh applies the checksum from the
       # SHA256SUMS beside the archive, so a release missing either one is already broken.
+      # Record the observation here too when the download fails: the failed step skips
+      # the next one, and a failure dated at report time could look newer than a later
+      # pass that read repaired assets first.
       - name: Download the published assets
+        id: download
         shell: bash
         run: |
           mkdir -p "dist/v${VERSION}"
+          status=0
           gh release download "$RELEASE_TAG" \
             --pattern mcp-installer-pack.tar.gz \
             --pattern SHA256SUMS \
-            --dir "dist/v${VERSION}"
+            --dir "dist/v${VERSION}" || status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "at=$(date -u +%s)" >> "$GITHUB_OUTPUT"
+            exit "$status"
+          fi
           ls -l "dist/v${VERSION}"
 
       # Record when the download finished, after the assets were fetched, so the
@@ -132,7 +141,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     outputs:
-      observed_at: ${{ steps.observed_at.outputs.at }}
+      observed_at: ${{ steps.observed_at.outputs.at || steps.download.outputs.at }}
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
       # `gh release download` reads the API with this token; read access is enough.
@@ -169,14 +178,23 @@ jobs:
 
       # The same two assets, by name, as the Linux job: a release missing either one is
       # already broken, and the checksum can only be applied to the pair.
+      # Record the observation here too when the download fails: the failed step skips
+      # the next one, and a failure dated at report time could look newer than a later
+      # pass that read repaired assets first.
       - name: Download the published assets
+        id: download
         shell: bash
         run: |
           mkdir -p "dist/v${VERSION}"
+          status=0
           gh release download "$RELEASE_TAG" \
             --pattern mcp-installer-pack.tar.gz \
             --pattern SHA256SUMS \
-            --dir "dist/v${VERSION}"
+            --dir "dist/v${VERSION}" || status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "at=$(date -u +%s)" >> "$GITHUB_OUTPUT"
+            exit "$status"
+          fi
           ls -l "dist/v${VERSION}"
 
       # Record when the download finished, as the Linux job does, so the observation

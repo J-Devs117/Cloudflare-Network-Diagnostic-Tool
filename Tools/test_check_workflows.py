@@ -1770,7 +1770,18 @@ class VerifyReportRule(unittest.TestCase):
         }
 
     def download(self):
-        return {"name": "Download the published assets", "run": "echo download"}
+        return {
+            "name": "Download the published assets",
+            "id": "download",
+            "shell": "bash",
+            "run": "\n".join(
+                [
+                    'mkdir -p "dist/v${VERSION}"',
+                    *check_workflows.RELEASE_DOWNLOAD_OBSERVED_LINES,
+                    'ls -l "dist/v${VERSION}"',
+                ]
+            ),
+        }
 
     def dispatch(self, **inputs):
         declared = {
@@ -1836,7 +1847,7 @@ class VerifyReportRule(unittest.TestCase):
                 "  " + check_workflows.RELEASE_CLOSED_ISSUE_LOOKUP,
                 "fi",
                 'if [ -n "$number" ]; then',
-                '  gh issue comment "$number" --body "$(printf \'Verifying %s passed again\\n\\n<!-- resolution: %s attempt=%s at=%s -->\' "$RELEASE_TAG" "$run_url" "$run_url" "${{ github.run_attempt }}" "$observed_at")"',
+                "  " + check_workflows.RELEASE_RESOLUTION_MARKER_LINE,
                 "fi",
             ]
         )
@@ -2098,6 +2109,59 @@ class VerifyReportRule(unittest.TestCase):
         data["jobs"]["verify"]["outputs"].pop("observed_at")
         self.assert_fails(data, "does not publish `observed_at`")
 
+    def test_a_verification_job_output_without_the_failed_download_fallback_fails(self):
+        for job_id in ("verify", "verify-windows"):
+            with self.subTest(job=job_id):
+                check_workflows.problems.clear()
+                data = self.workflow()
+                data["jobs"][job_id]["outputs"]["observed_at"] = (
+                    "${{ steps.observed_at.outputs.at }}"
+                )
+                self.assert_fails(data, "does not publish `observed_at`")
+
+    def test_a_download_step_without_failure_observation_fails(self):
+        block = "\n".join(check_workflows.RELEASE_DOWNLOAD_OBSERVED_LINES)
+        for job_id in ("verify", "verify-windows"):
+            with self.subTest(job=job_id):
+                check_workflows.problems.clear()
+                data = self.workflow()
+                download = next(
+                    step
+                    for step in data["jobs"][job_id]["steps"]
+                    if step.get("name") == "Download the published assets"
+                )
+                original = download["run"]
+                download["run"] = original.replace(
+                    block,
+                    'gh release download "$RELEASE_TAG" \\\n'
+                    '  --pattern mcp-installer-pack.tar.gz \\\n'
+                    '  --pattern SHA256SUMS \\\n'
+                    '  --dir "dist/v${VERSION}"',
+                )
+                self.assertNotEqual(download["run"], original)
+                self.assert_fails(
+                    data, "does not preserve the download's failing exit status"
+                )
+
+    def test_a_download_failure_that_discards_its_exit_status_fails(self):
+        for job_id in ("verify", "verify-windows"):
+            with self.subTest(job=job_id):
+                check_workflows.problems.clear()
+                data = self.workflow()
+                download = next(
+                    step
+                    for step in data["jobs"][job_id]["steps"]
+                    if step.get("name") == "Download the published assets"
+                )
+                original = download["run"]
+                download["run"] = original.replace(
+                    'exit "$status"', "exit 0"
+                )
+                self.assertNotEqual(download["run"], original)
+                self.assert_fails(
+                    data, "does not preserve the download's failing exit status"
+                )
+
     def test_an_observation_recorded_before_the_download_fails(self):
         data = self.workflow()
         steps = data["jobs"]["verify"]["steps"]
@@ -2108,16 +2172,17 @@ class VerifyReportRule(unittest.TestCase):
 
     def test_an_observation_step_with_a_condition_fails(self):
         for job_id in ("verify", "verify-windows"):
-            with self.subTest(job=job_id):
-                check_workflows.problems.clear()
-                data = self.workflow()
-                observed = next(
-                    step
-                    for step in data["jobs"][job_id]["steps"]
-                    if step.get("id") == "observed_at"
-                )
-                observed["if"] = "${{ always() }}"
-                self.assert_fails(data, "step-level condition")
+            for condition in ("${{ always() }}", False, "false"):
+                with self.subTest(job=job_id, condition=condition):
+                    check_workflows.problems.clear()
+                    data = self.workflow()
+                    observed = next(
+                        step
+                        for step in data["jobs"][job_id]["steps"]
+                        if step.get("id") == "observed_at"
+                    )
+                    observed["if"] = condition
+                    self.assert_fails(data, "step-level condition")
 
     def test_a_report_step_without_the_verification_observation_time_fails(self):
         for index in (0, 1):
@@ -2314,6 +2379,32 @@ class VerifyReportRule(unittest.TestCase):
             self.workflow(closing=script), "without an empty-value guard"
         )
 
+    def test_a_failure_fallback_before_the_read_time_selection_fails(self):
+        selection = "\n".join(check_workflows.RELEASE_FAILURE_OBSERVED_LINES)
+        guarded = "\n".join(check_workflows.RELEASE_FALLBACK_LINES)
+        script = self.filing().replace(
+            selection + "\n" + guarded,
+            guarded + "\n" + selection,
+        )
+        self.assertNotEqual(script, self.filing())
+        self.assert_fails(
+            self.workflow(filing=script),
+            "places its report-time fallback before the complete verification read-time selection",
+        )
+
+    def test_a_resolution_fallback_before_the_read_time_selection_fails(self):
+        selection = "\n".join(check_workflows.RELEASE_RESOLUTION_OBSERVED_LINES)
+        guarded = "\n".join(check_workflows.RELEASE_FALLBACK_LINES)
+        script = self.closing().replace(
+            selection + "\n" + guarded,
+            guarded + "\n" + selection,
+        )
+        self.assertNotEqual(script, self.closing())
+        self.assert_fails(
+            self.workflow(closing=script),
+            "places its report-time fallback before the complete verification read-time selection",
+        )
+
     def test_a_failure_marker_with_a_shifted_argument_fails(self):
         args = check_workflows.RELEASE_FAILURE_MARKER_ARGS
         shifted = args.replace('"$observed_at"', '"" "$observed_at"')
@@ -2330,6 +2421,28 @@ class VerifyReportRule(unittest.TestCase):
         self.assertNotEqual(script, self.closing())
         self.assert_fails(
             self.workflow(closing=script), "in the positions its format requires"
+        )
+
+    def test_a_failure_marker_format_change_with_the_same_arguments_fails(self):
+        script = self.filing().replace(
+            "printf '<!-- failure-report:",
+            "printf '%s<!-- failure-report:",
+        )
+        self.assertNotEqual(script, self.filing())
+        self.assert_fails(
+            self.workflow(filing=script),
+            "complete marker format and its arguments must match together",
+        )
+
+    def test_a_resolution_marker_format_change_with_the_same_arguments_fails(self):
+        script = self.closing().replace(
+            "<!-- resolution: %s attempt=%s at=%s -->",
+            "%s<!-- resolution: %s attempt=%s at=%s -->",
+        )
+        self.assertNotEqual(script, self.closing())
+        self.assert_fails(
+            self.workflow(closing=script),
+            "complete marker format and its arguments must match together",
         )
 
     def test_a_failure_report_that_ignores_the_verification_read_time_fails(self):
