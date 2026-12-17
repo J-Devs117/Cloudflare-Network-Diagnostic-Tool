@@ -92,7 +92,7 @@ class VerdictTest(unittest.TestCase):
         self.assertIn("for 4.0h", line)
         self.assertIn("more than the 3h bound", line)
         self.assertIn("wrangler", line)
-        self.assertIn(dispatcher.secret_name(), line)
+        self.assertIn(dispatcher.binding_name(), line)
 
     def test_the_bound_is_exclusive_on_both_sides(self):
         inside = [run(hours=2.99), run(hours=3.0)]
@@ -220,27 +220,27 @@ class SecretTest(unittest.TestCase):
         self.assertNotIn("GITHUB_DISPATCH_TOKEN", source)
 
     def test_the_stalled_line_names_the_secret_the_worker_reads(self):
-        name = dispatcher.secret_name()
+        name = dispatcher.binding_name()
         self.assertIsNotNone(name, dispatcher.CODE_NAME)
         _, line = dispatcher.verdict([run(hours=4.0)], AT, 3.0)
         self.assertIn(f"npx wrangler secret put {name}", line)
 
     def test_a_code_that_reads_another_name_moves_the_stalled_line(self):
         code = self.code(f"const token = env.{OTHER};\n")
-        name = dispatcher.secret_name(code)
+        name = dispatcher.binding_name(code)
         self.assertEqual(name, OTHER)
-        _, line = dispatcher.verdict([run(hours=4.0)], AT, 3.0, secret=name)
+        _, line = dispatcher.verdict([run(hours=4.0)], AT, 3.0, binding=name)
         self.assertIn(f"npx wrangler secret put {OTHER}", line)
         self.assertNotIn("GITHUB_DISPATCH_TOKEN", line)
 
     def test_a_code_that_names_no_binding_gives_the_stalled_line_no_name(self):
-        self.assertIsNone(dispatcher.secret_name(self.code("export default {};\n")))
-        _, line = dispatcher.verdict([run(hours=4.0)], AT, 3.0, secret=None)
+        self.assertIsNone(dispatcher.binding_name(self.code("export default {};\n")))
+        _, line = dispatcher.verdict([run(hours=4.0)], AT, 3.0, binding=None)
         self.assertIn(dispatcher.CODE_NAME, line)
         self.assertNotIn("secret put None", line)
 
     def test_a_binding_in_code_that_cannot_be_read_is_no_name(self):
-        self.assertIsNone(dispatcher.secret_name(HERE / "no-such-worker.js"))
+        self.assertIsNone(dispatcher.binding_name(HERE / "no-such-worker.js"))
 
 
 if __name__ == "__main__":

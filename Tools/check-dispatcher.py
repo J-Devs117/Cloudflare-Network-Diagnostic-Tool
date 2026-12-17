@@ -84,7 +84,7 @@ CODE = Path(__file__).resolve().parent.parent / CODE_NAME
 # The binding the Worker reads: `env.NAME`. Only the first is taken, since one Worker here
 # has one secret to set.
 BINDING = re.compile(r"\benv\.([A-Za-z_$][\w$]*)")
-# What `verdict(secret=...)` is given when the name is to be read from the code, so that a
+# What `verdict(binding=...)` is given when the name is to be read from the code, so that a
 # `None` it is handed can mean a code that names no secret.
 FROM_CODE = object()
 # Where the runner shows a file of Markdown on the run's own page: the log is read by
@@ -96,7 +96,7 @@ TRIES = 3
 PAUSE = 2.0
 
 
-def secret_name(code=CODE):
+def binding_name(code=CODE):
     """The secret the Worker reads, or None when its code names none this can read."""
     try:
         text = code.read_text(encoding="utf-8")
@@ -187,14 +187,14 @@ def runs_of(body):
     return [run for run in runs if isinstance(run, dict)]
 
 
-def verdict(runs, now, bound_hours, secret=FROM_CODE):
+def verdict(runs, now, bound_hours, binding=FROM_CODE):
     """(state, line) for the dispatches read: True clears, False files, None judges nothing.
 
     The bound is exclusive — a dispatch exactly `bound_hours` old still counts — so the
     first age that fails is the one a test can pin from both sides. A clear also needs
     two dispatches inside the bound, because one is what a press or a drill leaves and the
     runs carry no account to tell that press from the timer. `None` is a run that judged
-    neither way: it files nothing and closes nothing. `secret` is the name the stalled line
+    neither way: it files nothing and closes nothing. `binding` is the name the stalled line
     gives: the default reads it from the Worker's code, and None is a code that names none.
     """
     if not runs:
@@ -212,7 +212,7 @@ def verdict(runs, now, bound_hours, secret=FROM_CODE):
     age = (now - moment).total_seconds() / 3600.0
     at = moment.strftime(STAMP)
     if age > bound_hours:
-        name = secret_name() if secret is FROM_CODE else secret
+        name = binding_name() if binding is FROM_CODE else binding
         if name:
             setting = (
                 f"and set the secret with `npx wrangler secret put {name}`, the name "

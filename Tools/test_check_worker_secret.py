@@ -35,36 +35,36 @@ def load(name, filename):
     return module
 
 
-secret = load("check_worker_secret", "check-worker-secret.py")
+checker = load("check_worker_secret", "check-worker-secret.py")
 # The name the fixtures below are built around is the one the Worker's code reads, so a
 # rename in `src/index.js` moves it here too and no copy is left to edit by hand.
-SECRET = secret.binding_name(secret.CODE.read_text(encoding="utf-8"))
+BINDING_NAME = checker.binding_name(checker.CODE.read_text(encoding="utf-8"))
 # A credential-shaped name that differs from the Worker's, kept distinct after a rename.
-OTHER = "OTHER_" + SECRET
+STALE_NAME = "STALE_NAME_" + BINDING_NAME
 
 CODE = (
     "async function dispatch(env) {\n"
-    "  const token = env." + SECRET + ";\n"
+    "  const token = env." + BINDING_NAME + ";\n"
     "  if (!token) {\n"
     "    throw new Error(\n"
-    '      "' + SECRET + ' is not set: add it with `npx wrangler secret put ' + SECRET + '`"\n'
+    '      "' + BINDING_NAME + ' is not set: add it with `npx wrangler secret put ' + BINDING_NAME + '`"\n'
     "    );\n"
     "  }\n"
     "}\n"
 )
 README = (
-    "The Worker needs a GitHub token, stored as the secret `" + SECRET + "`.\n"
+    "The Worker needs a GitHub token, stored as the secret `" + BINDING_NAME + "`.\n"
     "\n"
     "```sh\n"
-    "npx wrangler secret put " + SECRET + "\n"
+    "npx wrangler secret put " + BINDING_NAME + "\n"
     "```\n"
     "\n"
-    "A failed run shows `outcome: exception` with `" + SECRET + " is not set`.\n"
+    "A failed run shows `outcome: exception` with `" + BINDING_NAME + " is not set`.\n"
 )
 DOC = (
     "**The dispatch cron still throws the token error.**\n"
-    "`main-health-dispatch` has no `" + SECRET + "` secret, so every run ends in an\n"
-    "exception carrying `" + SECRET + " is not set`.\n"
+    "`main-health-dispatch` has no `" + BINDING_NAME + "` secret, so every run ends in an\n"
+    "exception carrying `" + BINDING_NAME + " is not set`.\n"
 )
 
 
@@ -72,64 +72,64 @@ class AgreementTest(unittest.TestCase):
     """What one Worker and one README say to each other."""
 
     def test_the_tree_as_it_is_passes(self):
-        docs = [(name, path.read_text(encoding="utf-8")) for name, path in secret.DOCS]
+        docs = [(name, path.read_text(encoding="utf-8")) for name, path in checker.DOCS]
         self.assertEqual(
-            secret.check(
-                secret.CODE.read_text(encoding="utf-8"),
-                secret.README.read_text(encoding="utf-8"),
+            checker.check(
+                checker.CODE.read_text(encoding="utf-8"),
+                checker.README.read_text(encoding="utf-8"),
                 docs,
             ),
             [],
         )
 
     def test_a_name_in_the_code_and_the_readme_agrees(self):
-        self.assertEqual(secret.check(CODE, README), [])
+        self.assertEqual(checker.check(CODE, README), [])
 
     def test_one_stale_name_in_the_prose_is_a_finding_at_its_line(self):
-        stale = README.replace(SECRET, OTHER, 1)
-        findings = secret.check(CODE, stale)
+        stale = README.replace(BINDING_NAME, STALE_NAME, 1)
+        findings = checker.check(CODE, stale)
         self.assertEqual(len(findings), 1)
-        self.assertIn(f"{secret.README_NAME}:1", findings[0])
-        self.assertIn(OTHER, findings[0])
-        self.assertIn(SECRET, findings[0])
+        self.assertIn(f"{checker.README_NAME}:1", findings[0])
+        self.assertIn(STALE_NAME, findings[0])
+        self.assertIn(BINDING_NAME, findings[0])
 
     def test_a_quoted_error_line_with_another_name_is_one_finding(self):
-        stale = README.replace("`" + SECRET + " is not set", "`" + OTHER + " is not set")
-        findings = secret.check(CODE, stale)
+        stale = README.replace("`" + BINDING_NAME + " is not set", "`" + STALE_NAME + " is not set")
+        findings = checker.check(CODE, stale)
         self.assertEqual(len(findings), 1)
-        self.assertIn(f"{secret.README_NAME}:7", findings[0])
-        self.assertIn(OTHER, findings[0])
+        self.assertIn(f"{checker.README_NAME}:7", findings[0])
+        self.assertIn(STALE_NAME, findings[0])
 
     def test_a_quoted_error_line_without_the_name_is_a_finding(self):
         # The sentence the log carries names the secret; a quote of the rest of it
         # leaves a reader no name to look for.
-        stale = README.replace("`" + SECRET + " is not set", "`is not set`")
-        findings = secret.check(CODE, stale)
+        stale = README.replace("`" + BINDING_NAME + " is not set", "`is not set`")
+        findings = checker.check(CODE, stale)
         self.assertEqual(len(findings), 1)
-        self.assertIn(f"{secret.README_NAME}:7", findings[0])
+        self.assertIn(f"{checker.README_NAME}:7", findings[0])
         self.assertIn("is not set", findings[0])
 
     def test_a_readme_with_no_quote_is_a_finding(self):
         unquoted = README.split("A failed run")[0]
-        findings = secret.check(CODE, unquoted)
+        findings = checker.check(CODE, unquoted)
         self.assertEqual(len(findings), 1)
         self.assertIn("quotes no", findings[0])
-        self.assertIn(SECRET, findings[0])
+        self.assertIn(BINDING_NAME, findings[0])
 
     def test_a_code_with_no_binding_is_one_finding(self):
-        findings = secret.check("export default {};\n", README)
+        findings = checker.check("export default {};\n", README)
         self.assertEqual(len(findings), 1)
-        self.assertIn(secret.CODE_NAME, findings[0])
+        self.assertIn(checker.CODE_NAME, findings[0])
         self.assertIn("reads no env", findings[0])
 
     def test_a_code_that_names_no_secret_in_a_throw_is_one_finding(self):
         code = CODE.replace(
-            '"' + SECRET + " is not set: add it with `npx wrangler secret put " + SECRET + '`"',
+            '"' + BINDING_NAME + " is not set: add it with `npx wrangler secret put " + BINDING_NAME + '`"',
             '"the token is not set"',
         )
-        findings = secret.check(code, README)
+        findings = checker.check(code, README)
         self.assertEqual(len(findings), 1)
-        self.assertIn("throws no line naming " + SECRET, findings[0])
+        self.assertIn("throws no line naming " + BINDING_NAME, findings[0])
 
     def test_another_throw_ahead_of_the_token_guard_is_not_read(self):
         # A failed dispatch throws its own message, which names a workflow, not the
@@ -139,53 +139,53 @@ class AgreementTest(unittest.TestCase):
             "async function dispatch(env) {\n"
             '  throw new Error("could not dispatch main-health-audit.yml on main");',
         )
-        self.assertEqual(secret.check(code, README), [])
+        self.assertEqual(checker.check(code, README), [])
 
     def test_an_id_that_is_not_a_secret_name_is_not_compared(self):
-        # `CLOUDFLARE_ACCOUNT_ID` has a name of its own and is not this secret.
+        # `CLOUDFLARE_ACCOUNT_ID` has a name of its own and is not this checker.
         text = README + "No `CLOUDFLARE_ACCOUNT_ID` export is needed.\n"
-        self.assertEqual(secret.check(CODE, text), [])
+        self.assertEqual(checker.check(CODE, text), [])
 
     def test_every_copy_of_the_right_name_passes(self):
-        text = README + "`" + SECRET + "` is set and `wrangler secret list` shows it.\n"
-        self.assertEqual(secret.check(CODE, text), [])
+        text = README + "`" + BINDING_NAME + "` is set and `wrangler secret list` shows it.\n"
+        self.assertEqual(checker.check(CODE, text), [])
 
     def test_two_stale_copies_are_two_findings_in_line_order(self):
-        stale = README.replace(SECRET, OTHER)
-        findings = secret.check(CODE, stale)
+        stale = README.replace(BINDING_NAME, STALE_NAME)
+        findings = checker.check(CODE, stale)
         self.assertEqual(len(findings), 3)
-        self.assertIn(f"{secret.README_NAME}:1", findings[0])
-        self.assertIn(f"{secret.README_NAME}:4", findings[1])
-        self.assertIn(f"{secret.README_NAME}:7", findings[2])
+        self.assertIn(f"{checker.README_NAME}:1", findings[0])
+        self.assertIn(f"{checker.README_NAME}:4", findings[1])
+        self.assertIn(f"{checker.README_NAME}:7", findings[2])
 
     def test_a_doc_naming_the_secret_twice_passes(self):
-        self.assertEqual(secret.check(CODE, README, [(DOC_NAME, DOC)]), [])
+        self.assertEqual(checker.check(CODE, README, [(DOC_NAME, DOC)]), [])
 
     def test_a_stale_name_in_a_doc_is_a_finding_at_each_line(self):
-        stale = DOC.replace(SECRET, OTHER)
-        findings = secret.check(CODE, README, [(DOC_NAME, stale)])
+        stale = DOC.replace(BINDING_NAME, STALE_NAME)
+        findings = checker.check(CODE, README, [(DOC_NAME, stale)])
         self.assertEqual(len(findings), 2)
         self.assertIn(f"{DOC_NAME}:2", findings[0])
         self.assertIn(f"{DOC_NAME}:3", findings[1])
-        self.assertIn(OTHER, findings[0])
-        self.assertIn(SECRET, findings[0])
+        self.assertIn(STALE_NAME, findings[0])
+        self.assertIn(BINDING_NAME, findings[0])
 
     def test_one_stale_name_in_a_doc_leaves_the_good_copy_passing(self):
-        stale = DOC.replace(SECRET, OTHER, 1)
-        findings = secret.check(CODE, README, [(DOC_NAME, stale)])
+        stale = DOC.replace(BINDING_NAME, STALE_NAME, 1)
+        findings = checker.check(CODE, README, [(DOC_NAME, stale)])
         self.assertEqual(len(findings), 1)
         self.assertIn(f"{DOC_NAME}:2", findings[0])
-        self.assertIn(OTHER, findings[0])
+        self.assertIn(STALE_NAME, findings[0])
 
     def test_a_doc_with_no_name_is_a_finding(self):
-        findings = secret.check(CODE, README, [(DOC_NAME, "No secret is set here.\n")])
+        findings = checker.check(CODE, README, [(DOC_NAME, "No secret is set here.\n")])
         self.assertEqual(len(findings), 1)
-        self.assertIn(f"{DOC_NAME} names no {SECRET}", findings[0])
+        self.assertIn(f"{DOC_NAME} names no {BINDING_NAME}", findings[0])
 
     def test_a_credential_in_a_paragraph_naming_no_worker_is_left_alone(self):
         # Part G's `API_TOKEN` is a placeholder for the Cloudflare API, not this secret.
         other = "Part G calls the API with `Bearer <API_TOKEN>`.\n"
-        self.assertEqual(secret.check(CODE, README, [(DOC_NAME, DOC + "\n" + other)]), [])
+        self.assertEqual(checker.check(CODE, README, [(DOC_NAME, DOC + "\n" + other)]), [])
 
 
 class MainTest(unittest.TestCase):
@@ -202,7 +202,7 @@ class MainTest(unittest.TestCase):
             doc.write_text(doc_text, encoding="utf-8")
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                status = secret.main(code=code, readme=readme, docs=[(DOC_NAME, doc)])
+                status = checker.main(code=code, readme=readme, docs=[(DOC_NAME, doc)])
             return status, out.getvalue()
 
     def test_a_tree_that_agrees_says_ok_and_exits_zero(self):
@@ -212,14 +212,14 @@ class MainTest(unittest.TestCase):
         self.assertNotIn("finding", text)
 
     def test_a_tree_that_drifts_exits_one_and_names_the_count(self):
-        status, text = self.run_main(CODE, README.replace(SECRET, OTHER, 1))
+        status, text = self.run_main(CODE, README.replace(BINDING_NAME, STALE_NAME, 1))
         self.assertEqual(status, 1)
-        self.assertIn(f"{secret.README_NAME}:1", text)
+        self.assertIn(f"{checker.README_NAME}:1", text)
         self.assertIn("1 finding(s)", text)
         self.assertIn("must be the name", text)
 
     def test_a_doc_that_drifts_exits_one_and_names_the_doc_line(self):
-        status, text = self.run_main(CODE, README, DOC.replace(SECRET, OTHER, 1))
+        status, text = self.run_main(CODE, README, DOC.replace(BINDING_NAME, STALE_NAME, 1))
         self.assertEqual(status, 1)
         self.assertIn(f"{DOC_NAME}:2", text)
         self.assertIn("1 finding(s)", text)
@@ -227,7 +227,7 @@ class MainTest(unittest.TestCase):
     def test_the_real_tree_exits_zero(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            status = secret.main()
+            status = checker.main()
         self.assertEqual(status, 0, out.getvalue())
         self.assertIn("and 2 docs", out.getvalue())
 
