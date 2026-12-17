@@ -418,9 +418,12 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   issue rather than in a log. A later verification of the same tag closes it when
   per-platform completion markers in the issue body and bot comments show no current
   failure, using passes that match the served assets; a mixed run can reconcile an alert
-  when stored passes cover the remaining failures. An untimestamped failure is cleared only
-  by a later pass on the same served pair with a greater run id, and a failure on a
-  replaced asset pair is suppressed once the served pair has passed. The closer records the
+  when stored passes cover the remaining failures. The verification history keeps at most
+  the newest 32 asset pairs and 50,000 characters, always keeping the latest pending
+  marker so the body stays inside GitHub's size limit. An untimestamped failure is
+  cleared only by a later pass on the same served pair with a greater run id, and a
+  failure on a replaced asset pair is suppressed once the served pair has passed. The closer
+  records the
   alert as pending reconciliation before closing, resumes it on retry even when closed, and
   clears the record only after the post-close asset recheck and any required reopen
   succeed. A failed restore keeps the pending record for a later retry. When the closer

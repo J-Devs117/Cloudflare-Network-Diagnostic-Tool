@@ -645,6 +645,7 @@ VERIFY_REFRESH_PASSES_COMMAND = r"^[ \t]*refresh_covering_passes[ \t]*$"
 VERIFY_OPEN_ALERT = "lookup_open_alert"
 VERIFY_TRANSFER_PASSES = "transfer_alert_passes"
 VERIFY_TRANSFER_FAILURES = "transfer_alert_failures"
+VERIFY_JOURNAL_MERGE = "merge_journal_passes"
 VERIFY_SUCCESSOR_COVERS = "successor_covers_pending_failures"
 VERIFY_UNCOVERED_SUCCESSOR = (
     "if ! " + VERIFY_SUCCESSOR_COVERS + ' "$pending_number" "$successor"; then'
@@ -3821,6 +3822,7 @@ def check_verify_report(label, data):
         (VERIFY_TRANSFER_PASSES + "() {", "has no fallback-pass transfer helper"),
         (VERIFY_OPEN_ALERT + "() {", "has no open-alert lookup helper"),
         (VERIFY_TRANSFER_FAILURES + "() {", "has no failure-marker transfer helper"),
+        (VERIFY_JOURNAL_MERGE + "() {", "has no verification history merge helper"),
         (VERIFY_SUCCESSOR_COVERS + "() {", "has no successor failure-marker check"),
         (VERIFY_RESTORE_PENDING + "() {", "has no pending-alert restore helper"),
         ("latest_matching_pass_run", "does not read the run id of a matching pass"),
@@ -3846,6 +3848,14 @@ def check_verify_report(label, data):
         return fail(
             f"{label}: the shared served-asset recheck does not distinguish an "
             "inconclusive read from a verified mismatch"
+        )
+    if not all(
+        token in state_script
+        for token in ("max_keys", "body_limit", "length(header)", "pending_out", "pending[pcount]")
+    ):
+        return fail(
+            f"{label}: the verification history merge does not bound the issue body "
+            "by pass count and body length while keeping the latest pending record"
         )
     for what, text in (
         ("the step that files the issue", script),
