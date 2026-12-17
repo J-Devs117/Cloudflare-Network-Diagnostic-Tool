@@ -593,6 +593,7 @@ def check_old_node_is_refused(workdir):
         encoding="utf-8",
     )
     node.chmod(0o755)
+    # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
     completed = subprocess.run(
         ["bash", "installers/install-mcp-unified.sh"],
         cwd=tree_root,
@@ -647,6 +648,7 @@ def check_old_node_cli_is_refused(workdir):
         "Object.defineProperty(process.versions, 'node', { value: '16.20.2' });\n",
         encoding="utf-8",
     )
+    # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
     completed = subprocess.run(
         [node, "--require", str(preload), "installers/cli.js", "install"],
         cwd=tree_root,
@@ -667,6 +669,7 @@ def check_old_node_cli_is_refused(workdir):
 
 
 def run_cli_status(node, home):
+    # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
     return subprocess.run(
         [node, "installers/cli.js", "status"],
         cwd=tree_root,
@@ -788,6 +791,7 @@ def check_cli_status_layouts(label, workdir):
         print(f"-- {label}: node is missing, so the layouts cannot be checked")
         return
     home = workdir / "cli-server-layouts"
+    # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
     install = subprocess.run(
         [node, "installers/cli.js", "install"],
         cwd=tree_root,
@@ -856,6 +860,7 @@ def check_cli_start_uses_configured_server(label, workdir):
         return
     home = workdir / "cli-start-config"
     home.mkdir(parents=True, exist_ok=True)
+    # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
     completed = subprocess.run(
         [node, "installers/cli.js", "install"],
         cwd=tree_root,
