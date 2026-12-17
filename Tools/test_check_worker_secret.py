@@ -10,8 +10,9 @@ is, a name changed in the prose, in a command and in the quoted error line, the 
 dropped from that quote, a throw that names no secret, two throws of which only one does,
 a README with no quote at all, a credential-shaped name that is not this secret, a
 `secret put` command naming a suffixless, lowercase, quoted or continued name or no name
-at all, a reworded error quote beside a correct one, each stale quote on its own, and a
-runbook note whose copy is stale, one of its two copies stale, or missing.
+at all, a reworded error quote beside a correct one, each stale quote on its own, a bare
+property reference, a reworded quote with that property, and a runbook note whose copy is
+stale, one of its two copies stale, or missing.
 
 `main` is held to its printed line and its status as well, because `Tools/run-tests.py`
 reads only the status: a check that reported nothing and a check that found nothing have to
@@ -130,6 +131,18 @@ class AgreementTest(unittest.TestCase):
         self.assertIn(BINDING_NAME + " is missing", findings[0])
         self.assertIn(f"{checker.README_NAME}:9", findings[1])
         self.assertIn(BINDING_NAME + " is absent", findings[1])
+
+    def test_an_env_property_reference_is_not_an_error_quote(self):
+        text = README + "The Worker reads `env." + BINDING_NAME + "`.\n"
+        self.assertEqual(checker.check(CODE, text), [])
+
+    def test_a_reworded_env_quote_is_a_finding(self):
+        stale = README + "Another run shows `env." + BINDING_NAME + " is missing`.\n"
+        findings = checker.check(CODE, stale)
+        self.assertEqual(len(findings), 1)
+        self.assertIn(f"{checker.README_NAME}:8", findings[0])
+        self.assertIn("env." + BINDING_NAME + " is missing", findings[0])
+        self.assertIn(BINDING_NAME + " is not set", findings[0])
 
     def test_a_readme_with_no_quote_is_a_finding(self):
         unquoted = README.split("A failed run")[0]

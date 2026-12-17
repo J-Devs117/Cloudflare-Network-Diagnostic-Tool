@@ -80,8 +80,10 @@ PUT_NAME = re.compile(
 )
 # An inline code span, which is how the README quotes a log line.
 INLINE_CODE = re.compile(r"`([^`\n]+)`")
-# A shell command is not an error quote even when it names the secret.
+# A shell command is not an error quote even when it names the secret, and a bare
+# property reference like `env.NAME` is not one either; a reworded sentence is.
 COMMAND = re.compile(r"^\s*(?:npx\s+)?wrangler\b")
+PROPERTY = re.compile(r"env\.[A-Za-z_$][\w$]*")
 
 
 def binding_name(code_text):
@@ -128,7 +130,12 @@ def error_quotes(line, binding, tail):
     for found in INLINE_CODE.finditer(line):
         quote = found.group(1).strip()
         names_secret = name.search(quote) is not None
-        if names_secret and quote != binding and not COMMAND.match(quote):
+        if (
+            names_secret
+            and quote != binding
+            and not COMMAND.match(quote)
+            and not PROPERTY.fullmatch(quote)
+        ):
             quotes.append(quote)
         elif tail and tail in quote:
             quotes.append(quote)
