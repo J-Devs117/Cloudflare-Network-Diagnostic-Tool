@@ -41,13 +41,16 @@ either: a pull request on a gate that never reports is a fault to tell someone a
 fault in the tree, so the last line is `state: complete` or `state: incomplete` and
 `.github/workflows/main-health-audit.yml` files one issue from the `stalled: ` lines.
 
-The repair is a new pull request event on that branch, which is why the finding says to
-push a commit to it: an empty commit is enough, since `ci.yml` and `pin-review.yml` both
-trigger on `pull_request` with no path filter. A dispatch of `ci.yml` on the branch is
-named too, but it creates that half only: `pin-review.yml` has no `workflow_dispatch`, so
-no hand start can create its run on an existing head. A run held for approval is repaired
-by approving it instead: a maintainer's approval starts it, and later runs on that branch
-start without one.
+A head past the grace that did not start the gate is reported with the repair. A pull
+request with merge conflicts is repaired first: GitHub does not start `pull_request`
+workflows while the branch conflicts with `main`, so the finding says to merge `main`
+into the branch or rebase it, not to push an empty commit. Once the branch merges
+cleanly, a new pull request event starts both workflows, which an empty commit makes
+because `ci.yml` and `pin-review.yml` both trigger on `pull_request` with no path filter.
+A dispatch of `ci.yml` on the branch is named too, but it creates that half only:
+`pin-review.yml` has no `workflow_dispatch`, so no hand start can create its run on an
+existing head. A run held for approval is repaired by approving it instead: a
+maintainer's approval starts it, and later runs on that branch start without one.
 
 Usage:
     python Tools/check-pr-runs.py [--repo owner/name] [--grace-minutes 30]
@@ -214,6 +217,23 @@ def open_pulls(repo, token=None):
     return pulls
 
 
+def pull_details(repo, number, token=None):
+    """One pull request's current state, read from `/pulls/{number}`.
+
+    The list endpoint leaves `mergeable` and `mergeable_state` empty, so the only way to
+    tell a branch with conflicts from one that merges cleanly is to read the pull request
+    itself. A pull request whose merge state is still being computed answers
+    `mergeable: null`; only a clear `false` or the state `dirty` counts as a conflict.
+    """
+    answer = api(repo, f"/pulls/{number}", token)
+    if not isinstance(answer, dict):
+        raise ReadError(
+            f"the API answered for pull request #{number} with no pull request object, "
+            "so its merge conflicts were not read"
+        )
+    return answer
+
+
 def runs_on(repo, sha, token=None):
     """Every workflow run the API reports for one commit, page by page.
 
@@ -243,6 +263,14 @@ def runs_on(repo, sha, token=None):
 def run_path(run):
     """The workflow file that started a run, or "" when the answer carries none."""
     return str(run.get("path") or "")
+
+
+def has_conflicts(pull):
+    """True when GitHub reports that a pull request cannot merge because of conflicts."""
+    if not isinstance(pull, dict):
+        return False
+    state = str(pull.get("mergeable_state") or "").lower()
+    return pull.get("mergeable") is False or state == "dirty"
 
 
 def awaiting_approval(run):
@@ -305,6 +333,7 @@ def audit(
     read_pulls=None,
     read_runs=None,
     read_head=None,
+    read_pull=None,
     grace=GRACE_MINUTES,
     at=None,
 ):
@@ -314,15 +343,18 @@ def audit(
     A pull request is judged on the workflows its head started: a run of `ci.yml` and a run
     of `pin-review.yml` are the gate working, and either one missing is the finding once
     the head is past `grace`. A run held for approval counts as not started, since it
-    posts no check. A head inside the grace is `early` and reported as such, because
-    failing there would be this check racing GitHub. A read that fails for one pull
-    request leaves that one `unknown` and the rest judged, since a fault is not less real
-    for a second read that could not answer.
+    posts no check. A finding past the grace also reads the pull request's merge state, so
+    a branch with conflicts carries `conflict: True` for the repair wording. A head inside
+    the grace is `early` and reported as such, because failing there would be this check
+    racing GitHub. A read that fails for one pull request leaves that one `unknown` and
+    the rest judged, since a fault is not less real for a second read that could not
+    answer.
     """
     at = at or now()
     read_pulls = read_pulls or open_pulls
     read_runs = read_runs or runs_on
     read_head = read_head or head_date
+    read_pull = read_pull or pull_details
     findings = []
     early = []
     unknown = []
@@ -378,6 +410,11 @@ def audit(
                 }
             )
         )
+        try:
+            detail = read_pull(repo, number, token)
+        except ReadError as error:
+            unknown.append(str(error))
+            continue
         findings.append(
             {
                 "number": number,
@@ -388,6 +425,7 @@ def audit(
                 "missing": missing,
                 "waiting": tuple(path for path in missing if path in waiting),
                 "other": other,
+                "conflict": has_conflicts(detail),
             }
         )
     return open_count, findings, early, unknown
@@ -422,18 +460,22 @@ def missing_phrase(missing, waiting):
 def stalled_line(finding):
     """What one pull request that cannot report its required checks reads as in the log.
 
-    The repair is named as a new pull request event on the branch, which an empty commit
-    makes, and as a dispatch of `ci.yml` on it, which starts one of the two gate workflows
-    only: `pin-review.yml` carries no `workflow_dispatch`, so nothing but a new commit can
-    create its run on a head that already exists. A held run needs neither: a maintainer
-    approves it from the pull request's Checks page, and later runs start on their own.
+    A conflicting pull request is repaired by resolving its conflicts with `main`: GitHub
+    does not start `pull_request` workflows while the branch conflicts, so an empty commit
+    cannot start them. A mergeable branch is repaired by a new pull request event, which
+    an empty commit makes, and by a dispatch of `ci.yml` on it, which starts one of the
+    two gate workflows only: `pin-review.yml` carries no `workflow_dispatch`, so nothing
+    but a new commit can create its run on a head that already exists. A held run needs
+    neither: a maintainer approves it from the pull request's Checks page, and later runs
+    start on their own.
     """
     missing = finding["missing"]
     waiting = finding["waiting"]
+    conflict = bool(finding.get("conflict"))
     started = tuple(path for path in GATE_WORKFLOWS if path not in missing)
     phrase = missing_phrase(missing, waiting)
     clause = f"has a run of {name(started[0])} but {phrase}" if started else f"has {phrase}"
-    if waiting:
+    if waiting and not conflict:
         reason = (
             "GitHub holds a workflow run on a pull request from a fork until a maintainer "
             "approves it, and a held run posts no check, so the required checks in it "
@@ -442,6 +484,25 @@ def stalled_line(finding):
         repair = (
             "Approve the run from the pull request's Checks page (Approve and run), and "
             "later runs on that branch start without approval"
+        )
+    elif conflict:
+        if started:
+            reason = (
+                "its branch has merge conflicts with `main`, so GitHub does not start the "
+                f"gate workflows and `main`'s required checks in {name(missing[0])} will "
+                "wait for a status nothing sends"
+            )
+        else:
+            reason = (
+                "its branch has merge conflicts with `main`, and GitHub does not start "
+                "`pull_request` workflows while a pull request has merge conflicts, so "
+                "`main`'s required checks on it will wait for a status nothing sends"
+            )
+        repair = (
+            "Resolve the merge conflicts with `main` (merge `main` into that branch or "
+            "rebase it) and push: an empty commit does not start the workflows while the "
+            "branch has conflicts, and a dispatch of `.github/workflows/ci.yml` starts "
+            "that half only and cannot clear the conflict"
         )
     else:
         if started:
