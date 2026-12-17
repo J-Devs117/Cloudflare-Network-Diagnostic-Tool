@@ -135,36 +135,48 @@ entries have been removed. The first version in this repository is `1.0.0`.
   title is enumerated even past 1,000 issues, pull requests are ignored, and only the
   exact app logins are kept. The release lookup diagnostic also drops pull requests before
   naming an open issue under the searched title, so a same-title pull request is not blamed
-  on the author filter. The newest reconcile reads the combined history: it closes
-  every open issue when the pass's earliest download start follows every failure's latest
-  finish, or otherwise reopens the closed issue holding the newest failure or keeps it
-  open. Before closing open issues it rereads each one and keeps it open when a failure
-  appeared that the resolution does not establish as older, so reporter appends outside
-  the reconcile queue cannot land on a closed thread. A pass that finds no issue records
+  on the author filter. The newest reconcile reads the combined history: within each
+  issue it ranks resolutions by earliest download start and failures by latest finish,
+  then run id and attempt on ties, and closes every open issue only when the pass's
+  earliest download start follows every failure's latest finish. Otherwise it reopens the
+  closed issue holding the newest failure or keeps it open. Legacy markers without a time
+  order by run id and attempt; a marker with only `at=` uses that time as its start and is
+  compared before run ids, so run id and attempt decide only when both markers have no
+  time. Before closing open issues it rereads each one and keeps it open when a failure
+  appeared that the resolution does not establish as older. A failure appended after that
+  reread and before the close can still land on a closed thread; a later successful
+  reconcile reopens it. A drill writes a distinct `<!-- failure-report-drill: ... -->`
+  marker and its drill body and legacy drill lines are excluded from failure history, so a
+  drill cannot reopen or keep open a genuine tag alert. A pass that finds no issue records
   no resolution, so a delayed older failure can create an issue that stays open until a
   newer pass records a resolution.
   `Tools/check-workflows.py` requires the split, the case-safe concurrency group and
   `queue: max`, the matching report and reconcile titles, paginated author-filtered open
   and closed lookups, the exact app-login comment filter, the verification jobs'
-  `started_at` and `observed_at` outputs, the download step's start and finish timestamps
-  around the download with no condition and its failing status preserved, the complete
-  marker formats with their arguments, the guarded report-time fallback after the
-  complete interval selection block, the interval supersede rule in reconcile with run id
-  and attempt tie-breakers, the winning failure's issue and state inside its `is_newer`
-  branch, the reread before closing, the exact release-lookup diagnostic, the fail-closed
-  history reads, and active close and reopen command lines;
+  `started_at` and `observed_at` outputs, the download step's complete executable shape
+  (directory setup, interval recording, download, failing-status re-exit and listing)
+  with no condition or `continue-on-error` that suppresses failure, the complete marker
+  formats with their arguments, the guarded report-time fallback after the complete
+  interval selection block, the interval supersede rule in reconcile with resolutions
+  ranked by download start and failures by finish plus run id and attempt tie-breakers,
+  the winning failure's issue and state inside its `is_newer` branch, the reread before
+  closing, the exact release-lookup diagnostic, the fail-closed history reads, and active
+  close and reopen command lines;
   `Tools/test_check_workflows.py` covers the interleavings, pagination past the first
   page, pull-request filtering, a newer pass staying closed after an older reconcile runs,
   a delayed pass over older assets leaving a later successor failure open, a pass delayed
   after its download or overlapping the failure not closing it, a delayed failure
   download staying open against an older pass, a pass that started after the failure
   finished closing it, a later failure interval reopening a closed issue, the reread
-  keeping open against a late failure the pass does not supersede, distinct timestamps
-  across two issues, a failure on a closed predecessor keeping an open successor from
-  closing, download-failure observation and missing timestamps in both verification
-  jobs, complete-marker format changes with unchanged arguments, fallback blocks moved
-  above selection, a condition on the download step, a marker without `$started_at`, and
-  a reconcile step without the interval rule.
+  keeping open against a late failure the pass does not supersede, a qualifying pass on
+  the same issue not displaced by a slower overlapping pass, a drill report not changing
+  a genuine tag alert, distinct timestamps across two issues, a failure on a closed
+  predecessor keeping an open successor from closing, download-failure observation and
+  missing timestamps in both verification jobs, complete-marker format changes with
+  unchanged arguments, fallback blocks moved above selection, a condition on the download
+  step, an early exit before the interval and `continue-on-error` on both download steps,
+  a marker without `$started_at`, a reconcile step without the interval rule, and both
+  shipped download steps run with a stub `gh` and controlled clock for statuses 0 and 9.
 - `ruleset-audit.yml` and `verify-release-audit.yml` now serialize their audit job per
   effective issue title with `cancel-in-progress: false`, so two overlapping failures
   cannot both read the same body and let the older edit replace the newer findings, and
@@ -174,13 +186,15 @@ entries have been removed. The first version in this repository is `1.0.0`.
   step.
 - Scheduled audit failure reporters now reconcile an issue after a body edit or marker
   comment: they read its state, and when a pass closed it they reopen only if no newer
-  resolution supersedes this run, re-reading history after the reopen and closing back if
-  a newer pass resolved it in between. Every closer retries its post-close read three
-  times, then reopens the issue with a comment and exits nonzero if the read still fails.
-  The `main-health-audit.yml` pull-request drill clear now checks for a newer report before
-  closing. `Tools/check-workflows.py` pins each rule and `Tools/test_check_workflows.py`
-  covers each mutation and behavior, including comments that hide a read and lookups whose
-  spacing differs from the pinned line.
+  resolution supersedes every failure report, re-reading history after the reopen and
+  closing back if a newer pass resolved it in between. After that close they reread again
+  and reopen with a comment when a newer failure appeared, or when the read fails. Every
+  closer retries its post-close read three times, then reopens the issue with a comment
+  and exits nonzero if the read still fails. The `main-health-audit.yml` pull-request
+  drill clear now checks for a newer report before closing. `Tools/check-workflows.py`
+  pins each rule and `Tools/test_check_workflows.py` covers each mutation and behavior,
+  including comments that hide a read and lookups whose spacing differs from the pinned
+  line.
 - The other audits' closers now do the same because they have the same race:
   `pin-audit.yml`, `ruleset-audit.yml`, `verify-release-audit.yml`, `key-drift-audit.yml`
   and the four closing steps of `main-health-audit.yml` read the issue again after every
@@ -1003,11 +1017,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
   canned `FAIL: ` line before anything is downloaded; the reporter then files its issue and
   asks that input before it prints the wording a real failure uses, so a drilled issue
   opens by saying no release was verified rather than accusing one, and the next run
-  without the input closes it. `Tools/check-workflows.py`'s `check_verify_report` also
-  holds the input to a boolean defaulting to false, the drill step to a job the report
-  waits on and an exit that fails it, and the reporter to that ordering with the honest
-  sentence inside the branch the input selects; `Tools/test_check_workflows.py` pins each
-  half.
+  without the input closes it. The drill writes a distinct
+  `<!-- failure-report-drill: ... -->` marker and its body and legacy drill lines are
+  excluded from failure history, so a drill cannot reopen or keep open a genuine tag
+  alert. `Tools/check-workflows.py`'s `check_verify_report` also holds the input to a
+  boolean defaulting to false, the drill step to a job the report waits on and an exit
+  that fails it, and the reporter to that ordering with the honest sentence inside the
+  branch the input selects; `Tools/test_check_workflows.py` pins each half.
 - `.github/workflows/verify-release-audit.yml` reads every published release back for a
   green `verify-release.yml` run created after it was published. The dispatch in
   `release.yml` only asks GitHub for a run: a refused dispatch, a verifier that concluded

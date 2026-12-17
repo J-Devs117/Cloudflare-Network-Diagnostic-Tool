@@ -396,23 +396,28 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   immediately before `gh release download` and `observed_at` immediately after it, and
   when the download fails the step records that finish time and re-exits with its failing
   status so the job output still carries when the missing asset was seen. Failure and
-  resolution markers carry the interval; reconciliation closes an alert only when the
-  pass's earliest download start follows the failure's latest finish, so a pass delayed
-  after downloading older bytes cannot close it and a delayed failure download stays
-  open, with legacy markers without the interval ordered by run id and attempt. Reconcile
-  rereads each open issue before closing it and keeps it open when the resolution does
-  not establish a later download, so a reporter append outside its queue cannot land on
-  a closed issue. Each step reads the conclusions in `needs.<job>.result` rather than
-  `failure()` and `success()`, which report the report job's own status and are green under
-  `always()` — a drill against a published tag found the filing step skipped on the run it
-  exists for.
+  resolution markers carry the interval; within each issue reconciliation ranks
+  resolutions by earliest download start and failures by latest finish, then run id and
+  attempt on ties, and closes an alert only when the pass's earliest download start
+  follows the failure's latest finish, so a pass delayed after downloading older bytes
+  cannot close it and a delayed failure download stays open. A marker with only `at=`
+  uses that time as its start and is compared before run ids; run id and attempt decide
+  only when both markers have no time. Reconcile rereads each open issue before closing
+  it and keeps it open when the resolution does not establish a later download. A failure
+  appended after that reread and before the close can still land on a closed issue; a
+  later successful reconcile reopens it. Each step reads the conclusions in
+  `needs.<job>.result` rather than `failure()` and `success()`, which report the report
+  job's own status and are green under `always()` — a drill against a published tag found
+  the filing step skipped on the run it exists for.
   `Tools/check-workflows.py` holds every step in a job with `needs` and `always()` to that
   reading, so another reporter cannot repeat it. Both
   report steps are also the half a passing run never reaches, so the workflow carries a
   `simulate_failure` drill: a dispatch that sets the boolean — false by default, and one a
   release event cannot set at all — fails the Linux job with one canned `FAIL: ` line, and
   the issue it files opens by saying it was a drill rather than a verification that found
-  something.
+  something. The drill writes a distinct `<!-- failure-report-drill: ... -->` marker, and
+  its body and legacy drill lines are excluded from failure history, so a drill cannot
+  reopen or keep open a genuine tag alert.
 - `.github/workflows/verify-release-audit.yml` — runs `Tools/check-verify-release.py`
   daily and on demand with the job's own `GITHUB_TOKEN`, asking for every published
   release's `verify-release.yml` runs and failing a release with none for its exact tag

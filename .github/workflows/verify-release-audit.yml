@@ -151,20 +151,36 @@ jobs:
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           run_id=${{ github.run_id }}
           reconcile_issue() {
-            state=$(gh issue view "$1" --json state --jq '.state')
+            read_reconcile_runs() {
+              body=$(gh issue view "$1" --json body --jq '.body') || return 1
+              comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body') || return 1
+              reported=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* (failed|was drilled) on run|The key audit (failed|was drilled) on run|The .* key audit (failed|was drilled) on run)/ { print }' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
+              resolved=$(printf '%s\n%s\n' "$body" "$comments" | grep -o '^<!-- resolution: [^>]*-->$' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
+            }
+            state=$(gh issue view "$1" --json state --jq '.state') || exit 1
             if [ "$state" = "CLOSED" ]; then
-              resolution_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body')
-              resolved=$(printf '%s\n' "$resolution_comments" | grep -o '^<!-- resolution: [^>]*-->$' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
-              if [ -n "$resolved" ] && [ "$resolved" -gt "$run_id" ]; then
+              read_reconcile_runs "$1" || exit 1
+              if [ -n "$resolved" ] && [ "$resolved" -gt "$run_id" ] && { [ -z "$reported" ] || [ "$reported" -le "$resolved" ]; }; then
                 printf 'run %s already resolved issue #%s after this failure started, so it stays closed\n' "$resolved" "$1"
               else
                 gh issue reopen "$1"
                 # A pass can record its resolution between the read above and this reopen.
-                resolution_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body')
-                resolved=$(printf '%s\n' "$resolution_comments" | grep -o '^<!-- resolution: [^>]*-->$' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
-                if [ -n "$resolved" ] && [ "$resolved" -gt "$run_id" ]; then
+                read_reconcile_runs "$1" || exit 1
+                if [ -n "$resolved" ] && [ "$resolved" -gt "$run_id" ] && { [ -z "$reported" ] || [ "$reported" -le "$resolved" ]; }; then
                   gh issue close "$1"
-                  printf 'run %s already resolved issue #%s after this failure started, so it stays closed\n' "$resolved" "$1"
+                  # A failure can be reported between the read above and this close, so read
+                  # again after closing and reopen the issue when a newer failure is there.
+                  read_after_close_ok=''
+                  for _ in 1 2 3; do
+                    if read_reconcile_runs "$1"; then read_after_close_ok='true'; break; fi
+                  done
+                  if [ -z "$read_after_close_ok" ]; then
+                    gh issue reopen "$1" --comment "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it."
+                  elif [ -n "$reported" ] && [ "$reported" -gt "$run_id" ] && { [ -z "$resolved" ] || [ "$reported" -gt "$resolved" ]; }; then
+                    gh issue reopen "$1" --comment "Run $reported reported on this issue while this pass was closing it, so it is open again."
+                  else
+                    printf 'run %s already resolved issue #%s after this failure started, so it stays closed\n' "$resolved" "$1"
+                  fi
                 else
                   printf 'run %s reported on issue #%s as a pass closed it, so it is open again\n' "$run_id" "$1"
                 fi

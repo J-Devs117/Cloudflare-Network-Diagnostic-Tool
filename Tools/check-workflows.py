@@ -1745,6 +1745,11 @@ RELEASE_DOWNLOAD_OBSERVED_LINES = (
     'exit "$status"',
     "fi",
 )
+RELEASE_DOWNLOAD_STEP_LINES = (
+    'mkdir -p "dist/v${VERSION}"',
+    *RELEASE_DOWNLOAD_OBSERVED_LINES,
+    'ls -l "dist/v${VERSION}"',
+)
 RELEASE_FAILURE_OBSERVED_LINES = (
     "started_at=''",
     "observed_at=''",
@@ -1787,6 +1792,12 @@ RELEASE_REPORT_MARKER_FORMAT = "<!-- failure-report: %s attempt=%s from=%s at=%s
 RELEASE_FAILURE_MARKER_LINE = (
     f"printf '{RELEASE_REPORT_MARKER_FORMAT}\\n' " + RELEASE_FAILURE_MARKER_ARGS
 )
+RELEASE_DRILL_MARKER_FORMAT = (
+    "<!-- failure-report-drill: %s attempt=%s from=%s at=%s -->"
+)
+RELEASE_DRILL_MARKER_LINE = (
+    f"printf '{RELEASE_DRILL_MARKER_FORMAT}\\n' " + RELEASE_FAILURE_MARKER_ARGS
+)
 RELEASE_RESOLUTION_MARKER_FORMAT = "<!-- resolution: %s attempt=%s from=%s at=%s -->"
 RELEASE_RESOLUTION_PRINTF_FORMAT = (
     "Verifying %s passed again as of run %s, so both jobs applied the release "
@@ -1818,6 +1829,24 @@ RELEASE_KEY_LINES = (
     "}' | sort | tail -1 || true",
     "}",
 )
+RELEASE_RESOLUTION_KEY_LINES = (
+    "resolution_key() {",
+    "grep -o 'actions/runs/[0-9]*\\( attempt=[0-9]*\\)\\?\\( from=[0-9]*\\)\\?\\( at=[0-9]*\\)\\?' | awk '{",
+    'run=$1; sub("actions/runs/", "", run)',
+    "att=1; frm=0; at=0",
+    "for (i = 2; i <= NF; i++) {",
+    'if ($i ~ /^attempt=/) { att=substr($i, 9) }',
+    'else if ($i ~ /^from=/) { frm=substr($i, 6) }',
+    'else if ($i ~ /^at=/) { at=substr($i, 4) }',
+    "}",
+    'if (att == "") att=1',
+    'if (at == "") at=0',
+    'if (frm == "" || frm == "0") { if (at != "0") frm=at }',
+    'if (frm == "") frm=0',
+    'if (length(at) <= 18 && (at == "0" || at ~ /^[1-9][0-9]*$/) && length(frm) <= 18 && (frm == "0" || frm ~ /^[1-9][0-9]*$/) && length(run) <= 18 && run ~ /^[1-9][0-9]*$/ && length(att) <= 9 && att ~ /^[1-9][0-9]*$/) printf "%018s %018s %09s %018s %s %s %s %s\\n", frm, run, att, at, run, att, frm, at',
+    "}' | sort | tail -1 || true",
+    "}",
+)
 RELEASE_IS_NEWER_LINES = (
     "is_newer() {",
     '[ -n "$2" ] && { [ -z "$5" ] || [ "$1" -gt "$4" ] || { [ "$1" -eq "$4" ] && { [ "$2" -gt "$5" ] || { [ "$2" -eq "$5" ] && [ "$3" -gt "$6" ]; }; }; }; }',
@@ -1834,7 +1863,6 @@ RELEASE_RESOLVES_LATER_LINES = (
 )
 RELEASE_BEST_LINES = (
     "best_reported_at=0",
-    "best_reported_from=0",
     "best_reported=''",
     "best_reported_attempt=1",
     "best_resolved_at=0",
@@ -1844,7 +1872,6 @@ RELEASE_BEST_LINES = (
 )
 RELEASE_REPORTED_UPDATE_LINES = (
     "best_reported_at=$reported_at",
-    "best_reported_from=$reported_from",
     "best_reported=$reported",
     "best_reported_attempt=$reported_attempt",
     "reported_issue=$number",
@@ -1859,9 +1886,8 @@ RELEASE_RESOLVED_UPDATE_LINES = (
 RELEASE_REPORT_FIELDS_LINES = (
     "reported=$(printf '%s\\n' \"$reported_key\" | awk '{print $5}')",
     "reported_attempt=$(printf '%s\\n' \"$reported_key\" | awk '{print $6}')",
-    "reported_from=$(printf '%s\\n' \"$reported_key\" | awk '{print $7}')",
     "reported_at=$(printf '%s\\n' \"$reported_key\" | awk '{print $8}')",
-    'if [ -z "$reported" ]; then reported_attempt=1; reported_from=0; reported_at=0; fi',
+    'if [ -z "$reported" ]; then reported_attempt=1; reported_at=0; fi',
 )
 RELEASE_RESOLUTION_FIELDS_LINES = (
     "resolved=$(printf '%s\\n' \"$resolved_key\" | awk '{print $5}')",
@@ -1872,16 +1898,17 @@ RELEASE_RESOLUTION_FIELDS_LINES = (
 )
 RELEASE_REPORT_READ = (
     "reports=$(printf '%s\\n%s\\n' \"$body\" \"$comments\" | awk "
-    "'(NR == 1 && /^(The .*audit|Verifying )/) || /^<!-- failure-report: [^>]*-->$/ || "
-    "/^(Verifying .* (failed|was drilled) on run|The key audit (failed|was drilled) on run|"
-    "The .* key audit (failed|was drilled) on run)/ { print }')"
+    "'(NR == 1 && /^(The .*audit|Verifying )/ && !/ was drilled on run/) || "
+    "/^<!-- failure-report: [^>]*-->$/ || "
+    "/^(Verifying .* failed on run|The key audit failed on run|"
+    "The .* key audit failed on run)/ { print }')"
 )
 RELEASE_RESOLUTION_READ = (
     "resolutions=$(printf '%s\\n%s\\n' \"$body\" \"$comments\" | "
     "grep -o '^<!-- resolution: [^>]*-->$' || true)"
 )
 RELEASE_REPORT_KEY = 'reported_key=$(printf \'%s\\n\' "$reports" | release_key)'
-RELEASE_RESOLUTION_KEY = 'resolved_key=$(printf \'%s\\n\' "$resolutions" | release_key)'
+RELEASE_RESOLUTION_KEY = 'resolved_key=$(printf \'%s\\n\' "$resolutions" | resolution_key)'
 RELEASE_RESOLVED_NEWER_GUARD = (
     'if [ -n "$best_resolved" ] && { [ -z "$best_reported" ] || '
     'resolves_later "$best_resolved_from" "$best_resolved_at" "$best_resolved" '
@@ -1945,9 +1972,8 @@ RELEASE_CLOSE_RECHECK_LINES = (
     'late_key=$(printf \'%s\\n\' "$reports" | release_key)',
     "late_reported=$(printf '%s\\n' \"$late_key\" | awk '{print $5}')",
     "late_attempt=$(printf '%s\\n' \"$late_key\" | awk '{print $6}')",
-    "late_from=$(printf '%s\\n' \"$late_key\" | awk '{print $7}')",
     "late_at=$(printf '%s\\n' \"$late_key\" | awk '{print $8}')",
-    'if [ -z "$late_reported" ]; then late_attempt=1; late_from=0; late_at=0; fi',
+    'if [ -z "$late_reported" ]; then late_attempt=1; late_at=0; fi',
     'if [ -n "$late_reported" ] && ! resolves_later "$best_resolved_from" '
     '"$best_resolved_at" "$best_resolved" "$best_resolved_attempt" '
     '"$late_at" "$late_reported" "$late_attempt"; then',
@@ -2012,20 +2038,36 @@ ISSUE_READ_AFTER_CLOSE_LINES = (
 ISSUE_RECONCILE_CALL = 'reconcile_issue "$number"'
 ISSUE_RECONCILE_LINES = (
     "reconcile_issue() {",
-    'state=$(gh issue view "$1" --json state --jq \'.state\')',
+    "read_reconcile_runs() {",
+    'body=$(gh issue view "$1" --json body --jq \'.body\') || return 1',
+    'comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq \'.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body\') || return 1',
+    'reported=$(printf \'%s\\n%s\\n\' "$body" "$comments" | awk \'(NR == 1 && /^(The .*audit|Verifying )/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* (failed|was drilled) on run|The key audit (failed|was drilled) on run|The .* key audit (failed|was drilled) on run)/ { print }\' | grep -o \'actions/runs/[0-9]*\' | awk -F/ \'length($NF) <= 18 && $NF !~ /^0/ {print $NF}\' | sort -n | tail -1 || true)',
+    'resolved=$(printf \'%s\\n%s\\n\' "$body" "$comments" | grep -o \'^<!-- resolution: [^>]*-->$\' | grep -o \'actions/runs/[0-9]*\' | awk -F/ \'length($NF) <= 18 && $NF !~ /^0/ {print $NF}\' | sort -n | tail -1 || true)',
+    "}",
+    'state=$(gh issue view "$1" --json state --jq \'.state\') || exit 1',
     'if [ "$state" = "CLOSED" ]; then',
-    'resolution_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq \'.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body\')',
-    'resolved=$(printf \'%s\\n\' "$resolution_comments" | grep -o \'^<!-- resolution: [^>]*-->$\' | grep -o \'actions/runs/[0-9]*\' | awk -F/ \'length($NF) <= 18 && $NF !~ /^0/ {print $NF}\' | sort -n | tail -1 || true)',
-    'if [ -n "$resolved" ] && [ "$resolved" -gt "$run_id" ]; then',
+    'read_reconcile_runs "$1" || exit 1',
+    'if [ -n "$resolved" ] && [ "$resolved" -gt "$run_id" ] && { [ -z "$reported" ] || [ "$reported" -le "$resolved" ]; }; then',
     'printf \'run %s already resolved issue #%s after this failure started, so it stays closed\\n\' "$resolved" "$1"',
     "else",
     'gh issue reopen "$1"',
     "# A pass can record its resolution between the read above and this reopen.",
-    'resolution_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq \'.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body\')',
-    'resolved=$(printf \'%s\\n\' "$resolution_comments" | grep -o \'^<!-- resolution: [^>]*-->$\' | grep -o \'actions/runs/[0-9]*\' | awk -F/ \'length($NF) <= 18 && $NF !~ /^0/ {print $NF}\' | sort -n | tail -1 || true)',
-    'if [ -n "$resolved" ] && [ "$resolved" -gt "$run_id" ]; then',
+    'read_reconcile_runs "$1" || exit 1',
+    'if [ -n "$resolved" ] && [ "$resolved" -gt "$run_id" ] && { [ -z "$reported" ] || [ "$reported" -le "$resolved" ]; }; then',
     'gh issue close "$1"',
+    "# A failure can be reported between the read above and this close, so read",
+    "# again after closing and reopen the issue when a newer failure is there.",
+    "read_after_close_ok=''",
+    "for _ in 1 2 3; do",
+    'if read_reconcile_runs "$1"; then read_after_close_ok=\'true\'; break; fi',
+    "done",
+    'if [ -z "$read_after_close_ok" ]; then',
+    'gh issue reopen "$1" --comment "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it."',
+    'elif [ -n "$reported" ] && [ "$reported" -gt "$run_id" ] && { [ -z "$resolved" ] || [ "$reported" -gt "$resolved" ]; }; then',
+    'gh issue reopen "$1" --comment "Run $reported reported on this issue while this pass was closing it, so it is open again."',
+    "else",
     'printf \'run %s already resolved issue #%s after this failure started, so it stays closed\\n\' "$resolved" "$1"',
+    "fi",
     "else",
     'printf \'run %s reported on issue #%s as a pass closed it, so it is open again\\n\' "$run_id" "$1"',
     "fi",
@@ -2095,6 +2137,15 @@ def lines_span(script, lines):
 def has_lines(script, lines):
     """Whether `script` contains `lines`, compared after stripping indentation."""
     return lines_span(script, lines) is not None
+
+
+def executable_lines(script):
+    """The non-blank, non-comment lines of a shell script, stripped of indentation."""
+    return [
+        line.strip()
+        for line in script.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
 
 
 def has_active_command(script, prefix):
@@ -2191,8 +2242,12 @@ def newest_run_problems(script, messages):
     # issue after the real one. A comparison must use the read for the current issue.
     # Comment lines are not commands: a commented reader still matches the text but never
     # runs, so the comparison would use an id left behind by an earlier call.
+    scan_script = script
+    reconcile_span = lines_span(script, ISSUE_RECONCILE_LINES)
+    if reconcile_span is not None:
+        scan_script = script[: reconcile_span[0]] + script[reconcile_span[1] :]
     commands = "\n".join(
-        line for line in script.splitlines() if not line.lstrip().startswith("#")
+        line for line in scan_script.splitlines() if not line.lstrip().startswith("#")
     )
     read_current = False
     for match in ISSUE_FRESHNESS_MARKERS.finditer(commands):
@@ -3629,10 +3684,8 @@ def check_verify_report(label, data):
         if (
             download_step.get("id") != "download"
             or download_step.get("shell") != "bash"
-            or not has_lines(
-                str(download_step.get("run") or ""),
-                RELEASE_DOWNLOAD_OBSERVED_LINES,
-            )
+            or executable_lines(str(download_step.get("run") or ""))
+            != list(RELEASE_DOWNLOAD_STEP_LINES)
         ):
             return fail(
                 f"{label}: job {job_id!r}'s download step does not preserve the "
@@ -3640,13 +3693,25 @@ def check_verify_report(label, data):
                 "(`started` before the download and `at` after it) in the `download` "
                 "output, so a failed download either exits 0 or has no observation time "
                 "and its report is dated at report time instead of when the missing asset "
-                "was seen"
+                "was seen; its complete executable shape must be the directory setup, "
+                "interval recording, download, failing-status re-exit and listing, with "
+                "no extra command that can exit before the interval is recorded"
             )
         if "if" in download_step:
             return fail(
                 f"{label}: job {job_id!r}'s download step has a step-level condition "
                 f"{download_step.get('if')!r}; it must run on every verification so the "
                 "download interval is recorded for every verification"
+            )
+        if (
+            "continue-on-error" in download_step
+            and download_step.get("continue-on-error") is not False
+        ):
+            return fail(
+                f"{label}: job {job_id!r}'s download step sets continue-on-error to "
+                f"{download_step.get('continue-on-error')!r}; it must be omitted or "
+                "literal false so a failed download fails the step and preserves its "
+                "exit status"
             )
 
     filers, state_steps, record_steps = [], [], []
@@ -3873,6 +3938,53 @@ def check_verify_report(label, data):
             "requires, or its complete printf format has an extra conversion or text; "
             "the complete marker format and its arguments must match together, so the "
             "download interval it orders by cannot be empty or wrong"
+        )
+    if RELEASE_DRILL_MARKER_FORMAT not in script:
+        return fail(
+            f"{label}: the failure report writes no distinct drill marker, so a drill's "
+            "canned failure is counted as a genuine failure and can reopen or keep open "
+            "a resolved tag alert"
+        )
+    drill_marker_line = next(
+        (
+            line
+            for line in script.splitlines()
+            if RELEASE_DRILL_MARKER_FORMAT in line
+        ),
+        "",
+    )
+    if drill_marker_line.strip() != RELEASE_DRILL_MARKER_LINE:
+        return fail(
+            f"{label}: the drill report does not pass github.run_attempt, "
+            "`$started_at` and `$observed_at` to its marker in the positions its format "
+            "requires, or its complete printf format has an extra conversion or text; "
+            "the drill marker must be distinct from the failure marker so reconciliation "
+            "ignores it"
+        )
+    drill_guard = 'if [ "$drilled" = \'true\' ]; then'
+    drill_at = script.find(RELEASE_DRILL_MARKER_LINE)
+    guard_at = script.rfind(drill_guard, 0, drill_at)
+    guard_line = script.rfind("\n", 0, guard_at) + 1 if guard_at >= 0 else -1
+    drill_branch = (
+        branch_body(script[guard_line:], drill_guard) if guard_at >= 0 else None
+    )
+    drill_else = (
+        branch_else_body(script[guard_line:], drill_guard)
+        if guard_at >= 0
+        else None
+    )
+    if (
+        drill_branch is None
+        or RELEASE_DRILL_MARKER_LINE not in drill_branch
+        or RELEASE_FAILURE_MARKER_LINE in drill_branch
+        or drill_else is None
+        or RELEASE_FAILURE_MARKER_LINE not in drill_else
+        or RELEASE_DRILL_MARKER_LINE in drill_else
+    ):
+        return fail(
+            f"{label}: the failure report does not write the drill marker only in the "
+            "drilled branch and the failure marker only in the real-failure branch, so "
+            "a drill can be counted as a genuine failure or a real failure can be ignored"
         )
     failure_fallback = lines_span(script, RELEASE_FALLBACK_LINES)
     if script.count(RELEASE_OBSERVED_AT) != 1 or failure_fallback is None:
@@ -4218,6 +4330,7 @@ def check_verify_report(label, data):
         )
     if (
         not has_lines(reconcile_script, RELEASE_KEY_LINES)
+        or not has_lines(reconcile_script, RELEASE_RESOLUTION_KEY_LINES)
         or not has_lines(reconcile_script, RELEASE_IS_NEWER_LINES)
         or not has_lines(reconcile_script, RELEASE_RESOLVES_LATER_LINES)
         or not has_lines(reconcile_script, RELEASE_BEST_LINES)
@@ -4229,11 +4342,11 @@ def check_verify_report(label, data):
         or RELEASE_RESOLUTION_KEY not in reconcile_script
     ):
         return fail(
-            f"{label}: the reconcile step does not compute the newest failure and "
-            "resolution from the issue body and app comments by observation time, then "
-            "run id and run attempt, or does not require a pass's earliest download "
-            "start to follow the failure's latest download finish before it supersedes "
-            "the failure"
+            f"{label}: the reconcile step does not compute the newest failure by "
+            "observation time and the newest resolution by download start from the issue "
+            "body and app comments, then run id and run attempt, or does not require a "
+            "pass's earliest download start to follow the failure's latest download "
+            "finish before it supersedes the failure"
         )
     reported_update_guard = (
         'if is_newer "$reported_at" "$reported" "$reported_attempt" '
@@ -5573,6 +5686,12 @@ past 65,536 characters is refused with a 422 that files nothing.
         )
         return
     script = guarded[0]["script"]
+    # The pinned reconcile helper comments only when it reopens an issue after a close,
+    # so it is not the per-run refresh comment the form rule bars or requires.
+    scan_script = script
+    reconcile_span = lines_span(script, ISSUE_RECONCILE_LINES)
+    if reconcile_span is not None:
+        scan_script = script[: reconcile_span[0]] + script[reconcile_span[1] :]
     # Which form refreshes the issue is the audit's own: a comment keeps what the earlier
     # runs found, and a replaced body always reads as the current state — which is what a
     # run every merge needs, or the same finding buries itself under dozens of
@@ -5586,7 +5705,7 @@ past 65,536 characters is refused with a 422 that files nothing.
         )
         return
     other = "edit" if refresh == "comment" else "comment"
-    if "issue create" not in script:
+    if "issue create" not in scan_script:
         fail(
             f"{label}: the failure report cannot open an issue, since `gh issue create` "
             "is gone; the first failure would be written nowhere"
@@ -5597,16 +5716,16 @@ past 65,536 characters is refused with a 422 that files nothing.
     if other == "comment":
         stray = [
             line.strip()
-            for line in script.splitlines()
+            for line in scan_script.splitlines()
             if f"gh issue {other}" in line
             and not (
                 audit.get("body_compare")
                 and line.strip() == ISSUE_BODY_MARKER_COMMENT
             )
         ]
-    elif f"issue {other}" in script:
+    elif f"issue {other}" in scan_script:
         stray = [other]
-    if f"issue {refresh}" not in script:
+    if f"issue {refresh}" not in scan_script:
         fail(
             f"{label}: the failure report cannot refresh the issue, since `gh issue "
             f"{refresh}` is gone; {audit['unrefreshed']}"
@@ -5616,7 +5735,7 @@ past 65,536 characters is refused with a 422 that files nothing.
             f"{label}: the failure report also runs `gh issue {other}`, "
             f"{audit['restacked']}"
         )
-    if "issue create" not in script or f"issue {refresh}" not in script or stray:
+    if "issue create" not in scan_script or f"issue {refresh}" not in scan_script or stray:
         return
 
     # A replaced body names the findings and the failure marker this run read. The audit's
@@ -6998,7 +7117,8 @@ def reporter_reconcile_problems(script):
     if not has_lines(script, ISSUE_RECONCILE_LINES):
         yield (
             "does not define reconcile_issue to reopen a closed issue unless a newer "
-            "resolution supersedes its failure report"
+            "resolution supersedes every failure report, or to reread after closing it "
+            "and reopen when a newer failure appeared"
         )
     lines = script.splitlines()
     for index, line in enumerate(lines):

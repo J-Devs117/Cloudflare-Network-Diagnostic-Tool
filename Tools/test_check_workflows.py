@@ -1815,7 +1815,11 @@ class VerifyReportRule(unittest.TestCase):
                 check_workflows.RELEASE_TITLE_JSON,
                 check_workflows.RELEASE_ISSUE_LOOKUP,
                 check_workflows.RELEASE_ISSUE_MISS_LOGINS,
-                check_workflows.RELEASE_FAILURE_MARKER_LINE,
+                'if [ "$drilled" = \'true\' ]; then',
+                "  " + check_workflows.RELEASE_DRILL_MARKER_LINE,
+                "else",
+                "  " + check_workflows.RELEASE_FAILURE_MARKER_LINE,
+                "fi",
                 'if [ -n "$number" ]; then',
                 '  gh issue comment "$number" --body-file verify-report-issue.md',
                 "else",
@@ -1864,6 +1868,7 @@ class VerifyReportRule(unittest.TestCase):
                 "fi",
                 "primary=$number",
                 *check_workflows.RELEASE_KEY_LINES,
+                *check_workflows.RELEASE_RESOLUTION_KEY_LINES,
                 *check_workflows.RELEASE_IS_NEWER_LINES,
                 *check_workflows.RELEASE_RESOLVES_LATER_LINES,
                 *check_workflows.RELEASE_BEST_LINES,
@@ -1883,7 +1888,6 @@ class VerifyReportRule(unittest.TestCase):
                 *["  " + line for line in check_workflows.RELEASE_RESOLUTION_FIELDS_LINES],
                 '  if is_newer "$reported_at" "$reported" "$reported_attempt" "$best_reported_at" "$best_reported" "$best_reported_attempt"; then',
                 "    best_reported_at=$reported_at",
-                "    best_reported_from=$reported_from",
                 "    best_reported=$reported",
                 "    best_reported_attempt=$reported_attempt",
                 "    reported_issue=$number",
@@ -2214,6 +2218,50 @@ class VerifyReportRule(unittest.TestCase):
                     )
                     download["if"] = condition
                     self.assert_fails(data, "step-level condition")
+
+    def test_a_download_step_that_exits_before_recording_the_interval_fails(self):
+        for job_id in ("verify", "verify-windows"):
+            with self.subTest(job=job_id):
+                check_workflows.problems.clear()
+                data = self.workflow()
+                download = next(
+                    step
+                    for step in data["jobs"][job_id]["steps"]
+                    if step.get("name") == "Download the published assets"
+                )
+                original = download["run"]
+                download["run"] = "exit 0\n" + original
+                self.assertNotEqual(download["run"], original)
+                self.assert_fails(
+                    data, "does not preserve the download's failing exit status"
+                )
+
+    def test_a_download_step_with_continue_on_error_fails(self):
+        for job_id in ("verify", "verify-windows"):
+            for value in (True, "${{ always() }}", "false", None):
+                with self.subTest(job=job_id, value=value):
+                    check_workflows.problems.clear()
+                    data = self.workflow()
+                    download = next(
+                        step
+                        for step in data["jobs"][job_id]["steps"]
+                        if step.get("name") == "Download the published assets"
+                    )
+                    download["continue-on-error"] = value
+                    self.assert_fails(data, "continue-on-error")
+
+    def test_a_download_step_with_literal_false_continue_on_error_passes(self):
+        for job_id in ("verify", "verify-windows"):
+            with self.subTest(job=job_id):
+                check_workflows.problems.clear()
+                data = self.workflow()
+                download = next(
+                    step
+                    for step in data["jobs"][job_id]["steps"]
+                    if step.get("name") == "Download the published assets"
+                )
+                download["continue-on-error"] = False
+                self.assertEqual(self.failures(data), [])
 
     def test_a_report_step_without_the_verification_interval_fails(self):
         for index in (0, 1):
@@ -2593,7 +2641,7 @@ class VerifyReportRule(unittest.TestCase):
         self.assertNotEqual(script, self.reconcile())
         self.assert_fails(
             self.workflow(reconcile=script),
-            "by observation time, then run id and run attempt",
+            "does not compute the newest failure by observation time",
         )
 
     def test_a_reconcile_step_without_the_download_interval_rule_fails(self):
@@ -2609,13 +2657,35 @@ class VerifyReportRule(unittest.TestCase):
 
     def test_a_reconcile_step_with_a_shifted_field_split_fails(self):
         script = self.reconcile().replace(
-            "reported_from=$(printf '%s\\n' \"$reported_key\" | awk '{print $7}')",
-            "reported_from=$(printf '%s\\n' \"$reported_key\" | awk '{print $6}')",
+            "reported_at=$(printf '%s\\n' \"$reported_key\" | awk '{print $8}')",
+            "reported_at=$(printf '%s\\n' \"$reported_key\" | awk '{print $7}')",
         )
         self.assertNotEqual(script, self.reconcile())
         self.assert_fails(
             self.workflow(reconcile=script),
-            "does not compute the newest failure and resolution",
+            "does not compute the newest failure",
+        )
+
+    def test_a_reconcile_step_that_ranks_resolutions_by_finish_fails(self):
+        script = self.reconcile().replace(
+            "\n".join(check_workflows.RELEASE_RESOLUTION_KEY_LINES),
+            "\n".join(check_workflows.RELEASE_KEY_LINES),
+        )
+        self.assertNotEqual(script, self.reconcile())
+        self.assert_fails(
+            self.workflow(reconcile=script),
+            "does not compute the newest failure",
+        )
+
+    def test_a_drill_that_writes_the_normal_failure_marker_fails(self):
+        script = self.filing().replace(
+            check_workflows.RELEASE_DRILL_MARKER_LINE,
+            check_workflows.RELEASE_FAILURE_MARKER_LINE,
+        )
+        self.assertNotEqual(script, self.filing())
+        self.assert_fails(
+            self.workflow(filing=script),
+            "distinct drill marker",
         )
 
     def test_a_report_that_prints_the_miss_line_before_the_lookup_fails(self):
@@ -2845,7 +2915,7 @@ class VerifyReportRule(unittest.TestCase):
         )
         self.assert_fails(
             self.workflow(reconcile=reconcile),
-            "does not compute the newest failure and resolution",
+            "does not compute the newest failure",
         )
 
     def test_a_reconcile_step_without_a_close_fails(self):
@@ -4794,6 +4864,175 @@ class ReporterReconcileRule(unittest.TestCase):
                 )
 
 
+@unittest.skipUnless(
+    HAVE_YAML and shutil.which("bash"),
+    "running the reporter reconcile helper offline needs PyYAML and Bash",
+)
+class ReporterReconcileBehavior(unittest.TestCase):
+    """Run the shipped reporter reconcile helper with a stub `gh`."""
+
+    @classmethod
+    def setUpClass(cls):
+        import yaml
+
+        path = TOOL.parent.parent / ".github/workflows/key-drift-audit.yml"
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        script = next(
+            step["run"]
+            for job in data["jobs"].values()
+            for step in job.get("steps") or []
+            if "reconcile_issue() {" in str(step.get("run") or "")
+            and "gh issue create" in str(step.get("run") or "")
+        )
+        span = check_workflows.lines_span(
+            script, check_workflows.ISSUE_RECONCILE_LINES
+        )
+        if span is None:
+            raise AssertionError("shipped reporter has no pinned reconcile helper")
+        cls.helper = script[span[0] : span[1]].replace(
+            "${{ github.repository }}", "example/repo"
+        )
+
+    @staticmethod
+    def report(run_id):
+        return (
+            "<!-- failure-report: "
+            f"https://github.com/example/repo/actions/runs/{run_id} -->"
+        )
+
+    @staticmethod
+    def resolution(run_id):
+        return (
+            "<!-- resolution: "
+            f"https://github.com/example/repo/actions/runs/{run_id} -->"
+        )
+
+    def run_reconcile(self, comments, state="CLOSED", fail_after_close=None):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            comments_dir = root / "comments"
+            comments_dir.mkdir()
+            for index, bodies in enumerate(comments, 1):
+                (comments_dir / f"{index}.txt").write_text(
+                    "\n".join(bodies) + ("\n" if bodies else ""),
+                    encoding="utf-8",
+                )
+            if comments:
+                (comments_dir / "last.txt").write_text(
+                    "\n".join(comments[-1])
+                    + ("\n" if comments[-1] else ""),
+                    encoding="utf-8",
+                )
+            body = root / "body.txt"
+            body.write_text("", encoding="utf-8")
+            log = root / "gh.log"
+            log.write_text("", encoding="utf-8")
+            counter = root / "counter"
+            stub = r"""
+gh() {
+    case "$1 $2" in
+        'issue view')
+            if [ "$5" = state ]; then printf '%s\n' "$ISSUE_STATE"; else cat "$BODY_FILE"; fi ;;
+        'api --paginate')
+            count=0
+            [ -f "$COUNTER" ] && count=$(cat "$COUNTER")
+            count=$((count + 1))
+            printf '%s' "$count" > "$COUNTER"
+            if [ -n "${FAIL_AFTER_CLOSE:-}" ] && [ "$count" -ge "$FAIL_AFTER_CLOSE" ]; then return 9; fi
+            file="$COMMENTS_DIR/$count.txt"
+            [ -f "$file" ] || file="$COMMENTS_DIR/last.txt"
+            cat "$file" ;;
+        'issue reopen')
+            printf 'reopen: %s\n' "$3" >> "$LOG"
+            if [ -n "${4:-}" ]; then printf 'comment: %s\n' "$5" >> "$LOG"; fi ;;
+        'issue close')
+            printf 'close: %s\n' "$3" >> "$LOG" ;;
+        *) printf 'unexpected gh call: %s\n' "$*" >&2; return 8 ;;
+    esac
+}
+"""
+            script = root / "step.sh"
+            script.write_text(
+                "set -o errexit\n"
+                "set -o pipefail\n"
+                "run_id=100\n"
+                'run_url="https://github.com/example/repo/actions/runs/100"\n'
+                + stub
+                + self.helper
+                + "\nreconcile_issue 42\n",
+                encoding="utf-8",
+            )
+            env = {
+                "PATH": os.environ.get("PATH", os.defpath),
+                "LC_ALL": "C",
+                "ISSUE_STATE": state,
+                "BODY_FILE": str(body),
+                "COMMENTS_DIR": str(comments_dir),
+                "COUNTER": str(counter),
+                "LOG": str(log),
+                "FAIL_AFTER_CLOSE": "" if fail_after_close is None else str(fail_after_close),
+            }
+            bash = shutil.which("bash")
+            if bash is None:
+                raise unittest.SkipTest("bash is not installed")
+            result = subprocess.run(
+                [bash, "--noprofile", "--norc", "step.sh"],
+                cwd=directory,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                encoding="utf-8",
+                timeout=5,
+            )
+            return result, log.read_text(encoding="utf-8")
+
+    def test_a_newer_failure_on_a_closed_issue_keeps_it_open(self):
+        comments = [
+            [self.report("100"), self.resolution("200"), self.report("300")],
+            [self.report("100"), self.resolution("200"), self.report("300")],
+        ]
+        result, log = self.run_reconcile(comments)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(log, "reopen: 42\n")
+
+    def test_a_closed_issue_resolved_after_this_run_stays_closed(self):
+        result, log = self.run_reconcile(
+            [[self.report("100"), self.resolution("200")]]
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(log, "")
+
+    def test_a_failure_after_the_reopen_close_reread_reopens_the_issue(self):
+        comments = [
+            [self.report("100")],
+            [self.report("100"), self.resolution("200")],
+            [self.report("100"), self.resolution("200"), self.report("300")],
+        ]
+        result, log = self.run_reconcile(comments)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            log,
+            "reopen: 42\nclose: 42\nreopen: 42\n"
+            "comment: Run 300 reported on this issue while this pass was closing it, "
+            "so it is open again.\n",
+        )
+
+    def test_a_failed_read_after_the_reopen_close_reopens_the_issue(self):
+        comments = [
+            [self.report("100")],
+            [self.report("100"), self.resolution("200")],
+        ]
+        result, log = self.run_reconcile(comments, fail_after_close=3)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            log,
+            "reopen: 42\nclose: 42\nreopen: 42\n"
+            "comment: Run https://github.com/example/repo/actions/runs/100 could not "
+            "read this issue after closing it, so it is open again until the next pass "
+            "can read it.\n",
+        )
+
+
 class KeyAuditNewestReportRule(unittest.TestCase):
     """A passing run must not close an issue a newer run has written on.
 
@@ -5501,6 +5740,16 @@ gh() {
             f"attempt={attempt}{interval} -->"
         )
 
+    def drill_report(self, run_id, attempt=1, at=None, start=None):
+        interval = "" if start is None else f" from={start}"
+        if at is not None:
+            interval += f" at={at}"
+        return (
+            "<!-- failure-report-drill: "
+            f"https://github.com/example/repo/actions/runs/{run_id} "
+            f"attempt={attempt}{interval} -->"
+        )
+
     def test_report_refreshes_each_app_login_for_the_exact_tag(self):
         for login in self.APP_LOGINS:
             with self.subTest(login=login):
@@ -5946,6 +6195,53 @@ gh() {
             "issue #42 stays open: failure 101 is newer than resolution 102\n",
         )
 
+    def test_a_qualifying_pass_on_the_same_issue_is_not_displaced_by_a_slower_overlapping_pass(self):
+        pages = [[
+            ("app/github-actions", self.report("101", start=190, at=200)),
+            ("app/github-actions", self.resolution("102", start=100, at=400)),
+            ("app/github-actions", self.resolution("103", start=250, at=300)),
+        ]]
+        result = self.output("reconcile", body=self.report("99", at=10), pages=pages)
+        self.assertEqual(
+            result,
+            "run 100 closes issue #42: resolution 103 is newer than failure 101\n"
+            "close: 42\n",
+        )
+
+    def test_a_drill_report_does_not_change_a_genuine_tag_alert(self):
+        drill_body = (
+            "Verifying v1 was drilled on run "
+            "https://github.com/example/repo/actions/runs/300 by workflow_dispatch "
+            "(simulate_failure). No release was verified."
+        )
+        pages = [[
+            ("app/github-actions", self.resolution("200", start=200, at=210)),
+            ("app/github-actions", self.drill_report("300", start=300, at=400)),
+            ("app/github-actions", "Verifying v1 was drilled on run "
+             "https://github.com/example/repo/actions/runs/301: Linux failed."),
+        ]]
+        closed = self.output(
+            "reconcile",
+            issues=[],
+            closed_issues=[self.issue()],
+            body=drill_body,
+            pages=pages,
+        )
+        self.assertEqual(
+            closed,
+            "issue #42 stays closed: resolution 200 is newer than failure none\n",
+        )
+        opened = self.output(
+            "reconcile",
+            body=drill_body,
+            pages=pages,
+        )
+        self.assertEqual(
+            opened,
+            "run 100 closes issue #42: resolution 200 is newer than failure none\n"
+            "close: 42\n",
+        )
+
     def test_a_delayed_failure_download_stays_open_against_an_older_pass(self):
         pages = [[
             ("app/github-actions", self.report("101", start=150, at=400)),
@@ -6124,6 +6420,101 @@ gh() {
             "run 102 reopens issue #41: failure 101 is newer than resolution 100\n"
             "reopen: 41\n",
         )
+
+
+@unittest.skipUnless(
+    HAVE_YAML and shutil.which("bash"),
+    "running download steps offline needs PyYAML and Bash",
+)
+class VerifyReleaseDownloadBehavior(unittest.TestCase):
+    """Run both shipped download steps with a stub `gh` and a controlled clock."""
+
+    @classmethod
+    def setUpClass(cls):
+        import yaml
+
+        path = TOOL.parent.parent / ".github/workflows/verify-release.yml"
+        jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+        cls.steps = {}
+        for job_id in ("verify", "verify-windows"):
+            step = next(
+                step
+                for step in jobs[job_id]["steps"]
+                if step.get("name") == "Download the published assets"
+            )
+            cls.steps[job_id] = step["run"]
+
+    def run_step(self, job_id, status):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            gh = bin_dir / "gh"
+            gh.write_text(
+                "#!/usr/bin/env bash\n"
+                "printf '%s\\n' \"$*\" >> \"$GH_LOG\"\n"
+                "exit \"$GH_STATUS\"\n",
+                encoding="utf-8",
+            )
+            gh.chmod(0o755)
+            date = bin_dir / "date"
+            date.write_text(
+                "#!/usr/bin/env bash\n"
+                "count_file=\"$CLOCK_COUNTER\"\n"
+                "count=0\n"
+                "[ -f \"$count_file\" ] && count=$(cat \"$count_file\")\n"
+                "count=$((count + 1))\n"
+                "printf '%s' \"$count\" > \"$count_file\"\n"
+                "case \"$count\" in\n"
+                "  1) printf '100\\n' ;;\n"
+                "  2) printf '200\\n' ;;\n"
+                "  *) printf '300\\n' ;;\n"
+                "esac\n",
+                encoding="utf-8",
+            )
+            date.chmod(0o755)
+            output = root / "github-output"
+            output.write_text("", encoding="utf-8")
+            log = root / "gh.log"
+            log.write_text("", encoding="utf-8")
+            script = root / "step.sh"
+            script.write_text(self.steps[job_id], encoding="utf-8")
+            env = {
+                "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', os.defpath)}",
+                "LC_ALL": "C",
+                "GITHUB_OUTPUT": str(output),
+                "RELEASE_TAG": "v1.2.3",
+                "VERSION": "1.2.3",
+                "GH_STATUS": str(status),
+                "GH_LOG": str(log),
+                "CLOCK_COUNTER": str(root / "clock"),
+            }
+            bash = shutil.which("bash")
+            if bash is None:
+                raise unittest.SkipTest("bash is not installed")
+            result = subprocess.run(
+                [bash, "--noprofile", "--norc", "-eo", "pipefail", "step.sh"],
+                cwd=directory,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                encoding="utf-8",
+                timeout=5,
+            )
+            return (
+                result,
+                output.read_text(encoding="utf-8"),
+                log.read_text(encoding="utf-8"),
+            )
+
+    def test_both_shipped_download_steps_record_the_interval_and_keep_the_status(self):
+        for job_id in ("verify", "verify-windows"):
+            for status in (0, 9):
+                with self.subTest(job=job_id, status=status):
+                    result, output, log = self.run_step(job_id, status)
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    self.assertEqual(output, "started=100\nat=200\n")
+                    self.assertIn("release download", log)
 
 
 class MainHealthMissLineRule(unittest.TestCase):

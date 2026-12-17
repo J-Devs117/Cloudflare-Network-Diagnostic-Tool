@@ -377,13 +377,14 @@ fails, so a failed read is not read as an empty history. `ISSUE_READ_AFTER_CLOSE
 `ISSUE_READ_AFTER_CLOSE_LINES` pin that call, the retry helper and those failure returns.
 `Tools/check-workflows.py` also holds each scheduled audit's failure reporter to
 reconciling after its body edit or marker comment: `reconcile_issue "$number"` reads the
-issue state, and when a pass closed it, reads resolution history in a statement whose
-failure stops the step and reopens only when no newer resolution supersedes this run.
-After reopening it reads that history again and closes the issue back when a newer pass
-recorded its resolution in between. `verify-release.yml` records reports and resolutions
-without changing state, and its per-tag serialized `reconcile` job owns the close and
-reopen. `ISSUE_RECONCILE_CALL` and `ISSUE_RECONCILE_LINES` pin the scheduled audits' call
-and the helper.
+issue state, and when a pass closed it, reads failure and resolution history in a
+statement whose failure stops the step and reopens only when no newer resolution
+supersedes every failure report. After reopening it reads that history again and closes
+the issue back when a newer pass recorded its resolution in between; after that close it
+reads again and reopens with a comment when a newer failure appeared or the read fails.
+`verify-release.yml` records reports and resolutions without changing state, and its
+per-tag serialized `reconcile` job owns the close and reopen. `ISSUE_RECONCILE_CALL` and
+`ISSUE_RECONCILE_LINES` pin the scheduled audits' call and the helper.
 The reporter also names `GH_REPO: ${{ github.repository }}` in
 its own env: a failed checkout leaves `gh` no `origin` to infer the repository from, and that
 reporter is the step such a run reaches, so without it the body is written and nothing is
@@ -521,6 +522,9 @@ reported when a tag moved or a lookup was refused — so all five audits declare
 sets it writes one canned `FAIL: ` line to the log the reporter reads and fails the job, and
 the reporter asks that input before it claims anything, so the drilled issue says on its
 first line that nothing was checked instead of accusing a check, and a passing run closes it.
+In `verify-release.yml`, a drill writes a distinct `<!-- failure-report-drill: ... -->`
+marker, and its body and legacy drill lines are excluded from failure history, so a drill
+cannot reopen or keep open a genuine tag alert.
 Neither the stored ruleset, a pin, the tip of `main` nor a published release is read or
 changed by the drill, and a scheduled run carries no inputs, so it cannot take that path;
 `Tools/check-workflows.py` holds each drill to that input, to that log, to a `FAIL: ` line,
@@ -1306,19 +1310,23 @@ make a delayed failure look older than a pass. Failure markers carry the failed 
 interval: the earliest start among them and their latest finish; resolution markers
 carry the passing jobs' interval: the earliest start among both jobs and the latest
 finish. The newest reconcile reads every open and closed app-authored issue with the tag
-title and picks the failure with the latest finish and the pass with the latest earliest
-start, ordered by run id and attempt on ties. It closes every open issue only when that
-pass's earliest start is after every failure's latest finish, and otherwise reopens the
-closed issue holding the newest failure or keeps it open, so neither a pass delayed after
-downloading older assets nor a failure delayed during its download can reorder the two.
-Legacy markers without a time order by run id and then run attempt with time zero, and a
-marker with only `at=` treats that time as its start. When no failed job recorded a
-timestamp the failure falls back to the report time, even if the other job did; a pass
+title; within each issue it ranks resolutions by earliest download start and failures by
+latest finish, then run id and attempt on ties, and picks the failure with the latest
+finish and the pass with the latest earliest start. It closes every open issue only when
+that pass's earliest start is after every failure's latest finish, and otherwise reopens
+the closed issue holding the newest failure or keeps it open, so neither a pass delayed
+after downloading older assets nor a failure delayed during its download can reorder the
+two. Legacy markers without a time order by run id and then run attempt with time zero;
+a marker with only `at=` uses that time as its start and is compared before run ids, so
+run id and attempt decide only when both markers have no time. When no failed job recorded
+a timestamp the failure falls back to the report time, even if the other job did; a pass
 falls back only when neither job recorded one. Because reporters append comments outside
 that per-tag queue, reconcile rereads each open issue immediately before closing it and
 keeps it open when a failure appeared that the resolution does not establish as older. A
-pass that finds no issue records no resolution, so a delayed older failure can create an
-issue that stays open until a newer pass records one. The read counts failure reports
+failure appended after that reread and before the close can still land on a closed thread;
+a later successful reconcile reopens it. A pass that finds no issue records no resolution,
+so a delayed older failure can create an issue that stays open until a newer pass records
+one. The read counts failure reports
 marked `<!-- failure-report: <run url> attempt=<n> from=<epoch> at=<epoch> -->` and
 resolutions marked `<!-- resolution: <run url> attempt=<n> from=<epoch> at=<epoch> -->`
 separately, keeps only the exact
@@ -1347,15 +1355,17 @@ closed.
 `always()` job or its two guards, either verification job name from direct `needs`,
 `issues: write`, the title, the tag, a token or repository, pipefail, either asset, the
 digest comparison, the paginated lookup, the cap, the verification jobs' `started_at`
-and `observed_at` outputs, the download step's start and finish timestamps around the
-download with no condition and its failing status preserved, the guarded report-time
+and `observed_at` outputs, the download step's complete executable shape (directory
+setup, interval recording, download, failing-status re-exit and listing) with no
+condition or `continue-on-error` that suppresses failure, the guarded report-time
 fallback after the complete interval selection block, the complete marker formats with
-their arguments, the interval supersede rule in reconcile, the pass recorder, the
-closed-issue resolution, the per-tag reconcile job, its success-only guard, its
-concurrency group, `cancel-in-progress: false` or `queue: max`, its winning-record updates
-including the failure's issue and state, its reread before closing an open issue, or its
-fail-closed history reads and conditional close and reopen branches, and
-`Tools/test_check_workflows.py` pins each part.
+their arguments, the interval supersede rule in reconcile with resolutions ranked by
+download start and failures by finish, the pass recorder, the closed-issue resolution,
+the per-tag reconcile job, its success-only guard, its concurrency group,
+`cancel-in-progress: false` or `queue: max`, its winning-record updates including the
+failure's issue and state, its reread before closing an open issue, or its fail-closed
+history reads and conditional close and reopen branches, and `Tools/test_check_workflows.py`
+pins each part.
 
 That reading is held generally, not only in this reporter: any step in a job with `needs`
 and an `if:` holding `always()` must read `needs.<job>.result`, because `failure()` and

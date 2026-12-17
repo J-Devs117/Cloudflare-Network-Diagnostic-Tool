@@ -393,10 +393,16 @@ jobs:
             else
               printf '\nReplace the assets on the release so the served archive matches its checksum — or delete the release and publish the tag again — then verify it with gh workflow run verify-release.yml -f tag=%s: the verifier is checked out from the default branch, so a fixed one applies to a release already published. The release is at %s and a verification that passes closes this issue.\n' "$RELEASE_TAG" "${{ github.server_url }}/${{ github.repository }}/releases/tag/$RELEASE_TAG"
             fi
-            # The closer counts only text inside this marker as a failure report, and
-            # records the attempt and observation time so a rerun of an older run id
-            # cannot lose to a pass recorded before that retry ran.
-            printf '<!-- failure-report: %s attempt=%s from=%s at=%s -->\n' "$run_url" "${{ github.run_attempt }}" "$started_at" "$observed_at"
+            # The closer counts only text inside the failure marker as a failure report,
+            # and records the attempt and observation time so a rerun of an older run id
+            # cannot lose to a pass recorded before that retry ran. A drill writes a
+            # distinct marker so reconciliation never treats its canned failure as a
+            # genuine tag alert.
+            if [ "$drilled" = 'true' ]; then
+              printf '<!-- failure-report-drill: %s attempt=%s from=%s at=%s -->\n' "$run_url" "${{ github.run_attempt }}" "$started_at" "$observed_at"
+            else
+              printf '<!-- failure-report: %s attempt=%s from=%s at=%s -->\n' "$run_url" "${{ github.run_attempt }}" "$started_at" "$observed_at"
+            fi
           } > verify-report-issue.md
           title_json=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')
           number=$(gh api --paginate "repos/$GH_REPO/issues?state=open&per_page=100" --jq ".[] | select(.title == $title_json and .pull_request == null and (.user.login == \"github-actions[bot]\" or .user.login == \"app/github-actions\" or .user.login == \"github-actions\")) | .number" | sed -n '1p')
@@ -536,6 +542,22 @@ jobs:
               if (length(at) <= 18 && (at == "0" || at ~ /^[1-9][0-9]*$/) && length(frm) <= 18 && (frm == "0" || frm ~ /^[1-9][0-9]*$/) && length(run) <= 18 && run ~ /^[1-9][0-9]*$/ && length(att) <= 9 && att ~ /^[1-9][0-9]*$/) printf "%018s %018s %09s %018s %s %s %s %s\n", at, run, att, frm, run, att, frm, at
             }' | sort | tail -1 || true
           }
+          resolution_key() {
+            grep -o 'actions/runs/[0-9]*\( attempt=[0-9]*\)\?\( from=[0-9]*\)\?\( at=[0-9]*\)\?' | awk '{
+              run=$1; sub("actions/runs/", "", run)
+              att=1; frm=0; at=0
+              for (i = 2; i <= NF; i++) {
+                if ($i ~ /^attempt=/) { att=substr($i, 9) }
+                else if ($i ~ /^from=/) { frm=substr($i, 6) }
+                else if ($i ~ /^at=/) { at=substr($i, 4) }
+              }
+              if (att == "") att=1
+              if (at == "") at=0
+              if (frm == "" || frm == "0") { if (at != "0") frm=at }
+              if (frm == "") frm=0
+              if (length(at) <= 18 && (at == "0" || at ~ /^[1-9][0-9]*$/) && length(frm) <= 18 && (frm == "0" || frm ~ /^[1-9][0-9]*$/) && length(run) <= 18 && run ~ /^[1-9][0-9]*$/ && length(att) <= 9 && att ~ /^[1-9][0-9]*$/) printf "%018s %018s %09s %018s %s %s %s %s\n", frm, run, att, at, run, att, frm, at
+            }' | sort | tail -1 || true
+          }
           is_newer() {
             [ -n "$2" ] && { [ -z "$5" ] || [ "$1" -gt "$4" ] || { [ "$1" -eq "$4" ] && { [ "$2" -gt "$5" ] || { [ "$2" -eq "$5" ] && [ "$3" -gt "$6" ]; }; }; }; }
           }
@@ -547,7 +569,6 @@ jobs:
             fi
           }
           best_reported_at=0
-          best_reported_from=0
           best_reported=''
           best_reported_attempt=1
           best_resolved_at=0
@@ -560,15 +581,14 @@ jobs:
             body=$(gh issue view "$number" --json body --jq '.body') || exit 1
             state=$(gh issue view "$number" --json state --jq '.state') || exit 1
             comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$number/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body') || exit 1
-            reports=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* (failed|was drilled) on run|The key audit (failed|was drilled) on run|The .* key audit (failed|was drilled) on run)/ { print }')
+            reports=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/ && !/ was drilled on run/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* failed on run|The key audit failed on run|The .* key audit failed on run)/ { print }')
             resolutions=$(printf '%s\n%s\n' "$body" "$comments" | grep -o '^<!-- resolution: [^>]*-->$' || true)
             reported_key=$(printf '%s\n' "$reports" | release_key)
-            resolved_key=$(printf '%s\n' "$resolutions" | release_key)
+            resolved_key=$(printf '%s\n' "$resolutions" | resolution_key)
             reported=$(printf '%s\n' "$reported_key" | awk '{print $5}')
             reported_attempt=$(printf '%s\n' "$reported_key" | awk '{print $6}')
-            reported_from=$(printf '%s\n' "$reported_key" | awk '{print $7}')
             reported_at=$(printf '%s\n' "$reported_key" | awk '{print $8}')
-            if [ -z "$reported" ]; then reported_attempt=1; reported_from=0; reported_at=0; fi
+            if [ -z "$reported" ]; then reported_attempt=1; reported_at=0; fi
             resolved=$(printf '%s\n' "$resolved_key" | awk '{print $5}')
             resolved_attempt=$(printf '%s\n' "$resolved_key" | awk '{print $6}')
             resolved_from=$(printf '%s\n' "$resolved_key" | awk '{print $7}')
@@ -576,7 +596,6 @@ jobs:
             if [ -z "$resolved" ]; then resolved_attempt=1; resolved_from=0; resolved_at=0; fi
             if is_newer "$reported_at" "$reported" "$reported_attempt" "$best_reported_at" "$best_reported" "$best_reported_attempt"; then
               best_reported_at=$reported_at
-              best_reported_from=$reported_from
               best_reported=$reported
               best_reported_attempt=$reported_attempt
               reported_issue=$number
@@ -599,13 +618,12 @@ jobs:
               while IFS= read -r open_number; do
                 body=$(gh issue view "$open_number" --json body --jq '.body') || exit 1
                 comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$open_number/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body') || exit 1
-                reports=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* (failed|was drilled) on run|The key audit (failed|was drilled) on run|The .* key audit (failed|was drilled) on run)/ { print }')
+                reports=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/ && !/ was drilled on run/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* failed on run|The key audit failed on run|The .* key audit failed on run)/ { print }')
                 late_key=$(printf '%s\n' "$reports" | release_key)
                 late_reported=$(printf '%s\n' "$late_key" | awk '{print $5}')
                 late_attempt=$(printf '%s\n' "$late_key" | awk '{print $6}')
-                late_from=$(printf '%s\n' "$late_key" | awk '{print $7}')
                 late_at=$(printf '%s\n' "$late_key" | awk '{print $8}')
-                if [ -z "$late_reported" ]; then late_attempt=1; late_from=0; late_at=0; fi
+                if [ -z "$late_reported" ]; then late_attempt=1; late_at=0; fi
                 if [ -n "$late_reported" ] && ! resolves_later "$best_resolved_from" "$best_resolved_at" "$best_resolved" "$best_resolved_attempt" "$late_at" "$late_reported" "$late_attempt"; then
                   blocked=$open_number
                   break
