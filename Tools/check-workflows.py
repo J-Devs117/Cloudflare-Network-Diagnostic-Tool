@@ -3851,11 +3851,13 @@ def check_verify_report(label, data):
         )
     if not all(
         token in state_script
-        for token in ("max_keys", "body_limit", "length(header)", "pending_out", "pending[pcount]")
+        for token in ("max_keys", "body_limit", "length(header)", "pending_out",
+                      "pending[pcount]", "served_pair", "is_served_pair")
     ):
         return fail(
             f"{label}: the verification history merge does not bound the issue body "
-            "by pass count and body length while keeping the latest pending record"
+            "by pass count and body length while keeping the latest pending record "
+            "and the served pair's passes"
         )
     for what, text in (
         ("the step that files the issue", script),

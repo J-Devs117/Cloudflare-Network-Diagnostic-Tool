@@ -419,11 +419,12 @@ DISPATCH_ISSUE='Audit issue'
                 cwd=directory, capture_output=True, encoding="utf-8", env=environment,
             )
 
-        def merge_journal(directory, extra=""):
+        def merge_journal(directory, extra="", served=""):
             script = (
                 fake_gh
                 + "\nsource <(printf '%s\\n' \"$VERIFY_STATE\")\n"
                 "run_id=100\ninit_state\n"
+                'served_id="$SERVED"\n'
                 'merge_journal_passes "$EXTRA"\n'
             )
             environment = {os.fsencode(key): os.fsencode(value)
@@ -431,6 +432,7 @@ DISPATCH_ISSUE='Audit issue'
             values = {
                 "GH_REPO": "owner/repo", "RELEASE_TAG": "v1.2.3",
                 "VERIFY_STATE": job["env"]["VERIFY_STATE"], "EXTRA": extra,
+                "SERVED": served,
             }
             for key, value in values.items():
                 environment[key.encode("utf-8")] = value.encode("utf-8")
@@ -646,6 +648,45 @@ DISPATCH_ISSUE='Audit issue'
             )
             self.assertNotIn(
                 marker("pass", "linux", 1000, assets=asset_id("archive-0", "sums-0")),
+                journal_text,
+            )
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = pathlib.Path(directory) / "journal"
+            served_pair = asset_id("served-archive", "served-sums")
+            pending = "<!-- verify-release pending-reconcile tag=v1.2.3 issue=2 run=90 -->"
+            lines = [
+                marker("pass", "linux", 900, 500, served_pair),
+                marker("pass", "linux", 950, 400, served_pair),
+                marker("pass", "windows", 800, 300, served_pair),
+            ]
+            for index in range(40):
+                pair = asset_id(f"archive-{index}", f"sums-{index}")
+                lines.append(marker("pass", "linux", 2000 + index, 100, pair))
+                lines.append(marker("pass", "windows", 2000 + index, 100, pair))
+            journal.write_text(
+                "Latest successful release verification on each platform.\n\n"
+                + "\n".join(lines) + "\n" + pending + "\n",
+                encoding="utf-8",
+            )
+            (pathlib.Path(directory) / "journal-state").write_text("CLOSED\n", encoding="utf-8")
+            extra_pair = asset_id("new-archive", "new-sums")
+            extra = marker("pass", "linux", 5000, 101, extra_pair)
+            merged = merge_journal(directory, extra, served=served_pair)
+            self.assertEqual(merged.returncode, 0, merged.stderr)
+            journal_text = journal.read_text(encoding="utf-8")
+            self.assertLessEqual(len(journal_text), 50000)
+            self.assertIn(pending, journal_text)
+            self.assertIn(extra, journal_text)
+            self.assertIn(marker("pass", "linux", 900, 500, served_pair), journal_text)
+            self.assertIn(marker("pass", "linux", 950, 400, served_pair), journal_text)
+            self.assertIn(marker("pass", "windows", 800, 300, served_pair), journal_text)
+            self.assertIn(
+                marker("pass", "linux", 2039, 100, asset_id("archive-39", "sums-39")),
+                journal_text,
+            )
+            self.assertNotIn(
+                marker("pass", "linux", 2000, 100, asset_id("archive-0", "sums-0")),
                 journal_text,
             )
 
@@ -3129,7 +3170,7 @@ class VerifyReportRule(unittest.TestCase):
             '  gh issue comment "$target" --body "$markers" || return 1',
             "}",
             check_workflows.VERIFY_JOURNAL_MERGE + "() {",
-            "  awk -v max_keys=32 -v body_limit=50000 'length(header) pending_out pending[pcount]'",
+            "  awk -v max_keys=32 -v body_limit=50000 'length(header) pending_out pending[pcount] served_pair is_served_pair'",
             "}",
             check_workflows.VERIFY_SUCCESSOR_COVERS + "() {",
             "  read_alert_results",
@@ -3575,10 +3616,19 @@ class VerifyReportRule(unittest.TestCase):
 
     def test_a_journal_merge_without_a_body_bound_fails(self):
         state = self.state().replace(
-            "  awk -v max_keys=32 -v body_limit=50000 'length(header) pending_out pending[pcount]'",
+            "  awk -v max_keys=32 -v body_limit=50000 'length(header) pending_out pending[pcount] served_pair is_served_pair'",
             "  :",
             1,
         )
+        data = self.workflow()
+        data["jobs"]["report"]["env"]["VERIFY_STATE"] = state
+        self.assert_fails(
+            data,
+            "verification history merge does not bound the issue body",
+        )
+
+    def test_a_journal_merge_that_does_not_keep_the_served_pair_fails(self):
+        state = self.state().replace(" served_pair is_served_pair", "", 1)
         data = self.workflow()
         data["jobs"]["report"]["env"]["VERIFY_STATE"] = state
         self.assert_fails(

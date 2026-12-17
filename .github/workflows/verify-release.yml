@@ -416,15 +416,16 @@ jobs:
           read_passes || return 1
           # Keep the newest pass for each platform and asset pair, not only the newest
           # per platform: a delayed pass on another pair must not hide this pair's pass.
-          # Bound the body well below GitHub's 65,536-character limit: keep at most 32
-          # newest platform/asset pass entries and 50,000 characters, and always reserve
-          # room for the last pending-reconcile marker so an oversized history cannot
-          # block recovery.
+          # Keep the passes for the served pair before filling the cap, so newer passes
+          # on other pairs cannot evict them. Bound the body well below GitHub's
+          # 65,536-character limit: keep at most 32 newest platform/asset pass entries
+          # and 50,000 characters, and always reserve room for the last
+          # pending-reconcile marker so an oversized history cannot block recovery.
           body=$(
             {
               printf '%s\n' "$journal_body"
               if [ -n "$extra" ]; then printf '%s\n' "$extra"; fi
-            } | awk -v tag="tag=$tag_key" -v max_keys=32 -v body_limit=50000 '
+            } | awk -v tag="tag=$tag_key" -v served_pair="$served_id" -v max_keys=32 -v body_limit=50000 '
               /^<!-- / && $1 == "<!--" && $2 == "verify-release" && $3 == "pending-reconcile" && $4 == tag && $NF == "-->" {
                 pending[++pcount]=$0
                 next
@@ -455,6 +456,11 @@ jobs:
                 rb = (b in best_run) ? best_run[b] + 0 : 0
                 return ra > rb
               }
+              function is_served_pair(key,    tab) {
+                if (served_pair == "") return 0
+                tab = index(key, "\t")
+                return tab > 0 && substr(key, tab + 1) == served_pair
+              }
               END {
                 if (count == 0 && pcount == 0) exit
                 for (i = 1; i <= count; i++) sorted[i] = i
@@ -469,10 +475,18 @@ jobs:
                 pending_out = ""
                 if (pcount > 0) pending_out = pending[pcount] "\n"
                 pass_out = ""
-                kept = 0
                 for (i = 1; i <= count; i++) {
-                  if (kept >= max_keys) break
                   key = keys[sorted[i]]
+                  if (is_served_pair(key)) queue[++queued] = key
+                }
+                for (i = 1; i <= count; i++) {
+                  key = keys[sorted[i]]
+                  if (!is_served_pair(key)) queue[++queued] = key
+                }
+                kept = 0
+                for (i = 1; i <= queued; i++) {
+                  if (kept >= max_keys) break
+                  key = queue[i]
                   lines = best_order_line[key] "\n"
                   if ((key in best_run_line) && best_run_line[key] != best_order_line[key]) {
                     lines = lines best_run_line[key] "\n"
