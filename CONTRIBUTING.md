@@ -1243,10 +1243,15 @@ of run id, while a failure with no asset identity keeps the conservative order c
 Before closing, the closer records the alert as pending reconciliation in the verification
 history; a retry resumes that alert even when it is closed, and clears the pending record
 only after the post-close asset recheck and any required reopen succeed. A failed restore
-keeps the pending record for a later retry, and a closed pending alert with an open
-successor transfers its current failure markers to that successor before the record is
-cleared. An inconclusive post-close recheck reopens the alert and fails the run so the
-operator retries. Both
+keeps the pending record for a later retry. When the closer cannot download the assets,
+it reopens a closed pending alert if no distinct successor is open; if a distinct
+successor is open, it clears the pending record only when that successor already carries
+the pending issue's failure markers, and otherwise keeps the record for the next
+conclusive reconciliation. A closed pending alert with an open successor transfers its
+current failure markers to that successor before the record is cleared. An inconclusive
+post-close recheck reopens the original alert when no distinct successor is open and
+leaves it closed when one is; in both cases the run fails and the pending record is kept
+for retry. Both
 steps reject a tag that is not `vMAJOR.MINOR.PATCH`
 before any `gh` call, so a dispatch tag starting with `-` cannot be parsed as an option,
 and both read the served asset hashes through one helper in the shared verification state.

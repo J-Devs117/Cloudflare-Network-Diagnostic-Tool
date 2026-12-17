@@ -645,8 +645,10 @@ VERIFY_REFRESH_PASSES_COMMAND = r"^[ \t]*refresh_covering_passes[ \t]*$"
 VERIFY_OPEN_ALERT = "lookup_open_alert"
 VERIFY_TRANSFER_PASSES = "transfer_alert_passes"
 VERIFY_TRANSFER_FAILURES = "transfer_alert_failures"
+VERIFY_SUCCESSOR_COVERS = "successor_covers_pending_failures"
 VERIFY_NO_SUCCESSOR = 'if [ -n "$successor" ] && [ "$successor" != "$number" ]; then'
 VERIFY_RESTORE_PENDING = "restore_pending_alert"
+VERIFY_RECHECK_INCONCLUSIVE = 'elif [ "$recheck_status" = 2 ]; then'
 VERIFY_PENDING_NUMBER = "pending_reconcile_number"
 VERIFY_RECORD_PENDING = "record_pending_reconcile"
 VERIFY_CLEAR_PENDING = "clear_pending_reconcile"
@@ -1867,13 +1869,39 @@ def shell_function_body(script, name):
     return match.group(1) if match else None
 
 
+def failing_command_pattern(command):
+    """The line shape that runs `command` and returns on its failure."""
+    return re.compile(
+        r"^[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=\$\([ \t]*)?"
+        + re.escape(command)
+        + r"(?=[ \t]).*\|\|[ \t]*return[ \t]+1[ \t]*$"
+    )
+
+
+def failing_command_at(script, command):
+    """Offset of a non-comment line that runs `command` and returns on its failure."""
+    pattern = failing_command_pattern(command)
+    offset = 0
+    for line in script.splitlines(keepends=True):
+        if not line.lstrip().startswith("#") and pattern.match(line):
+            return offset
+        offset += len(line)
+    return -1
+
+
 def has_failing_command(body, command):
     """Whether a non-comment line runs `command` and returns on its failure."""
-    return any(
-        command in line and "|| return 1" in line
-        for line in body.splitlines()
-        if not line.lstrip().startswith("#")
-    )
+    return failing_command_at(body, command) >= 0
+
+
+def runs_command(line, command):
+    """Whether a shell line runs `command` at the start of a command."""
+    return re.match(r"^[ \t]*" + re.escape(command) + r"(?=[ \t]|$)", line) is not None
+
+
+def executable_command_count(script, command):
+    """Lines that run `command`, excluding comments and quoted diagnostics."""
+    return sum(1 for line in script.splitlines() if runs_command(line, command))
 
 
 def branch_tail(script, marker):
@@ -1911,17 +1939,52 @@ def branch_tail(script, marker):
     return None
 
 
+def branch_final_else(script, marker):
+    """The final `else` branch of the `if` whose header is `marker`, or None."""
+    at = script.find(marker)
+    if at < 0:
+        return None
+    start = script.rfind("\n", 0, at) + 1
+    rest = script[start:]
+    lines = rest.splitlines(keepends=True)
+    if not lines:
+        return None
+    indent = lines[0][: len(lines[0]) - len(lines[0].lstrip())]
+    depth = 0
+    else_at = None
+    offset = 0
+    for line in lines:
+        stripped = line.lstrip()
+        if re.match(r"if\b", stripped):
+            depth += 1
+        elif re.match(r"fi\b", stripped):
+            depth -= 1
+            if depth == 0:
+                if else_at is None:
+                    return None
+                return rest[else_at:offset]
+        elif depth == 1 and line.startswith(indent) and re.match(r"else\b", stripped):
+            else_at = offset + len(line)
+        offset += len(line)
+    return None
+
+
 def successor_controls_reopen(branch):
-    """Whether every reopen in the branch sits after the no-open-successor guard."""
+    """Whether every reopen sits after the no-open-successor guard and its final else reopens."""
     if VERIFY_NO_SUCCESSOR not in branch:
         return False
     before = branch[: branch.find(VERIFY_NO_SUCCESSOR)]
     if VERIFY_OPEN_ALERT not in before:
         return False
     tail = branch_tail(branch, VERIFY_NO_SUCCESSOR)
-    reopens = command_count(branch, "gh issue reopen")
-    guarded = command_count(tail, "gh issue reopen") if tail else 0
-    return tail is not None and reopens > 0 and guarded == reopens
+    if tail is None:
+        return False
+    reopens = executable_command_count(branch, "gh issue reopen")
+    guarded = executable_command_count(tail, "gh issue reopen")
+    if reopens == 0 or guarded != reopens:
+        return False
+    final_else = branch_final_else(branch, VERIFY_NO_SUCCESSOR)
+    return final_else is not None and executable_command_count(final_else, "gh issue reopen") > 0
 
 
 def branch_else_bodies(script, marker):
@@ -3755,6 +3818,7 @@ def check_verify_report(label, data):
         (VERIFY_TRANSFER_PASSES + "() {", "has no fallback-pass transfer helper"),
         (VERIFY_OPEN_ALERT + "() {", "has no open-alert lookup helper"),
         (VERIFY_TRANSFER_FAILURES + "() {", "has no failure-marker transfer helper"),
+        (VERIFY_SUCCESSOR_COVERS + "() {", "has no successor failure-marker check"),
         (VERIFY_RESTORE_PENDING + "() {", "has no pending-alert restore helper"),
         ("latest_matching_pass_run", "does not read the run id of a matching pass"),
         (VERIFY_PENDING_NUMBER + "() {", "has no pending-reconciliation lookup"),
@@ -3847,6 +3911,40 @@ def check_verify_report(label, data):
             f"{label}: the pending-alert restore helper clears the pending record "
             "without returning when that update fails"
         )
+    successor_covers_body = shell_function_body(state_script, VERIFY_SUCCESSOR_COVERS)
+    if successor_covers_body is None:
+        return fail(f"{label}: the shared successor failure-marker check has no body")
+    if "read_alert_results" not in successor_covers_body or "grep -Fxv" not in successor_covers_body:
+        return fail(
+            f"{label}: the shared successor failure-marker check does not compare the "
+            "pending issue's failure markers with the successor's body and comments"
+        )
+    if not (
+        0
+        <= restore_body.find(VERIFY_SUCCESSOR_COVERS)
+        < restore_body.find(VERIFY_CLEAR_PENDING)
+    ):
+        return fail(
+            f"{label}: the pending-alert restore helper clears the pending record without "
+            "checking whether an open successor carries the pending issue's failure markers"
+        )
+    transfer_body = shell_function_body(state_script, VERIFY_TRANSFER_FAILURES)
+    if transfer_body is None:
+        return fail(f"{label}: the shared failure-marker transfer helper has no body")
+    if "linux_failure" in transfer_body or "windows_failure" in transfer_body:
+        return fail(
+            f"{label}: the failure-marker transfer helper copies only the highest order "
+            "per platform instead of every current failure marker"
+        )
+    if (
+        "served_id" not in transfer_body
+        or "covering_linux_pass" not in transfer_body
+        or "covering_windows_pass" not in transfer_body
+    ):
+        return fail(
+            f"{label}: the failure-marker transfer helper does not apply the same "
+            "currency test as the failure order lookup"
+        )
     if (
         'result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS"' not in closed
         or 'result_marker pass windows "$VERIFY_WINDOWS_ORDER" "$VERIFY_WINDOWS_ASSETS"' not in closed
@@ -3878,20 +3976,19 @@ def check_verify_report(label, data):
         )
     pending_branch = branch_body(before, VERIFY_NEWER_FAILURE) or ""
     pending_transfer = branch_body(pending_branch, VERIFY_NO_SUCCESSOR) or ""
-    if (
-        VERIFY_TRANSFER_FAILURES not in pending_transfer
-        or "|| return 1" not in pending_transfer.split(VERIFY_TRANSFER_FAILURES, 1)[1].splitlines()[0]
-    ):
+    transfer_at = failing_command_at(
+        pending_transfer, VERIFY_TRANSFER_FAILURES + ' "$successor"'
+    )
+    if transfer_at < 0:
         return fail(
             f"{label}: the shared alert reconciliation does not transfer a pending "
             "alert's current failure markers to an open successor before clearing the "
             "pending record"
         )
-    if not (
-        0
-        <= pending_branch.find(VERIFY_TRANSFER_FAILURES)
-        < pending_branch.find(VERIFY_CLEAR_PENDING)
-    ):
+    clear_at = command_at(
+        pending_branch, r"^[ \t]*" + re.escape(VERIFY_CLEAR_PENDING) + r"\b"
+    )
+    if clear_at < 0 or pending_branch.find(pending_transfer) + transfer_at >= clear_at:
         return fail(
             f"{label}: the shared alert reconciliation clears a pending record before "
             "transferring its current failure markers to an open successor"
@@ -3950,6 +4047,17 @@ def check_verify_report(label, data):
         return fail(
             f"{label}: the shared alert reconciliation does not condition restoring a "
             "closed alert on there being no distinct open successor"
+        )
+    if VERIFY_RECHECK_INCONCLUSIVE not in changed:
+        return fail(
+            f"{label}: the shared alert reconciliation does not keep the "
+            "inconclusive-recheck branch when the served assets change after the close"
+        )
+    inconclusive = branch_body(changed, VERIFY_RECHECK_INCONCLUSIVE) or ""
+    if executable_command_count(inconclusive, "gh issue reopen") == 0:
+        return fail(
+            f"{label}: the shared alert reconciliation does not reopen the alert when "
+            "the post-close asset recheck is inconclusive"
         )
 
     # The drill is what makes the two steps above reachable on GitHub at all, since the
@@ -4074,6 +4182,26 @@ def resolve_literal_group(value):
         return literal.group(1).replace("''", "'")
 
     return GROUP_EXPRESSION.sub(replace, value)
+
+
+def group_keys_on_run_id(value):
+    """Whether a concurrency group inserts the actual github.run_id value.
+
+    A quoted literal such as `${{ 'github.run_id' }}` resolves to the text
+    `github.run_id` on every run, so it is a shared group. A compound expression that
+    merely mentions github.run_id is not proven unique either.
+    """
+    expressions = GROUP_EXPRESSION.findall(value)
+    if not expressions:
+        return False
+    has_run_id = False
+    for expression in expressions:
+        if GROUP_LITERAL.match(expression):
+            continue
+        if expression.strip() != "github.run_id":
+            return False
+        has_run_id = True
+    return has_run_id
 
 
 def check_concurrency(label, data):
@@ -6565,8 +6693,7 @@ past 65,536 characters is refused with a 422 that files nothing.
         top_level = data.get("concurrency")
         top_group = top_level.get("group") if isinstance(top_level, dict) else top_level
         if isinstance(top_group, str) and top_group.strip():
-            effective_top = resolve_literal_group(top_group)
-            if "github.run_id" not in effective_top:
+            if not group_keys_on_run_id(top_group):
                 if isinstance(top_level, str):
                     fail(
                         f"{label}: workflow concurrency group {top_level!r} can be "
@@ -6597,7 +6724,7 @@ past 65,536 characters is refused with a 422 that files nothing.
                     effective_job = resolve_literal_group(job_group).strip().casefold()
                     effective_top = resolve_literal_group(top_group).strip().casefold()
                     if "${{" not in effective_job and "${{" in effective_top:
-                        if "github.run_id" not in effective_top:
+                        if not group_keys_on_run_id(top_group):
                             fail(
                                 f"{label}: {role} declares job concurrency group "
                                 f"{job_group!r}, and the workflow group {top_group!r} "

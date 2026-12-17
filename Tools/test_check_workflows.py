@@ -246,12 +246,8 @@ DISPATCH_ISSUE='Audit issue'
           issue=${3#*/issues/}
           issue=${issue%%/*}
           case "$issue" in
-            5) printf '%s\n' "$SUCCESSOR_COMMENTS" ;;
-            2)
-              if [ -f close-comment ]; then
-                cat close-comment
-                printf '\n%s\n' "$POST_COMMENTS"
-              fi ;;
+            5) if [ -n "$SUCCESSOR_COMMENTS" ]; then printf '%s\n' "$SUCCESSOR_COMMENTS"; fi ;;
+            2) if [ -f "issue-comments-2" ] && [ -n "$POST_COMMENTS" ]; then printf '%s\n' "$POST_COMMENTS"; fi ;;
           esac
           if [ -f "issue-comments-$issue" ]; then cat "issue-comments-$issue"; fi ;;
         *) return 2 ;;
@@ -282,7 +278,7 @@ DISPATCH_ISSUE='Audit issue'
       if [ -f fail-next-patch ]; then rm -f fail-next-patch; return 1; fi
       if [ -n "$body" ]; then printf '%s\n' "$body" > journal; fi
       if [ -n "$state" ]; then printf '%s\n' "$state" | tr '[:lower:]' '[:upper:]' > journal-state; fi ;;
-    'issue close') printf '%s' "$5" > close-comment; if [ "$3" = 2 ]; then printf 'CLOSED\n' > alert-state; elif [ "$3" = 5 ]; then printf 'CLOSED\n' > successor-state; fi; printf 'closed #%s\n' "$3" ;;
+    'issue close') printf '%s\n' "$5" >> "issue-comments-$3"; if [ "$3" = 2 ]; then printf 'CLOSED\n' > alert-state; elif [ "$3" = 5 ]; then printf 'CLOSED\n' > successor-state; fi; printf 'closed #%s\n' "$3" ;;
     'issue reopen') if [ "$REOPEN_FAIL" = yes ]; then return 1; fi
       if [ "$3" = 2 ]; then printf 'OPEN\n' > alert-state; elif [ "$3" = 5 ]; then printf 'OPEN\n' > successor-state; fi; printf 'reopened #%s\n' "$3" ;;
     'issue comment')
@@ -290,7 +286,12 @@ DISPATCH_ISSUE='Audit issue'
       printf 'commented #%s\n' "$3"
       take=''
       for arg in "$@"; do
-        if [ "$take" = yes ]; then cp "$arg" comment-body; break; fi
+        if [ "$take" = yes ]; then
+          cp "$arg" comment-body
+          cat "$arg" >> "issue-comments-$3"
+          printf '\n' >> "issue-comments-$3"
+          break
+        fi
         if [ "$arg" = '--body-file' ]; then take=yes; fi
       done
       prev=''
@@ -438,7 +439,7 @@ DISPATCH_ISSUE='Audit issue'
                     self.assertEqual("closed #2" in result.stdout, closed)
                     self.assertEqual("reopened #2" in result.stdout, reopened)
                     if closed:
-                        comment = (pathlib.Path(directory) / "close-comment").read_text(encoding="utf-8")
+                        comment = (pathlib.Path(directory) / "issue-comments-2").read_text(encoding="utf-8")
                         self.assertIn(marker("pass", "linux", linux, 100, assets), comment)
                         self.assertIn(marker("pass", "windows", 400, 100, assets), comment)
 
@@ -659,6 +660,8 @@ DISPATCH_ISSUE='Audit issue'
             comment_body = (pathlib.Path(directory) / "comment-body").read_text(encoding="utf-8")
             self.assertIn(marker("failure", "windows", 450, 100, assets), comment_body)
             self.assertIn(marker("pass", "linux", 200, 100, assets), comment_body)
+            posted = (pathlib.Path(directory) / "issue-comments-2").read_text(encoding="utf-8")
+            self.assertIn(marker("failure", "windows", 450, 100, assets), posted)
 
         with tempfile.TemporaryDirectory() as directory:
             body = (marker("failure", "linux", 180, 80) + "\n"
@@ -930,6 +933,30 @@ DISPATCH_ISSUE='Audit issue'
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertNotIn("reopened #2", result.stdout)
             self.assertIn("Open alert #5 already covers", result.stdout)
+            self.assertIn("stays pending", result.stdout)
+            self.assertIn("pending-reconcile", journal.read_text(encoding="utf-8"))
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = pathlib.Path(directory) / "journal"
+            pending = "<!-- verify-release pending-reconcile tag=v1.2.3 issue=2 run=90 -->"
+            journal.write_text(
+                "Latest successful release verification on each platform.\n\n"
+                + marker("pass", "linux", 200, 90, assets) + "\n" + pending + "\n",
+                encoding="utf-8",
+            )
+            (pathlib.Path(directory) / "journal-state").write_text("CLOSED\n", encoding="utf-8")
+            (pathlib.Path(directory) / "alert-state").write_text("CLOSED\n", encoding="utf-8")
+            pending_failure = marker("failure", "linux", 100, 80, assets)
+            result = report(
+                directory, "pass", linux="300", windows="400",
+                body=pending_failure, download_fail=True,
+                successor_issue="5", successor_state="OPEN",
+                successor_body=pending_failure + "\n" + marker("failure", "windows", 250, 80, assets),
+            )
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertNotIn("reopened #2", result.stdout)
+            self.assertIn("leaving issue #2 closed", result.stdout)
+            self.assertNotIn("pending-reconcile", journal.read_text(encoding="utf-8"))
 
         with tempfile.TemporaryDirectory() as directory:
             journal = pathlib.Path(directory) / "journal"
@@ -990,6 +1017,9 @@ DISPATCH_ISSUE='Audit issue'
             self.assertIn("closed #5", result.stdout)
             self.assertNotIn("closed #2", result.stdout)
             self.assertNotIn("pending-reconcile", journal.read_text(encoding="utf-8"))
+            closed_on_five = (pathlib.Path(directory) / "issue-comments-5").read_text(encoding="utf-8")
+            self.assertIn(marker("pass", "windows", 400, 100, assets), closed_on_five)
+            self.assertFalse((pathlib.Path(directory) / "issue-comments-2").exists())
 
         with tempfile.TemporaryDirectory() as directory:
             journal = pathlib.Path(directory) / "journal"
@@ -1074,6 +1104,7 @@ DISPATCH_ISSUE='Audit issue'
             self.assertNotIn("closed #5", result.stdout)
             posted = (pathlib.Path(directory) / "issue-comments-5").read_text(encoding="utf-8")
             self.assertIn(transferred_failure, posted)
+            self.assertFalse((pathlib.Path(directory) / "issue-comments-2").exists())
             self.assertNotIn("pending-reconcile", journal.read_text(encoding="utf-8"))
 
         with tempfile.TemporaryDirectory() as directory:
@@ -1096,6 +1127,31 @@ DISPATCH_ISSUE='Audit issue'
             )
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn("pending-reconcile", journal.read_text(encoding="utf-8"))
+
+        older_failure = marker("failure", "linux", 300, 80, old_assets)
+        newer_failure = marker("failure", "linux", 500, 80, assets)
+        with tempfile.TemporaryDirectory() as directory:
+            journal = pathlib.Path(directory) / "journal"
+            pending = "<!-- verify-release pending-reconcile tag=v1.2.3 issue=2 run=90 -->"
+            journal.write_text(
+                "Latest successful release verification on each platform.\n\n"
+                + pending + "\n",
+                encoding="utf-8",
+            )
+            (pathlib.Path(directory) / "journal-state").write_text("CLOSED\n", encoding="utf-8")
+            (pathlib.Path(directory) / "alert-state").write_text("CLOSED\n", encoding="utf-8")
+            result = report(
+                directory, "pass", linux="", windows="400",
+                body=older_failure + "\n" + newer_failure,
+                successor_issue="5", successor_state="OPEN",
+                successor_body=marker("failure", "windows", 250, 80, assets),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("commented #5", result.stdout)
+            posted = (pathlib.Path(directory) / "issue-comments-5").read_text(encoding="utf-8")
+            self.assertIn(older_failure, posted)
+            self.assertIn(newer_failure, posted)
+            self.assertNotIn("pending-reconcile", journal.read_text(encoding="utf-8"))
 
 
 def body_refresh(path):
@@ -2905,13 +2961,23 @@ class VerifyReportRule(unittest.TestCase):
             "  :",
             "}",
             check_workflows.VERIFY_TRANSFER_FAILURES + "() {",
-            "  :",
+            '  markers=$(printf "%s\\n" "$alert_results" | awk -v served="$served_id" -v linux="$covering_linux_pass" -v windows="$covering_windows_pass" \'...\')',
+            '  gh issue comment "$target" --body "$markers" || return 1',
+            "}",
+            check_workflows.VERIFY_SUCCESSOR_COVERS + "() {",
+            "  read_alert_results",
+            "  grep -Fxv -f /dev/null",
+            "  return 0",
             "}",
             check_workflows.VERIFY_RESTORE_PENDING + "() {",
             '  state=$(gh issue view "$pending_number" --json state --jq \'.state\') || return 1',
             "  if [ \"$state\" = 'CLOSED' ]; then",
             "    successor=$(lookup_open_alert) || return 1",
             "    if [ -n \"$successor\" ] && [ \"$successor\" != \"$pending_number\" ]; then",
+            "      if ! " + check_workflows.VERIFY_SUCCESSOR_COVERS + ' "$pending_number" "$successor"; then',
+            "        printf 'Open alert covers pending\\n'",
+            "        return 0",
+            "      fi",
             "      printf 'Open alert covers\\n'",
             "    else",
             '      gh issue reopen "$pending_number" --comment "restore" || return 1',
@@ -3002,6 +3068,8 @@ class VerifyReportRule(unittest.TestCase):
             "          successor=$(lookup_open_alert) || return 1",
             "          " + check_workflows.VERIFY_NO_SUCCESSOR,
             "            printf 'Open alert covers changed assets\\n'",
+            "          " + check_workflows.VERIFY_RECHECK_INCONCLUSIVE,
+            '            gh issue reopen "$number" --comment "inconclusive recheck"',
             "          else",
             '            gh issue reopen "$number" --comment "served assets changed"',
             "          fi",
@@ -3245,6 +3313,97 @@ class VerifyReportRule(unittest.TestCase):
         self.assert_fails(
             data,
             "does not condition reopening on there being no distinct open successor",
+        )
+
+    def test_a_closer_that_disables_the_fallback_reopen_fails(self):
+        state = self.state().replace(
+            '          else\n            gh issue reopen "$number" --comment "newer failure"\n',
+            "          else\n            :\n",
+            1,
+        )
+        data = self.workflow()
+        data["jobs"]["report"]["env"]["VERIFY_STATE"] = state
+        self.assert_fails(
+            data,
+            "does not reopen inside both the newer-failure branch and the CLOSED branch",
+        )
+
+    def test_a_closer_that_disables_the_changed_asset_fallback_reopen_fails(self):
+        state = self.state().replace(
+            '          else\n            gh issue reopen "$number" --comment "served assets changed"\n',
+            "          else\n            :\n",
+            1,
+        )
+        data = self.workflow()
+        data["jobs"]["report"]["env"]["VERIFY_STATE"] = state
+        self.assert_fails(
+            data,
+            "does not condition restoring a closed alert on there being no distinct open successor",
+        )
+
+    def test_a_restore_helper_that_only_prints_recovery_commands_fails(self):
+        state = self.state()
+        cases = (
+            (
+                '  state=$(gh issue view "$pending_number" --json state --jq \'.state\') || return 1',
+                '  echo \'state=$(gh issue view "$pending_number" --json state --jq ".state") || return 1\'',
+                "does not return when the alert's state cannot be read",
+            ),
+            (
+                '      gh issue reopen "$pending_number" --comment "restore" || return 1',
+                '      echo \'gh issue reopen "$pending_number" --comment "restore" || return 1\'',
+                "does not return when the alert cannot be reopened",
+            ),
+            (
+                "  " + check_workflows.VERIFY_CLEAR_PENDING + " || return 1",
+                "  echo '" + check_workflows.VERIFY_CLEAR_PENDING + " || return 1'",
+                "clears the pending record without returning when that update fails",
+            ),
+        )
+        for old, new, expected in cases:
+            with self.subTest(expected=expected):
+                check_workflows.problems.clear()
+                data = self.workflow()
+                data["jobs"]["report"]["env"]["VERIFY_STATE"] = state.replace(old, new, 1)
+                self.assert_fails(data, expected)
+
+    def test_a_commented_out_failure_transfer_fails(self):
+        state = self.state().replace(
+            "          " + check_workflows.VERIFY_TRANSFER_FAILURES + ' "$successor" || return 1',
+            "          # " + check_workflows.VERIFY_TRANSFER_FAILURES + ' "$successor" || return 1',
+            1,
+        )
+        data = self.workflow()
+        data["jobs"]["report"]["env"]["VERIFY_STATE"] = state
+        self.assert_fails(
+            data,
+            "does not transfer a pending alert's current failure markers",
+        )
+
+    def test_a_restore_helper_without_the_successor_marker_check_fails(self):
+        state = self.state().replace(
+            "      if ! " + check_workflows.VERIFY_SUCCESSOR_COVERS + ' "$pending_number" "$successor"; then',
+            "      if false; then",
+            1,
+        )
+        data = self.workflow()
+        data["jobs"]["report"]["env"]["VERIFY_STATE"] = state
+        self.assert_fails(
+            data,
+            "clears the pending record without checking whether an open successor carries",
+        )
+
+    def test_a_transfer_helper_that_filters_by_latest_order_fails(self):
+        state = self.state().replace(
+            '-v served="$served_id" -v linux="$covering_linux_pass" -v windows="$covering_windows_pass"',
+            '-v linux="$linux_failure" -v windows="$windows_failure"',
+            1,
+        )
+        data = self.workflow()
+        data["jobs"]["report"]["env"]["VERIFY_STATE"] = state
+        self.assert_fails(
+            data,
+            "copies only the highest order per platform",
         )
 
     def test_a_closer_that_reads_non_bot_comments_fails(self):
@@ -5387,6 +5546,33 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
             "cancel-in-progress": False,
         }
         self.assertEqual(self.failures(data), [])
+
+    def test_a_literal_run_id_workflow_group_is_shared_and_needs_queue_max(self):
+        data = self.workflow(env=self.token())
+        data["concurrency"] = {
+            "group": "${{ 'github.run_id' }}",
+            "cancel-in-progress": False,
+        }
+        self.assert_fails(data, "no `queue: max`")
+
+    def test_a_literal_run_id_workflow_group_matching_the_job_group_fails(self):
+        data = self.workflow(env=self.token())
+        data["jobs"]["audit"]["concurrency"]["group"] = "github.run_id"
+        data["concurrency"] = {
+            "group": "${{ 'github.run_id' }}",
+            "cancel-in-progress": False,
+            "queue": "max",
+        }
+        self.assert_fails(data, "matching the workflow's")
+
+    def test_a_compound_run_id_workflow_expression_cannot_hide_a_collision(self):
+        data = self.workflow(env=self.token())
+        data["concurrency"] = {
+            "group": "${{ github.run_id && 'pin-audit-issue' }}",
+            "cancel-in-progress": False,
+            "queue": "max",
+        }
+        self.assert_fails(data, "cannot resolve")
 
     def test_a_closer_in_another_job_without_the_shared_concurrency_fails(self):
         data = self.workflow(env=self.token())
