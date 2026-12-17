@@ -231,12 +231,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
   1 MiB of UTF-8 bytes: a larger export returns `-32602` with
   `export output exceeded 1 MiB limit`. Pretty JSON stops once its output passes the
   cap, before the full document is built and serialised twice; CSV builds the full
-  document first and then checks its size. `Tools/check-conformance.py` pins the numbers, ordering, overflow,
-  deep-nesting and output-limit cases with `check_json_numbers`, `check_json_deep`,
-  `check_csv_deep` and `check_json_limit`, and
-  `Tools/test_parity.py` includes floats, index keys and a huge integer in its export
-  corpus. Docs updated in `docs/Modules.md`, `docs/TROUBLESHOOTING.md`, `docs/ROADMAP.md`
-  and `docs/Export.md`.
+  document first and then checks its size. `Tools/check-conformance.py` pins the
+  numbers, ordering, overflow, deep-nesting and output-limit cases with
+  `check_json_numbers`, `check_json_deep`, `check_csv_deep` and `check_json_limit`,
+  and `Tools/test_parity.py` includes floats, index keys and a huge integer in its
+  export corpus. Docs updated in `docs/Modules.md`, `docs/TROUBLESHOOTING.md`,
+  `docs/ROADMAP.md` and `docs/Export.md`.
 - `server/index.js` filtered DNS answers at dial time, so a name whose first answer was
   public and whose second was loopback could still start a TLS handshake at the refused
   address: a ClientHello carrying the URL's name left the process before the connected
