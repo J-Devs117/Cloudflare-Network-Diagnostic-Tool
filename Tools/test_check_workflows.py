@@ -3812,7 +3812,8 @@ class MainHealthNewestReportRule(unittest.TestCase):
     The pass closer reads the issue under `body` and `comments`, the three other steps under
     `issue_body` and `issue_comments`, because each composes a body of its own in `$body`.
     The rule takes one of those two reads and never neither. The paged comments read has one
-    test of its own under the second name: the `comments` form was the only one dropped.
+    test of its own for the other three steps, under the second name: before that, only the
+    `comments` form was dropped.
     """
 
     LABEL = ".github/workflows/main-health-audit.yml"
@@ -3933,14 +3934,15 @@ class MainHealthNewestReportRule(unittest.TestCase):
         # The pass closer keeps the comments in `comments`; the other three keep them in
         # `issue_comments`. Only the first name was dropped by a test, so a step that
         # stopped paging under the second name was held by no test at all.
-        name = "File one issue for a non-required check past its deadline"
-        data = self.shipped()
-        self.without(self.step(data, name), [check_workflows.ISSUE_COMMENTS_KEPT])
-        self.assertIn(
-            f"the step {name!r} reads the issue's comments with a call that does not "
-            "page them",
-            "\n".join(self.failures(data)),
-        )
+        for name in self.STEPS[1:]:
+            with self.subTest(step=name):
+                data = self.shipped()
+                self.without(self.step(data, name), [check_workflows.ISSUE_COMMENTS_KEPT])
+                self.assertIn(
+                    f"the step {name!r} reads the issue's comments with a call that does "
+                    "not page them",
+                    "\n".join(self.failures(data)),
+                )
 
     @unittest.skipUnless(HAVE_YAML, PATTERN)
     def test_a_step_that_closes_without_comparing_fails(self):
