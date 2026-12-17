@@ -417,8 +417,9 @@ jobs:
           # Keep the newest pass for each platform and asset pair, not only the newest
           # per platform: a delayed pass on another pair must not hide this pair's pass.
           # Bound the body well below GitHub's 65,536-character limit: keep at most 32
-          # newest pairs and 50,000 characters, and always reserve room for the last
-          # pending-reconcile marker so an oversized history cannot block recovery.
+          # newest platform/asset pass entries and 50,000 characters, and always reserve
+          # room for the last pending-reconcile marker so an oversized history cannot
+          # block recovery.
           body=$(
             {
               printf '%s\n' "$journal_body"

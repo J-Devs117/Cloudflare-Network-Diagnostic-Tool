@@ -1240,8 +1240,9 @@ untimestamped failure (order `0`) on the served pair is cleared only by a pass o
 pair whose run id is greater than the failure marker's run id; a failure on a replaced
 asset pair is suppressed once the served replacement pair has a recorded pass, regardless
 of run id, while a failure with no asset identity keeps the conservative order comparison.
-The verification history keeps at most the newest 32 asset pairs and 50,000 characters,
-always keeping the latest pending marker so the body stays inside GitHub's size limit.
+The verification history keeps at most the newest 32 platform/asset pass entries and
+50,000 characters, always keeping the latest pending marker so the body stays inside
+GitHub's size limit.
 Before closing, the closer records the alert as pending reconciliation in the verification
 history; a retry resumes that alert even when it is closed, and clears the pending record
 only after the post-close asset recheck and any required reopen succeed. A failed restore
