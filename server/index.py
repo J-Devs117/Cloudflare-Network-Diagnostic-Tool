@@ -31,7 +31,8 @@ MAX_REQUEST_LINE = 1 << 20
 REQUEST_LINE_MESSAGE = "request line exceeded 1 MiB limit"
 # The formatted export document, in UTF-8 bytes, capped in both servers. Pretty
 # printing a deep or wide value can be many times its input size, and the response
-# carries the document twice, so an oversized export is refused before it is built.
+# carries the document twice, so the pretty JSON formatter refuses an oversized export
+# once its output passes the cap. CSV builds its full document and then checks its size.
 MAX_EXPORT_BYTES = 1 << 20
 EXPORT_LIMIT_MESSAGE = "export output exceeded 1 MiB limit"
 # Depth either server will parse. Past it a body is answered as raw text instead, so a
@@ -738,9 +739,9 @@ def js_pretty_json(value, level=0, limit=MAX_EXPORT_BYTES):
     where it writes `10000000000000000`. Building the document from `js_string` and
     `js_number` gives `format: json` the same number and string text as the Node server.
     The walk uses an explicit stack so a document nested as deeply as `json.loads`
-    accepts cannot exhaust the Python call stack. Output is counted in UTF-8 bytes and
-    `ValueError` is raised once it passes `limit`, so a deep or wide value cannot
-    allocate an unbounded document.
+    accepts cannot exhaust the Python call stack. Children are visited one at a time,
+    and output is counted in UTF-8 bytes as it is produced, so a wide value cannot queue
+    work for every child before `ValueError` is raised once the output passes `limit`.
     """
     step = "  "
     parts = []
@@ -753,11 +754,30 @@ def js_pretty_json(value, level=0, limit=MAX_EXPORT_BYTES):
             raise ValueError(EXPORT_LIMIT_MESSAGE)
         parts.append(text)
 
-    stack = [("value", value, level)]
+    stack = [("value", value, level, True)]
     while stack:
-        kind, payload, depth = stack.pop()
+        kind, payload, depth, first = stack.pop()
         if kind == "text":
             append(payload)
+        elif kind == "array":
+            try:
+                item = next(payload)
+            except StopIteration:
+                append("\n" + step * depth + "]")
+                continue
+            append(("\n" if first else ",\n") + step * (depth + 1))
+            stack.append(("array", payload, depth, False))
+            stack.append(("value", item, depth + 1, True))
+        elif kind == "object":
+            keys, mapping = payload
+            try:
+                key = next(keys)
+            except StopIteration:
+                append("\n" + step * depth + "}")
+                continue
+            append(("\n" if first else ",\n") + step * (depth + 1) + '"' + js_string(key) + '": ')
+            stack.append(("object", payload, depth, False))
+            stack.append(("value", mapping[key], depth + 1, True))
         elif payload is None:
             append("null")
         elif payload is True:
@@ -772,26 +792,14 @@ def js_pretty_json(value, level=0, limit=MAX_EXPORT_BYTES):
             if not payload:
                 append("[]")
                 continue
-            indent = step * (depth + 1)
-            stack.append(("text", "\n" + step * depth + "]", 0))
-            for index in range(len(payload) - 1, -1, -1):
-                prefix = ("," if index else "") + "\n" + indent
-                stack.append(("value", payload[index], depth + 1))
-                stack.append(("text", prefix, 0))
             append("[")
+            stack.append(("array", iter(payload), depth, True))
         elif isinstance(payload, dict):
             if not payload:
                 append("{}")
                 continue
-            indent = step * (depth + 1)
-            items = list(js_items(payload))
-            stack.append(("text", "\n" + step * depth + "}", 0))
-            for index in range(len(items) - 1, -1, -1):
-                key, item = items[index]
-                prefix = ("," if index else "") + "\n" + indent + '"' + js_string(key) + '": '
-                stack.append(("value", item, depth + 1))
-                stack.append(("text", prefix, 0))
             append("{")
+            stack.append(("object", (iter(js_property_order(payload)), payload), depth, True))
         else:
             raise TypeError(f"cannot render {type(payload).__name__} as JSON")
     return "".join(parts)
@@ -1102,7 +1110,10 @@ class DiagnosticServer:
                 cell = csv_text(value) if isinstance(value, str) else js_json(value)
                 rows.append(f"{csv_cell(csv_text(key))},{csv_cell(cell)}")
             content = "\n".join(rows)
-        if len(content.encode("utf-8")) > MAX_EXPORT_BYTES:
+        # Node's Buffer.byteLength counts a lone surrogate as the 3-byte U+FFFD that
+        # UTF-8 substitutes for it; surrogatepass gives the same count without raising
+        # UnicodeEncodeError on a CSV string or key that holds one.
+        if len(content.encode("utf-8", "surrogatepass")) > MAX_EXPORT_BYTES:
             raise ValueError(EXPORT_LIMIT_MESSAGE)
         return {"tool": "export_results", "format": format, "status": "ok", "content": content, "timestamp": now()}
 

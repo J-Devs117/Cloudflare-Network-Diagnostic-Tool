@@ -66,7 +66,9 @@ start with a formula trigger.
 - `format` must be `json` or `csv`; any other value returns a `-32602` error.
 - Nothing is written to disk. The formatted output is capped at 1 MiB (1,048,576
   UTF-8 bytes) in both servers; a larger export returns `-32602` with
-  `export output exceeded 1 MiB limit` before the document is built in full.
+  `export output exceeded 1 MiB limit`. Pretty JSON stops once its output passes the
+  cap, before the full document is built; CSV builds the full document first and then
+  checks its size.
 
 ## Planned (not implemented)
 

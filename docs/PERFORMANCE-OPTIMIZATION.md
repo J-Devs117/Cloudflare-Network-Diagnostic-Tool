@@ -12,7 +12,7 @@ faster. Objectives and the measurement approach live in
 | `doh_test` | TLS handshake plus response body | 5 s (`AbortSignal.timeout` / `urlopen(timeout=5)`) |
 | `trace_route` | hop discovery; `traceroute` then `tracepath`, or `tracert` alone on Windows | 20 s per attempt |
 | `health_score` | TCP connect to `1.1.1.1:443` | 3 s |
-| `export_results` | string building | none required |
+| `export_results` | string building | 1 MiB formatted output |
 
 `trace_route` dominates a run. It spawns a child process (Node uses `spawnSync`, so
 the event loop is blocked for the whole call) and waits for hop discovery to finish or
@@ -33,8 +33,10 @@ session each, rather than multiplexing through one connection.
 - DoH bodies: both servers stop reading at 64 KiB and return a `status: "error"` result
   for a larger body, so neither buffers it. Both keep only the first 4096 characters when
   the response is not JSON.
-- JSON and CSV exports are assembled as a single string in memory. Results are small, so
-  there is no streaming path — and no cap on `export_results` output either.
+- JSON and CSV exports are assembled as a single string in memory, with no streaming
+  path. Both servers cap the formatted output at 1 MiB of UTF-8 bytes; pretty JSON
+  stops once its output passes the cap, while CSV builds the full document and then
+  checks its size.
 
 ## Making a run faster
 

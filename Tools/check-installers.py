@@ -388,6 +388,10 @@ def main(argv):
     return install(argv)
 '''
 
+WRONG_FLOOR_SOURCE = NEGATIVE_FLOOR_SOURCE.replace(
+    "PYTHON_FLOOR = (3, 8)", "PYTHON_FLOOR = (3, 7)"
+)
+
 
 def is_nonzero_int(node):
     return (
@@ -461,6 +465,36 @@ def python_floor_guard_problem(source):
     return python_floor_refusal_problem(guard.body)
 
 
+def python_floor_value_problem(source):
+    """Why the module-level PYTHON_FLOOR tuple is not the floor this check holds, or None."""
+    expected = tuple(int(part) for part in PYTHON_FLOOR.split("."))
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as error:
+        return f"it does not parse as Python: {error.msg}"
+    for node in tree.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        if not any(
+            isinstance(target, ast.Name) and target.id == "PYTHON_FLOOR"
+            for target in node.targets
+        ):
+            continue
+        value = node.value
+        if (
+            isinstance(value, ast.Tuple)
+            and all(
+                isinstance(element, ast.Constant) and type(element.value) is int
+                for element in value.elts
+            )
+        ):
+            floor = tuple(element.value for element in value.elts)
+            if floor == expected:
+                return None
+            return f"its PYTHON_FLOOR constant is {floor}, not Python {PYTHON_FLOOR}"
+    return f"it has no PYTHON_FLOOR = {expected} constant"
+
+
 def check_python_floor_is_probed(name):
     """The Python-only installer must test the 3.8 floor before it does any work.
 
@@ -481,10 +515,15 @@ def check_python_floor_is_probed(name):
     problem = python_floor_guard_problem(source)
     if problem:
         return fail(f"{name}: {problem}; the floor must be checked before any command runs")
+    problem = python_floor_value_problem(source)
+    if problem:
+        return fail(f"{name}: {problem}")
     if python_floor_guard_problem(NEGATIVE_FLOOR_SOURCE) is None:
         return fail(f"{name}: the Python floor check accepts a guard moved into install()")
     if python_floor_guard_problem(EMPTY_FLOOR_SOURCE) is None:
         return fail(f"{name}: the Python floor check accepts a guard with no refusal body")
+    if python_floor_value_problem(WRONG_FLOOR_SOURCE) is None:
+        return fail(f"{name}: the Python floor check accepts PYTHON_FLOOR = (3, 7)")
     message = next((line for line in lines if line.startswith("FLOOR_MESSAGE")), "")
     if f"Python {PYTHON_FLOOR}" not in message:
         return fail(f"{name}: its floor message does not name Python {PYTHON_FLOOR}")
@@ -613,12 +652,18 @@ def check_old_node_is_refused(workdir):
 
 
 def archive_cli_is_legacy():
-    """Whether this extracted pack predates the two-config CLI contract of 1.0.2."""
+    """Whether this extracted pack predates the two-config CLI contract of 1.0.2.
+
+    A 1.0.1 pack has no root VERSION (the file first appears after that release), so a
+    missing or unreadable VERSION is treated as pre-1.0.2 instead of silently selecting
+    the current contract. Tools/check-archive.py rejects a pack without a valid VERSION
+    before extraction, so this only affects a direct --installers-root run.
+    """
     try:
         version = (tree_root / "VERSION").read_text(encoding="utf-8").strip().lstrip("v")
         parts = tuple(int(part) for part in version.split("."))
     except (OSError, ValueError):
-        return False
+        return True
     return parts < (1, 0, 2)
 
 

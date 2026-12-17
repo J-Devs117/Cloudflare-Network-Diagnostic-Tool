@@ -61,7 +61,9 @@ const csvText = (text) => (FORMULA_PREFIXES.some((prefix) => text.startsWith(pre
 
 // Pretty JSON with two-space indentation, as `JSON.stringify(value, null, 2)` writes it,
 // built with an explicit stack and a UTF-8 byte cap so a deep or wide value cannot
-// allocate an unbounded document before the response serialises it twice.
+// allocate an unbounded document before the response serialises it twice. Array and
+// object children are visited one at a time, so the cap is checked before work is
+// queued for the remaining children.
 function boundedPrettyJson(value, limit = MAX_EXPORT_BYTES) {
   const parts = [];
   let size = 0;
@@ -78,6 +80,29 @@ function boundedPrettyJson(value, limit = MAX_EXPORT_BYTES) {
       append(item.text);
       continue;
     }
+    if (item.type === 'array') {
+      const next = item.iterator.next();
+      if (next.done) {
+        append(`\n${step.repeat(item.depth)}]`);
+        continue;
+      }
+      append(`${item.first ? '' : ','}\n${step.repeat(item.depth + 1)}`);
+      stack.push({ type: 'array', iterator: item.iterator, depth: item.depth, first: false });
+      stack.push({ type: 'value', value: next.value, depth: item.depth + 1 });
+      continue;
+    }
+    if (item.type === 'object') {
+      const next = item.iterator.next();
+      if (next.done) {
+        append(`\n${step.repeat(item.depth)}}`);
+        continue;
+      }
+      const key = next.value;
+      append(`${item.first ? '' : ','}\n${step.repeat(item.depth + 1)}${JSON.stringify(key)}: `);
+      stack.push({ type: 'object', iterator: item.iterator, object: item.object, depth: item.depth, first: false });
+      stack.push({ type: 'value', value: item.object[key], depth: item.depth + 1 });
+      continue;
+    }
     const { value: current, depth } = item;
     if (current === null) append('null');
     else if (current === true) append('true');
@@ -88,29 +113,16 @@ function boundedPrettyJson(value, limit = MAX_EXPORT_BYTES) {
         append('[]');
         continue;
       }
-      const indent = step.repeat(depth + 1);
-      stack.push({ type: 'text', text: `\n${step.repeat(depth)}]` });
-      for (let index = current.length - 1; index >= 0; index -= 1) {
-        const prefix = `${index ? ',' : ''}\n${indent}`;
-        stack.push({ type: 'value', value: current[index], depth: depth + 1 });
-        stack.push({ type: 'text', text: prefix });
-      }
       append('[');
+      stack.push({ type: 'array', iterator: current.values(), depth, first: true });
     } else if (typeof current === 'object') {
       const keys = Object.keys(current);
       if (keys.length === 0) {
         append('{}');
         continue;
       }
-      const indent = step.repeat(depth + 1);
-      stack.push({ type: 'text', text: `\n${step.repeat(depth)}}` });
-      for (let index = keys.length - 1; index >= 0; index -= 1) {
-        const key = keys[index];
-        const prefix = `${index ? ',' : ''}\n${indent}${JSON.stringify(key)}: `;
-        stack.push({ type: 'value', value: current[key], depth: depth + 1 });
-        stack.push({ type: 'text', text: prefix });
-      }
       append('{');
+      stack.push({ type: 'object', iterator: keys.values(), depth, object: current, first: true });
     } else {
       append('null');
     }

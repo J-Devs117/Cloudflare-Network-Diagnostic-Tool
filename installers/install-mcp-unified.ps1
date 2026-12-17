@@ -42,8 +42,12 @@ function Find-Python {
             try {
                 & $candidate.Source -c "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)" 2>$null | Out-Null
                 if ($LASTEXITCODE -ne 0) { continue }
-                $resolved = (& $candidate.Source -c "import sys; print(sys.executable)" 2>$null | Out-String).Trim()
-                if ($LASTEXITCODE -ne 0 -or -not $resolved) { continue }
+                # ASCII-escaped JSON survives a pipe whose ANSI code page cannot carry a
+                # Unicode path; ConvertFrom-Json restores the original characters.
+                $resolvedJson = (& $candidate.Source -c "import json, sys; print(json.dumps(sys.executable))" 2>$null | Out-String).Trim()
+                if ($LASTEXITCODE -ne 0 -or -not $resolvedJson) { continue }
+                $resolved = $resolvedJson | ConvertFrom-Json
+                if (-not $resolved) { continue }
                 if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) { continue }
                 if (-not (Test-TrustedExecutable $resolved)) { continue }
                 & $resolved -c "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)" 2>$null | Out-Null

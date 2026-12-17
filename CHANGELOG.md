@@ -229,8 +229,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
   integer-like keys. Both JSON formatters are iterative, so the accepted deep JSON and
   CSV exports no longer return `-32602`, and both servers cap the formatted output at
   1 MiB of UTF-8 bytes: a larger export returns `-32602` with
-  `export output exceeded 1 MiB limit` before the full document is built and serialised
-  twice. `Tools/check-conformance.py` pins the numbers, ordering, overflow,
+  `export output exceeded 1 MiB limit`. Pretty JSON stops once its output passes the
+  cap, before the full document is built and serialised twice; CSV builds the full
+  document first and then checks its size. `Tools/check-conformance.py` pins the numbers, ordering, overflow,
   deep-nesting and output-limit cases with `check_json_numbers`, `check_json_deep`,
   `check_csv_deep` and `check_json_limit`, and
   `Tools/test_parity.py` includes floats, index keys and a huge integer in its export
