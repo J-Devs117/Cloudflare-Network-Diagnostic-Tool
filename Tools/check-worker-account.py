@@ -11,8 +11,9 @@ place that would say they disagree says nothing — the link opens the wrong acc
 or the reader types an id the file does not pin. This check is that place.
 
 The config is read as text rather than through a TOML parser, because `ci.yml` runs this
-suite on CPython 3.8 as well, where `tomllib` does not exist. Only the top-level
-`account_id` line is read: an indented key belongs to a table, and `wrangler` ignores it.
+suite on CPython 3.8 as well, where `tomllib` does not exist. Only the root-level
+`account_id` is read: a table header scopes every key after it, indented or not, and
+`wrangler` ignores an `account_id` under a table.
 
 Every 32-character hex run in the README is compared, quoted or linked or not, because the
 link the dashboard steps open holds the id too and a stale link is the same drift. The
@@ -34,18 +35,26 @@ CONFIG = ROOT / INFRA / "wrangler.toml"
 README = ROOT / INFRA / "README.md"
 CONFIG_NAME = INFRA + "/wrangler.toml"
 README_NAME = INFRA + "/README.md"
-# The top-level assignment, quoted either way, with an optional trailing comment.
-ACCOUNT_KEY = re.compile(
-    r"""^account_id\s*=\s*["'](?P<value>[^"'\n]*)["']""", re.MULTILINE
-)
+# A root assignment on one line, quoted either way, with leading whitespace allowed.
+# Only lines before the first table header are tested against it.
+ACCOUNT_KEY = re.compile(r"""^\s*account_id\s*=\s*["'](?P<value>[^"'\n]*)["']""")
 # An account id: a 32-character run of lowercase hex, not part of a longer run.
 IDENTIFIER = re.compile(r"(?<![0-9a-fA-F])[0-9a-f]{32}(?![0-9a-fA-F])")
 
 
 def account_id(config_text):
-    """The value the config assigns to `account_id`; None when it assigns none."""
-    found = ACCOUNT_KEY.search(config_text)
-    return found.group("value") if found else None
+    """The value the config's root assigns to `account_id`; None when none.
+
+    TOML scopes keys by table header, not by indentation: after a `[table]` header every
+    line belongs to a table, so an `account_id` there pins nothing.
+    """
+    for line in config_text.splitlines():
+        if line.lstrip().startswith("["):
+            return None
+        found = ACCOUNT_KEY.match(line)
+        if found:
+            return found.group("value")
+    return None
 
 
 def named(text):

@@ -5,8 +5,9 @@ The check holds two files together, and the fault it exists for is a copy of a 3
 hex string edited on one side only. Nothing in a deploy or a dashboard visit says so, so the
 rule is pinned here, case by case: the tree as it is, one README id standing in for another,
 the key removed, the README left without the id, two ids where one is stale, the two
-spellings of the value, a key indented under a table, a value that is not an account id,
-and a run of hex one character too long to be one.
+spellings of the value, a key indented under a table, an unindented key under a table
+header, a root key with leading spaces, a value that is not an account id, and a run of
+hex one character too long to be one.
 
 `main` is held to its printed line and its status as well, because `Tools/run-tests.py`
 reads only the status: a check that reported nothing and a check that found nothing have to
@@ -94,6 +95,19 @@ class AgreementTest(unittest.TestCase):
         self.assertIsNone(account.account_id(text))
         findings = account.check(text, README)
         self.assertIn("pins no account_id", findings[0])
+
+    def test_an_unindented_key_under_a_table_header_is_not_read(self):
+        # TOML scopes keys by table header, not by indentation.
+        text = '[triggers]\naccount_id = "' + PINNED + '"\n'
+        self.assertIsNone(account.account_id(text))
+        findings = account.check(text, README)
+        self.assertEqual(len(findings), 1)
+        self.assertIn("pins no account_id", findings[0])
+
+    def test_a_root_key_with_leading_spaces_is_read(self):
+        text = '  account_id = "' + PINNED + '"\n[vars]\nother = 1\n'
+        self.assertEqual(account.account_id(text), PINNED)
+        self.assertEqual(account.check(text, README), [])
 
     def test_both_spellings_and_a_trailing_comment_are_read(self):
         for text in (
