@@ -416,6 +416,8 @@ CODEQL_WORKFLOW = "codeql.yml"
 # costs a day, so this still fails one the dispatcher skipped outright. It is deliberately
 # not `MAX_AGE_HOURS`, which is the audits' own threshold and a flag a press may lower.
 SCHEDULE_SLACK_HOURS = 24.0
+# GitHub's JSON endpoint response when the body is not an object.
+JSON_OBJECT_ERROR = "api.github.com returned something this cannot read (not a JSON object)"
 # How many slots of its own cron the weekly scan is forgiven before the cron is called
 # stopped: one, which `forgiven_slots` gives its own line and the press that starts it.
 # GitHub drops a scheduled occurrence outright and does not retry it, so a single silent
@@ -1672,7 +1674,7 @@ def success_pages(fetch, repo, workflow, ref):
             return None, problem
         if not isinstance(body, dict):
             return None, (
-                "api.github.com returned something this cannot read (not a JSON object)"
+                JSON_OBJECT_ERROR
             )
         if newest_success(body, repo) is not None:
             return body, None
@@ -1976,7 +1978,7 @@ def started_note(repo, workflow, ref, seen, token=None, request=None, pause=None
         body, trouble = (request or ask)(started_url(repo, workflow, ref), token)
         if trouble is None and not isinstance(body, dict):
             trouble = (
-                "api.github.com returned something this cannot read (not a JSON object)"
+                JSON_OBJECT_ERROR
             )
         if trouble:
             why = trouble
@@ -2258,7 +2260,7 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
         if (name, ref) not in ran:
             body, problem = (request or ask)(any_runs_url(args.repo, name, ref), token)
             if problem is None and not isinstance(body, dict):
-                problem = "api.github.com returned something this cannot read (not a JSON object)"
+                problem = JSON_OBJECT_ERROR
             if problem is None:
                 ran[(name, ref)] = newest_run(body) is not None
             else:
@@ -2383,7 +2385,7 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             )
             if trouble is None and not isinstance(waiting, dict):
                 trouble = (
-                    "api.github.com returned something this cannot read (not a JSON object)"
+                    JSON_OBJECT_ERROR
                 )
             if trouble:
                 unknown += 1
@@ -2585,7 +2587,7 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
         )
         if nightly_trouble is None and not isinstance(nightly_body, dict):
             nightly_trouble = (
-                "api.github.com returned something this cannot read (not a JSON object)"
+                JSON_OBJECT_ERROR
             )
         if nightly_trouble:
             nightly = "unknown"

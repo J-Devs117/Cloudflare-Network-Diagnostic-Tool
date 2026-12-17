@@ -587,6 +587,13 @@ RELEASE_WORKFLOW = "release.yml"
 VERIFY_WORKFLOW = "verify-release.yml"
 DISPATCH_COMMAND = "gh workflow run " + VERIFY_WORKFLOW
 PUBLISH_COMMAND = "gh release create"
+ISSUE_REOPEN_COMMAND = "gh issue reopen"
+ISSUE_CREATE_COMMAND = "gh issue create"
+ISSUE_LIST_COMMAND = "gh issue list"
+ISSUE_CLOSE_COMMAND = "gh issue close"
+ISSUE_COMMENT_COMMAND = "gh issue comment"
+EXIT_FAILURE_COMMAND = "exit 1"
+RUN_ID_EXPRESSION = "github.run_id"
 DEFAULT_BRANCH_ENV = "DEFAULT_BRANCH"
 DEFAULT_BRANCH = "${{ github.event.repository.default_branch }}"
 DEFAULT_BRANCH_REF = f'--ref "${DEFAULT_BRANCH_ENV}"'
@@ -1921,66 +1928,94 @@ def executable_command_count(script, command):
     return sum(1 for line in script.splitlines() if runs_command(line, command))
 
 
+SHELL_IF_LINE = re.compile(r"if\b")
+SHELL_FI_LINE = re.compile(r"fi\b")
+SHELL_ELSE_LINE = re.compile(r"else\b")
+SHELL_ELIF_LINE = re.compile(r"elif\b")
+
+
+def branch_scope(script, marker):
+    """The script from `marker`'s line, with its lines and indentation, or None."""
+    at = script.find(marker)
+    if at < 0:
+        return None
+    start = script.rfind("\n", 0, at) + 1
+    rest = script[start:]
+    lines = rest.splitlines(keepends=True)
+    if not lines:
+        return None
+    first = lines[0]
+    indent = first[: len(first) - len(first.lstrip())]
+    return rest, lines, indent
+
+
+def branch_depth_change(line):
+    """+1 for an if line, -1 for a fi line, and 0 for any other line."""
+    stripped = line.lstrip()
+    if SHELL_IF_LINE.match(stripped):
+        return 1
+    if SHELL_FI_LINE.match(stripped):
+        return -1
+    return 0
+
+
+def branch_keyword(line, indent):
+    """The elif/else keyword at `indent` in `line`, or None."""
+    if not line.startswith(indent):
+        return None
+    stripped = line.lstrip()
+    if SHELL_ELSE_LINE.match(stripped):
+        return "else"
+    if SHELL_ELIF_LINE.match(stripped):
+        return "elif"
+    return None
+
+
 def branch_tail(script, marker):
     """The elif/else branches of the if whose header is `marker`, up to its fi, or None.
 
     `branch_body` returns only the first branch; this returns everything after it, so a
     rule can require a command to sit only in the branches reached when the guard is false.
     """
-    at = script.find(marker)
-    if at < 0:
+    scope = branch_scope(script, marker)
+    if scope is None:
         return None
-    start = script.rfind("\n", 0, at) + 1
-    rest = script[start:]
-    lines = rest.splitlines(keepends=True)
-    if not lines:
-        return None
-    indent = lines[0][: len(lines[0]) - len(lines[0].lstrip())]
+    rest, lines, indent = scope
     depth = 0
     tail_at = None
     offset = 0
     for line in lines:
-        stripped = line.lstrip()
-        if re.match(r"if\b", stripped):
-            depth += 1
-        elif re.match(r"fi\b", stripped):
-            depth -= 1
+        change = branch_depth_change(line)
+        if change:
+            depth += change
             if depth == 0:
-                if tail_at is None:
-                    return None
-                return rest[tail_at:offset]
-        elif depth == 1 and line.startswith(indent) and re.match(r"(?:elif|else)\b", stripped):
-            if tail_at is None:
-                tail_at = offset
+                return rest[tail_at:offset] if tail_at is not None else None
+        elif (
+            depth == 1
+            and tail_at is None
+            and branch_keyword(line, indent) in ("else", "elif")
+        ):
+            tail_at = offset
         offset += len(line)
     return None
 
 
 def branch_final_else(script, marker):
     """The final `else` branch of the `if` whose header is `marker`, or None."""
-    at = script.find(marker)
-    if at < 0:
+    scope = branch_scope(script, marker)
+    if scope is None:
         return None
-    start = script.rfind("\n", 0, at) + 1
-    rest = script[start:]
-    lines = rest.splitlines(keepends=True)
-    if not lines:
-        return None
-    indent = lines[0][: len(lines[0]) - len(lines[0].lstrip())]
+    rest, lines, indent = scope
     depth = 0
     else_at = None
     offset = 0
     for line in lines:
-        stripped = line.lstrip()
-        if re.match(r"if\b", stripped):
-            depth += 1
-        elif re.match(r"fi\b", stripped):
-            depth -= 1
+        change = branch_depth_change(line)
+        if change:
+            depth += change
             if depth == 0:
-                if else_at is None:
-                    return None
-                return rest[else_at:offset]
-        elif depth == 1 and line.startswith(indent) and re.match(r"else\b", stripped):
+                return rest[else_at:offset] if else_at is not None else None
+        elif depth == 1 and branch_keyword(line, indent) == "else":
             else_at = offset + len(line)
         offset += len(line)
     return None
@@ -1996,12 +2031,12 @@ def successor_controls_reopen(branch):
     tail = branch_tail(branch, VERIFY_NO_SUCCESSOR)
     if tail is None:
         return False
-    reopens = executable_command_count(branch, "gh issue reopen")
-    guarded = executable_command_count(tail, "gh issue reopen")
+    reopens = executable_command_count(branch, ISSUE_REOPEN_COMMAND)
+    guarded = executable_command_count(tail, ISSUE_REOPEN_COMMAND)
     if reopens == 0 or guarded != reopens:
         return False
     final_else = branch_final_else(branch, VERIFY_NO_SUCCESSOR)
-    return final_else is not None and executable_command_count(final_else, "gh issue reopen") > 0
+    return final_else is not None and executable_command_count(final_else, ISSUE_REOPEN_COMMAND) > 0
 
 
 def branch_else_bodies(script, marker):
@@ -2028,41 +2063,32 @@ def branch_else_body(script, marker):
     None rather than taking the `else` of a later, unrelated `if` at the same indentation,
     which would accept an edit as guarded when none is.
     """
-    at = script.find(marker)
-    if at < 0:
+    scope = branch_scope(script, marker)
+    if scope is None:
         return None
-    start = script.rfind("\n", 0, at) + 1
-    rest = script[start:]
-    lines = rest.splitlines(keepends=True)
-    if not lines:
-        return None
-    first = lines[0]
-    indent = first[: len(first) - len(first.lstrip())]
+    rest, lines, indent = scope
     depth = 0
-    else_at = None
+    start_at = None
+    end_at = None
     offset = 0
     for line in lines:
-        stripped = line.lstrip()
-        at_indent = line.startswith(indent)
-        if re.match(r"if\b", stripped):
-            depth += 1
-        elif re.match(r"fi\b", stripped):
-            depth -= 1
+        change = branch_depth_change(line)
+        if change:
+            depth += change
             if depth == 0:
-                if else_at is None:
-                    return None
-                return rest[else_at:offset]
-        elif depth == 1 and at_indent and re.match(r"else\b", stripped):
-            if else_at is None:
-                else_at = offset + len(line)
-        elif depth == 1 and at_indent and re.match(r"elif\b", stripped):
-            if else_at is None:
-                return None
-            return rest[else_at:offset]
+                end_at = offset
+                break
+        elif depth == 1:
+            keyword = branch_keyword(line, indent)
+            if keyword == "else" and start_at is None:
+                start_at = offset + len(line)
+            elif keyword == "elif":
+                end_at = offset
+                break
         offset += len(line)
-    if else_at is not None:
-        return rest[else_at:]
-    return None
+    if start_at is None:
+        return None
+    return rest[start_at:end_at] if end_at is not None else rest[start_at:]
 
 
 def drill_condition(name):
@@ -3286,7 +3312,7 @@ def writes_github_output(run, key):
 def has_verify_issue_lookup(script):
     """Both verification steps must encode the same tag-specific title before lookup."""
     lines = [line.strip() for line in script.splitlines()]
-    lookups = [line for line in lines if "gh issue list" in line and not line.startswith("#")]
+    lookups = [line for line in lines if ISSUE_LIST_COMMAND in line and not line.startswith("#")]
     lookup = VERIFY_ISSUE_LOOKUP
     expected = [lookup]
     return lookups == expected and (
@@ -3318,6 +3344,33 @@ def command_block(script, pattern):
             break
         block.append(line)
     return "\n".join(block)
+
+
+def creation_path_ok(path, creates):
+    """Whether one creation path keeps its recheck and replace guard in order."""
+    replace_guard = branch_body(path, VERIFY_REPLACE_GUARD) or ""
+    reclassify_at = command_at(path, VERIFY_RECLASSIFY_COMMAND)
+    if creates != 2 or command_count(replace_guard, ISSUE_CREATE_COMMAND) != 1:
+        return False
+    if reclassify_at < 0:
+        return False
+    if not (
+        0 <= path.find("read_passes")
+        < path.find(VERIFY_RECHECK_REPORT)
+        < path.find("refresh_covering_passes")
+        < reclassify_at
+        < path.find(VERIFY_REPLACE_GUARD)
+    ):
+        return False
+    if not (
+        0
+        <= path.find(VERIFY_RECHECK_REPORT)
+        < path.find("linux_failure=$linux_failure_raw")
+        < path.find("windows_failure=$windows_failure_raw")
+        < path.find("refresh_covering_passes")
+    ):
+        return False
+    return "rebuild_failure_marker" in replace_guard
 
 
 def check_verify_report(label, data):
@@ -3381,10 +3434,10 @@ def check_verify_report(label, data):
             script = step.get("run")
             if not isinstance(script, str):
                 continue
-            if "gh issue create" in script:
+            if ISSUE_CREATE_COMMAND in script:
                 filers.append((name, job, step))
-            if "gh issue close" in script or (
-                VERIFY_RECONCILE in script and "gh issue create" not in script
+            if ISSUE_CLOSE_COMMAND in script or (
+                VERIFY_RECONCILE in script and ISSUE_CREATE_COMMAND not in script
             ):
                 closers.append((name, job, step))
     if not filers:
@@ -3621,12 +3674,12 @@ def check_verify_report(label, data):
             f"through `{ISSUE_CAP}`, so a long `gh` error can push the body past 65,536 "
             "characters and GitHub refuses it with a 422 that files nothing"
         )
-    if "gh issue comment" not in script:
+    if ISSUE_COMMENT_COMMAND not in script:
         return fail(
             f"{label}: the step that files the issue does not comment on an open issue, so "
             "a later failure for the same tag is filed nowhere"
         )
-    comment_at = script.find("gh issue comment")
+    comment_at = script.find(ISSUE_COMMENT_COMMAND)
     state_at = script.find(VERIFY_ISSUE_STATE, comment_at)
     if state_at < 0 or state_at < comment_at:
         return fail(
@@ -3640,12 +3693,12 @@ def check_verify_report(label, data):
             "closed after commenting"
         )
     closed_branch = branch_body(script, VERIFY_CLOSED) or ""
-    if "gh issue create" not in closed_branch:
+    if ISSUE_CREATE_COMMAND not in closed_branch:
         return fail(
             f"{label}: the step that files the issue does not create a new open issue "
             "when the commented issue is closed, so the failure is lost on a closed thread"
         )
-    if "gh issue reopen" in script:
+    if ISSUE_REOPEN_COMMAND in script:
         return fail(
             f"{label}: the step that files the issue reopens a closed issue instead of "
             "creating a new open one, so a passing close cannot clear the alert"
@@ -3718,34 +3771,13 @@ def check_verify_report(label, data):
             f"{label}: the failure step does not report an inconclusive asset recheck in "
             "the suppression path and both creation paths"
         )
-    creates = command_count(script, "gh issue create")
+    creates = command_count(script, ISSUE_CREATE_COMMAND)
     creation_paths = (
         closed_branch,
         branch_else_body(script, 'if [ -n "$number" ]; then') or "",
     )
     for path in creation_paths:
-        replace_guard = branch_body(path, VERIFY_REPLACE_GUARD) or ""
-        path_reclassify_at = command_at(path, VERIFY_RECLASSIFY_COMMAND)
-        if (
-            creates != 2
-            or command_count(replace_guard, "gh issue create") != 1
-            or path_reclassify_at < 0
-            or not (
-                0 <= path.find("read_passes")
-                < path.find(VERIFY_RECHECK_REPORT)
-                < path.find("refresh_covering_passes")
-                < path_reclassify_at
-                < path.find(VERIFY_REPLACE_GUARD)
-            )
-            or not (
-                0
-                <= path.find(VERIFY_RECHECK_REPORT)
-                < path.find("linux_failure=$linux_failure_raw")
-                < path.find("windows_failure=$windows_failure_raw")
-                < path.find("refresh_covering_passes")
-            )
-            or "rebuild_failure_marker" not in replace_guard
-        ):
+        if not creation_path_ok(path, creates):
             return fail(
                 f"{label}: the step that files the issue runs `gh issue create` outside "
                 "the branch that checks for a newer passing result after recomputing "
@@ -3852,8 +3884,8 @@ def check_verify_report(label, data):
         ('-f state=closed --silent', "does not persist passing results in the pass record"),
         (VERIFY_RECONCILE + "() {", "has no shared alert reconciliation"),
         ("assets=$4", "does not write the checked asset identity into a marker"),
-        ("gh issue close", "does not close a cleared alert"),
-        ("gh issue reopen", "never reopens it when a newer failure arrives"),
+        (ISSUE_CLOSE_COMMAND, "does not close a cleared alert"),
+        (ISSUE_REOPEN_COMMAND, "never reopens it when a newer failure arrives"),
         (VERIFY_ISSUE_STATE, "does not reread the alert issue state"),
         (VERIFY_CLOSED, "does not check that the alert issue is closed"),
         (VERIFY_ASSET_ID + "() {", "has no shared served-asset hash helper"),
@@ -3911,7 +3943,7 @@ def check_verify_report(label, data):
     guard_body = branch_body(closed, VERIFY_SERVED_ID_REQUIRED) or ""
     guard_end = guard_at + len(guard_body) if guard_at >= 0 else -1
     if not (
-        served_at < guard_at < guard_end <= record_at and "exit 1" in guard_body
+        served_at < guard_at < guard_end <= record_at and EXIT_FAILURE_COMMAND in guard_body
     ):
         return fail(
             f"{label}: the closer does not stop with a non-zero status inside the "
@@ -3996,7 +4028,7 @@ def check_verify_report(label, data):
         )
     helper_at = state_script.find(VERIFY_RECONCILE + "() {")
     helper = state_script[helper_at:]
-    close_at = helper.find("gh issue close")
+    close_at = helper.find(ISSUE_CLOSE_COMMAND)
     before, after = helper[:close_at], helper[close_at:]
     if close_at < 0 or "$marker" not in after.splitlines()[0]:
         return fail(f"{label}: the shared alert reconciliation does not include the pass marker")
@@ -4040,14 +4072,14 @@ def check_verify_report(label, data):
             "after the recheck and any required reopen"
         )
     if not (
-        0 <= after.find("gh issue reopen") < after.find("return 2") < after.find(VERIFY_CLEAR_PENDING)
+        0 <= after.find(ISSUE_REOPEN_COMMAND) < after.find("return 2") < after.find(VERIFY_CLEAR_PENDING)
     ):
         return fail(
             f"{label}: the shared alert reconciliation does not restore the alert and "
             "return a non-zero status when the post-close asset recheck is inconclusive"
         )
     pre_else = branch_else_body(helper, VERIFY_NEWER_FAILURE) or ""
-    if "gh issue close" not in pre_else:
+    if ISSUE_CLOSE_COMMAND not in pre_else:
         return fail(f"{label}: the shared alert reconciliation does not close only when no failure is current")
     if not 0 <= after.find("read_passes") < after.find(VERIFY_ASSET_RECHECK) < after.find(VERIFY_READ_FAILURE) < after.find(VERIFY_NEWER_FAILURE):
         return fail(f"{label}: the shared alert reconciliation does not reread the issue and pass record after the close, or does not re-check the served assets before deciding to reopen")
@@ -4058,7 +4090,7 @@ def check_verify_report(label, data):
             "check that it is closed inside the newer-failure branch"
         )
     inner = branch_body(outer, VERIFY_CLOSED) or ""
-    if "gh issue reopen" not in inner:
+    if ISSUE_REOPEN_COMMAND not in inner:
         return fail(
             f"{label}: the shared alert reconciliation does not reopen inside both the "
             "newer-failure branch and the CLOSED branch"
@@ -4074,7 +4106,7 @@ def check_verify_report(label, data):
             "on there being no distinct open successor"
         )
     changed = branch_body(after, VERIFY_ASSETS_CHANGED) or ""
-    if VERIFY_ISSUE_STATE not in changed or VERIFY_CLOSED not in changed or "gh issue reopen" not in changed:
+    if VERIFY_ISSUE_STATE not in changed or VERIFY_CLOSED not in changed or ISSUE_REOPEN_COMMAND not in changed:
         return fail(
             f"{label}: the shared alert reconciliation does not reopen inside the CLOSED "
             "branch when the served assets change after the close"
@@ -4095,7 +4127,7 @@ def check_verify_report(label, data):
             "inconclusive-recheck branch when the served assets change after the close"
         )
     inconclusive = branch_body(changed, VERIFY_RECHECK_INCONCLUSIVE) or ""
-    if executable_command_count(inconclusive, "gh issue reopen") == 0:
+    if executable_command_count(inconclusive, ISSUE_REOPEN_COMMAND) == 0:
         return fail(
             f"{label}: the shared alert reconciliation does not reopen the alert when "
             "the post-close asset recheck is inconclusive"
@@ -4239,7 +4271,7 @@ def group_keys_on_run_id(value):
     for expression in expressions:
         if GROUP_LITERAL.match(expression):
             continue
-        if expression.strip() != "github.run_id":
+        if expression.strip() != RUN_ID_EXPRESSION:
             return False
         has_run_id = True
     return has_run_id
@@ -4267,7 +4299,7 @@ def check_concurrency(label, data):
         group = None
     if not isinstance(group, str) or not group.strip():
         return fail(f"{label}: concurrency.group must be an expression, got {block!r}")
-    if "github.run_id" not in group:
+    if RUN_ID_EXPRESSION not in group:
         return fail(
             f"{label}: concurrency.group {group!r} does not key on github.run_id; a group "
             "shared by a ref or tag keeps one pending run and the next push or dispatch "
@@ -4932,7 +4964,7 @@ def require_issue_author(label, script, what):
     title alone can write to that issue or close it as the audit's. The author is part of
     the lookup, not a comment beside it.
     """
-    lookups = [line.strip() for line in script.splitlines() if "gh issue list" in line]
+    lookups = [line.strip() for line in script.splitlines() if ISSUE_LIST_COMMAND in line]
     if not lookups or any(
         "--json number,title,author" not in line or ISSUE_AUTHOR not in line
         for line in lookups
@@ -5042,7 +5074,7 @@ def check_dispatcher_issue(label, data, sources=None):
     reporter = str(call.get("run") or "")
     require_issue_author(label, reporter, "the step that reports a stopped dispatcher")
     reader_runner = re.compile(
-        r"(?m)^\s*(?:python3?|python)\s+Tools/check-dispatcher\.py(?=\s|$)"
+        r"(?m)^\s*python3?\s+Tools/check-dispatcher\.py(?=\s|$)"
     )
     reader = next(
         (
@@ -5245,9 +5277,9 @@ def check_dispatcher_issue(label, data, sources=None):
             "--job-status from job.status to "
             f"{DISPATCHER_ISSUE_SCRIPT}, so a failed audit can still close the issue"
         )
-    closes = command_count(reporter, "gh issue close")
+    closes = command_count(reporter, ISSUE_CLOSE_COMMAND)
     guarded = sum(
-        command_count(body, "gh issue close")
+        command_count(body, ISSUE_CLOSE_COMMAND)
         for body in branch_else_bodies(reporter, ISSUE_NEWER_REPORT)
     )
     if closes and guarded != closes:
@@ -5284,9 +5316,13 @@ def argument_value(script, argument):
     return ""
 
 
-WRITE_TARGET = re.compile(
-    r"(?:(?<![\w-])tee(?:\s+-a)?\s+|>>?\s*)([\"']?)([^\s\"'|;&]+)\1(?=$|[\s|;&<>()])"
+TEE_TARGET = re.compile(
+    r"(?<![\w-])tee\s+(?:-a\s+)?([\"']?)([^\s\"'|;&]+)\1(?![^\s|;&<>()])"
 )
+REDIRECT_TARGET = re.compile(
+    r">>?\s*([\"']?)([^\s\"'|;&]+)\1(?![^\s|;&<>()])"
+)
+WRITE_TARGETS = (TEE_TARGET, REDIRECT_TARGET)
 
 
 def writes_path(script, path):
@@ -5298,10 +5334,68 @@ def writes_path(script, path):
     for line in script.splitlines():
         if line.lstrip().startswith("#"):
             continue
-        for match in WRITE_TARGET.finditer(line):
-            if match.group(2) == path:
-                return True
+        for pattern in WRITE_TARGETS:
+            for match in pattern.finditer(line):
+                if match.group(2) == path:
+                    return True
     return False
+
+
+def job_group_conflict(label, role, job_group, top_group):
+    """A message when a job group matches or overlaps the workflow group."""
+    if not isinstance(job_group, str) or not isinstance(top_group, str):
+        return None
+    effective_job = resolve_literal_group(job_group).strip().casefold()
+    effective_top = resolve_literal_group(top_group).strip().casefold()
+    if "${{" not in effective_job and "${{" in effective_top:
+        if group_keys_on_run_id(top_group):
+            return None
+        return (
+            f"{label}: {role} declares job concurrency group "
+            f"{job_group!r}, and the workflow group {top_group!r} "
+            "contains an expression the validator cannot resolve, "
+            "so it cannot show the job does not share that group"
+        )
+    if effective_job == effective_top:
+        return (
+            f"{label}: {role} declares job concurrency group {job_group!r} "
+            f"matching the workflow's {top_group!r}, so the job shares the "
+            "workflow's group and can block or cancel its own run"
+        )
+    return None
+
+
+def deadline_step_problems(label, staged, staged_guard, staged_steps):
+    """Messages for deadline drill steps that skip gating, fail or miss the log."""
+    problems = []
+    for step in staged_steps:
+        run = str(step.get("run") or "")
+        name = step.get("name")
+        where = "the deadline drill step" + (f" {name!r}" if name else "")
+        if not staged_guard.search(str(step.get("if") or "")):
+            problems.append(
+                f"{label}: {where} is not gated on inputs.{staged['input']}, so "
+                "a scheduled or pushed run would stage it and file or keep a "
+                "deadline issue no check earned"
+            )
+        if EXIT_FAILURE_COMMAND in run:
+            problems.append(
+                f"{label}: {where} fails the job, so the step that reads the "
+                "deadline issue never runs and the arm this drill is for goes "
+                "untested"
+            )
+        if staged["log"] not in run:
+            problems.append(
+                f"{label}: {where} does not write {staged['log']}, the log the "
+                "deadline step reads, so it would read the audit's own verdict"
+            )
+        if staged["line"] not in run:
+            problems.append(
+                f"{label}: {where} writes no `{staged['line']}` line, so the "
+                "deadline step reads the audit's own verdict instead of the "
+                "staged one"
+            )
+    return problems
 
 
 def check_scheduled_audit(label, data, audit, sources=None):
@@ -5772,7 +5866,7 @@ past 65,536 characters is refused with a 422 that files nothing.
                         "scheduled or pushed run would stage a partial state and close the "
                         "issue on a judgment nobody made"
                     )
-                if "exit 1" in run:
+                if EXIT_FAILURE_COMMAND in run:
                     fail(
                         f"{label}: {where} fails the job, so the closer — which runs only "
                         "on a pass — never reaches the sentence this drill is for"
@@ -5830,33 +5924,10 @@ past 65,536 characters is refused with a 422 that files nothing.
                         f"so {staged['never']}"
                     )
                     continue
-                for step in staged_steps:
-                    run = str(step.get("run") or "")
-                    name = step.get("name")
-                    where = "the deadline drill step" + (f" {name!r}" if name else "")
-                    if not staged_guard.search(str(step.get("if") or "")):
-                        fail(
-                            f"{label}: {where} is not gated on inputs.{staged_input}, so "
-                            "a scheduled or pushed run would stage it and file or keep a "
-                            "deadline issue no check earned"
-                        )
-                    if "exit 1" in run:
-                        fail(
-                            f"{label}: {where} fails the job, so the step that reads the "
-                            "deadline issue never runs and the arm this drill is for goes "
-                            "untested"
-                        )
-                    if staged["log"] not in run:
-                        fail(
-                            f"{label}: {where} does not write {staged['log']}, the log the "
-                            "deadline step reads, so it would read the audit's own verdict"
-                        )
-                    if staged["line"] not in run:
-                        fail(
-                            f"{label}: {where} writes no `{staged['line']}` line, so the "
-                            "deadline step reads the audit's own verdict instead of the "
-                            "staged one"
-                        )
+                for problem in deadline_step_problems(
+                    label, staged, staged_guard, staged_steps
+                ):
+                    fail(problem)
                 audit_step = next(
                     (
                         index
@@ -6316,12 +6387,12 @@ past 65,536 characters is refused with a 422 that files nothing.
                         "drill's issue, so a failure drill's issue stays open after the "
                         "fault it staged is gone"
                     )
-                elif closer_script.rindex(chosen) < closer_script.find("gh issue close"):
+                elif closer_script.rindex(chosen) < closer_script.find(ISSUE_CLOSE_COMMAND):
                     fail(
                         f"{label}: the closer chooses {name} before the first close, so a "
                         "passing run would close the drill's issue instead of the real one"
                     )
-                elif closer_script.rindex("gh issue close") < closer_script.rindex(chosen):
+                elif closer_script.rindex(ISSUE_CLOSE_COMMAND) < closer_script.rindex(chosen):
                     fail(
                         f"{label}: the closer chooses {name} without closing it, so a "
                         "failure drill's issue stays open after the fault it staged is gone"
@@ -6512,7 +6583,7 @@ past 65,536 characters is refused with a 422 that files nothing.
             if drill_title:
                 chosen = f'{title}="${drill_title}"'
                 inputs_now = escalation.get("drill_inputs") or ()
-                lookup_at = escalating.find("gh issue list")
+                lookup_at = escalating.find(ISSUE_LIST_COMMAND)
                 before = escalating[:lookup_at] if lookup_at >= 0 else escalating
                 if not str(escalating_env.get(drill_title, "")).strip():
                     fail(
@@ -6538,7 +6609,7 @@ past 65,536 characters is refused with a 422 that files nothing.
                         f"{drill_title} once, so a deadline drill's issue is left open "
                         "after the drill that filed it"
                     )
-                elif escalating.rindex(chosen) > escalating.rindex("gh issue close"):
+                elif escalating.rindex(chosen) > escalating.rindex(ISSUE_CLOSE_COMMAND):
                     fail(
                         f"{label}: the step that files the escalation chooses "
                         f"{drill_title} last without closing it, so a drill's deadline "
@@ -6628,7 +6699,7 @@ past 65,536 characters is refused with a 422 that files nothing.
         lookups = [
             line.strip()
             for line in entry["script"].splitlines()
-            if "gh issue list" in line
+            if ISSUE_LIST_COMMAND in line
         ]
         allowed = [ISSUE_LOOKUP]
         if (
@@ -6723,11 +6794,11 @@ past 65,536 characters is refused with a 422 that files nothing.
             if any(
                 command in entry["script"]
                 for command in (
-                    "gh issue create",
-                    "gh issue comment",
+                    ISSUE_CREATE_COMMAND,
+                    ISSUE_COMMENT_COMMAND,
                     "gh issue edit",
-                    "gh issue close",
-                    "gh issue reopen",
+                    ISSUE_CLOSE_COMMAND,
+                    ISSUE_REOPEN_COMMAND,
                 )
             )
         ]
@@ -6738,27 +6809,30 @@ past 65,536 characters is refused with a 422 that files nothing.
         shared_group = None
         top_level = data.get("concurrency")
         top_group = top_level.get("group") if isinstance(top_level, dict) else top_level
-        if isinstance(top_group, str) and top_group.strip():
-            if not group_keys_on_run_id(top_group):
-                if isinstance(top_level, str):
+        if (
+            isinstance(top_group, str)
+            and top_group.strip()
+            and not group_keys_on_run_id(top_group)
+        ):
+            if isinstance(top_level, str):
+                fail(
+                    f"{label}: workflow concurrency group {top_level!r} can be "
+                    "shared across runs but has no `queue: max`, so a later run "
+                    "replaces a pending audit and its failure is never reported"
+                )
+            else:
+                if top_level.get("cancel-in-progress"):
                     fail(
-                        f"{label}: workflow concurrency group {top_level!r} can be "
+                        f"{label}: workflow concurrency group {top_group!r} cancels "
+                        "a running audit, so a failing run can be stopped before it "
+                        "reports"
+                    )
+                if top_level.get("queue") != "max":
+                    fail(
+                        f"{label}: workflow concurrency group {top_group!r} can be "
                         "shared across runs but has no `queue: max`, so a later run "
                         "replaces a pending audit and its failure is never reported"
                     )
-                else:
-                    if top_level.get("cancel-in-progress"):
-                        fail(
-                            f"{label}: workflow concurrency group {top_group!r} cancels "
-                            "a running audit, so a failing run can be stopped before it "
-                            "reports"
-                        )
-                    if top_level.get("queue") != "max":
-                        fail(
-                            f"{label}: workflow concurrency group {top_group!r} can be "
-                            "shared across runs but has no `queue: max`, so a later run "
-                            "replaces a pending audit and its failure is never reported"
-                        )
         for job_name, role in scoped:
             scoped_job = jobs.get(job_name)
             if not isinstance(scoped_job, dict):
@@ -6766,25 +6840,10 @@ past 65,536 characters is refused with a 422 that files nothing.
             elif "concurrency" in scoped_job:
                 serial = scoped_job.get("concurrency")
                 job_group = serial.get("group") if isinstance(serial, dict) else serial
-                if isinstance(job_group, str) and isinstance(top_group, str):
-                    effective_job = resolve_literal_group(job_group).strip().casefold()
-                    effective_top = resolve_literal_group(top_group).strip().casefold()
-                    if "${{" not in effective_job and "${{" in effective_top:
-                        if not group_keys_on_run_id(top_group):
-                            fail(
-                                f"{label}: {role} declares job concurrency group "
-                                f"{job_group!r}, and the workflow group {top_group!r} "
-                                "contains an expression the validator cannot resolve, "
-                                "so it cannot show the job does not share that group"
-                            )
-                            break
-                    elif effective_job == effective_top:
-                        fail(
-                            f"{label}: {role} declares job concurrency group {job_group!r} "
-                            f"matching the workflow's {top_group!r}, so the job shares the "
-                            "workflow's group and can block or cancel its own run"
-                        )
-                        break
+                conflict = job_group_conflict(label, role, job_group, top_group)
+                if conflict:
+                    fail(conflict)
+                    break
             else:
                 serial = top_level
             group = serial.get("group") if isinstance(serial, dict) else None
@@ -7109,7 +7168,7 @@ def check_dispatch_stale(label, data, loaded):
         group, cancel = block, False
         if not group.strip():
             fail(f"{label}: concurrency names no group, got {block!r}")
-        elif "github.run_id" in group:
+        elif RUN_ID_EXPRESSION in group:
             fail(
                 f"{label}: concurrency group {group!r} keys on github.run_id, which "
                 "gives each press a group of its own, so two presses still read the "
@@ -7123,7 +7182,7 @@ def check_dispatch_stale(label, data, loaded):
                 f"{label}: concurrency.group must name the group every press shares, "
                 f"got {group!r}"
             )
-        elif "github.run_id" in group:
+        elif RUN_ID_EXPRESSION in group:
             fail(
                 f"{label}: concurrency.group {group!r} keys on github.run_id, which "
                 "gives each press a group of its own, so two presses still read the "
