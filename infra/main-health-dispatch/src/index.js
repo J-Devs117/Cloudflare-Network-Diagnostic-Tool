@@ -15,7 +15,7 @@
 // to the repository itself.
 
 const OWNER = "hyrated117";
-const REPO = "Cloudflare-Network-Diagnostic-Tool-v1.0";
+const REPO = "Cloudflare-Network-Diagnostic-Tool";
 const WORKFLOW = "main-health-audit.yml";
 const REF = "main";
 const DISPATCH_URL = `https://api.github.com/repos/${OWNER}/${REPO}/actions/workflows/${WORKFLOW}/dispatches`;
