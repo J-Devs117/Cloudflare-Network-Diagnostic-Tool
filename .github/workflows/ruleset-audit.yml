@@ -369,8 +369,14 @@ jobs:
             for _ in 1 2 3; do
               if read_runs "$1"; then return 0; fi
             done
-            gh issue reopen "$1"
-            gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it."
+            if ! gh issue reopen "$1"; then
+              printf 'run %s could not reopen issue #%s after closing it, so it could not be read or reopened\n' "$run_url" "$1"
+              return 1
+            fi
+            if ! gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it."; then
+              printf 'run %s reopened issue #%s after closing it, but could not post the recovery comment\n' "$run_url" "$1"
+              return 1
+            fi
             return 1
           }
           close_failed=''

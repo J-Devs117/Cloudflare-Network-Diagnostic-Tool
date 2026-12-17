@@ -347,10 +347,15 @@ it too, by `check_verify_report`. Every step that closes an issue also leaves it
 a newer run has written on it: it reads the newest run id the issue's body and comments
 name, since a run id only grows, and closes only when that run is not newer than itself, so
 a pass that finishes after a newer revision reported a failure cannot take that report away.
-Every scheduled audit's failure report ends with a line
-`<!-- failure-report: <run url> attempt=<n> at=<epoch> -->`, and every close comment ends
-with a line `<!-- resolution: <run url> -->`. The observation time is captured at the start
-of the audit step as `OBSERVED_AT` and carried in the failure marker. The read keeps
+Every scheduled audit's timed failure report ends with a line
+`<!-- failure-report: <run url> attempt=<n> at=<epoch> -->`: pin, ruleset and
+verify-release write that marker, and main-health writes it in its fallback body and in
+its deadline and pull-request bodies. Key-drift's failure report and main-health's normal
+composed body (`Tools/main-health-issue.sh`) end instead with
+`<!-- failure-report: <run url> -->`, with no attempt or time; the read accepts both.
+Every close comment ends with a line `<!-- resolution: <run url> -->`. The observation
+time is captured at the start of the audit step as `OBSERVED_AT` and carried in the timed
+failure marker. The read keeps
 failure markers and resolution markers apart, and a closer reopens only when the newest
 failure is newer than its own run and newer than the newest resolution. A newer pass
 therefore supersedes an older failure, and an ordinary passing comment changes nothing.
@@ -379,25 +384,32 @@ newer report. `ISSUE_OBSERVED_AT`, `ISSUE_RUN_MARKER` and `ISSUE_BODY_AT` pin th
 Each close in the five audits named in `REOPENING_AUDITS` is followed by the same read again
 and a reopen when a newer failure supersedes the resolution: the read and the close are two
 calls, and a report that lands between them would otherwise close with the issue and stay
-unread. Every closer records its resolution independently of the close: it posts
-`gh issue comment "$number" --body "$close_comment"` before `gh issue close "$number"`, so
-a newer passing run still records its resolution when another run already closed the issue,
-and it keeps the pre-close guard and post-close reread. The post-close read runs through
-`read_after_close`, which tries `read_runs` up to three times and, if every try fails,
-reopens the issue, comments that the next pass can read it, and returns nonzero; `read_runs`
-returns failure when the body or comments request fails, so a failed read is not read as an
-empty history. Each closer records that failure in `close_failed`, continues with every
-independent cleanup, and exits nonzero after the last one. `ISSUE_CLOSE_FAILED_INIT`,
-`ISSUE_READ_AFTER_CLOSE_CALL`, `ISSUE_CLOSE_FAILED_TEST`, `ISSUE_READ_AFTER_CLOSE` and
-`ISSUE_READ_AFTER_CLOSE_LINES` pin that init, call, final test, retry helper and failure
-returns.
+unread. A pass that finds an open issue records its resolution independently of the
+close: it posts `gh issue comment "$number" --body "$close_comment"` before
+`gh issue close "$number"`, so the resolution is recorded even if another run closes the
+issue first, and it keeps the pre-close guard and post-close reread. Key-drift also looks up
+the matching closed issue when its open lookup finds none and records this pass's
+resolution there, so a delayed failure cannot reopen it using an older resolution; the
+other scheduled audits' open-only lookups record none when the issue is already closed.
+The post-close read runs through `read_after_close`, which tries `read_runs` up to three
+times and, if every try fails, checks that `gh issue reopen` succeeded before posting the
+recovery comment; a failed reopen is logged and returns nonzero without a comment, and a
+failed comment is logged and returns nonzero too. `read_runs` returns failure when the
+body or comments request fails, so a failed read is not read as an empty history. Each
+closer records that failure in `close_failed`, continues with every independent cleanup,
+and exits nonzero after the last one through its final active block.
+`ISSUE_CLOSE_FAILED_INIT`, `ISSUE_READ_AFTER_CLOSE_CALL`, `ISSUE_CLOSE_FAILED_TEST`,
+`ISSUE_READ_AFTER_CLOSE` and `ISSUE_READ_AFTER_CLOSE_LINES` pin that init, call, final
+test, retry helper and failure returns.
 `Tools/check-workflows.py` also holds each scheduled audit's failure reporter to
 reconciling after its body edit or marker comment: `reconcile_issue "$number"` reads the
 issue state, and when a pass closed it, reads failure and resolution history in a
 statement whose failure stops the step and reopens only when no newer resolution
-supersedes every failure report. It calls `gh issue reopen "$1"` first and posts the
-explanation in a separate `gh issue comment "$1" --body ...`; a rejected comment after a
-successful reopen returns nonzero while the issue stays open. After reopening it reads
+supersedes every failure report. The initial reopen of a closed issue posts no
+explanation while the issue stays open. In the two post-close recovery branches it calls
+`gh issue reopen "$1"` first and posts the explanation in a separate
+`gh issue comment "$1" --body ...`; a rejected comment after a successful reopen returns
+nonzero while the issue stays open. After reopening it reads
 that history again and closes the issue back when a newer pass recorded its resolution in
 between; after that close it reads again and reopens when a newer failure appeared. The
 branch where all three post-close rereads fail reopens, attempts the explanation comment,
@@ -1378,8 +1390,9 @@ drill titles in all four audits, so a drill cannot replace a pending real audit,
 single pending slot. `verify-release.yml` uses the per-tag serialized `reconcile` job
 described above instead, so a stale read cannot outlive a completed resolution. When a
 passing verification finds no open issue, its record step writes the resolution comment
-on the newest closed issue with the same title, so a delayed failure sees that pass and
-stays closed.
+on the newest closed issue with the same title, so a delayed failure whose download
+finished before that pass started sees the pass and stays closed. A failure whose
+download finished later can leave the issue open or reopen it during reconciliation.
 `Tools/check-workflows.py` fails a `verify-release.yml` that drops the reporter, the
 `always()` job or its two guards, either verification job name from direct `needs`,
 `issues: write`, the title, the tag, a token or repository, pipefail, either asset, the

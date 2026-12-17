@@ -277,8 +277,14 @@ jobs:
             for _ in 1 2 3; do
               if read_runs "$1"; then return 0; fi
             done
-            gh issue reopen "$1"
-            gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it."
+            if ! gh issue reopen "$1"; then
+              printf 'run %s could not reopen issue #%s after closing it, so it could not be read or reopened\n' "$run_url" "$1"
+              return 1
+            fi
+            if ! gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it."; then
+              printf 'run %s reopened issue #%s after closing it, but could not post the recovery comment\n' "$run_url" "$1"
+              return 1
+            fi
             return 1
           }
           close_failed=''
@@ -302,6 +308,15 @@ jobs:
                 gh issue comment "$number" --body "Run $reported reported on this issue while this pass was closing it, so it is open again."
               fi
             fi
+          else
+            # A pass can find the issue already closed, and a delayed failure can still
+            # post on it: record this pass's resolution on the matching closed issue so
+            # the failure's reconciliation sees the newer pass and leaves it closed.
+            number=$(gh issue list --state closed --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number" | head -1)
+            if [ -n "$number" ]; then
+              close_comment=$(printf '%s\n\n<!-- resolution: %s -->' "The key audit passes again as of run $run_url, so the four sets agree with the schema at the pinned commit and with the record. The next failure opens this again." "$run_url")
+              gh issue comment "$number" --body "$close_comment"
+            fi
           fi
           # A drill's issue is closed by a later passing run: a failure drill that nothing
           # followed would otherwise leave it open, and nothing would read it again. The
@@ -322,6 +337,14 @@ jobs:
                 gh issue reopen "$number"
                 gh issue comment "$number" --body "Run $reported reported on this issue while this pass was closing it, so it is open again."
               fi
+            fi
+          else
+            # A drill's issue can be closed already too: record this pass's resolution
+            # there so a delayed drill report does not reopen it on an older resolution.
+            number=$(gh issue list --state closed --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number" | head -1)
+            if [ -n "$number" ]; then
+              close_comment=$(printf '%s\n\n<!-- resolution: %s -->' "A drill's issue is closed by a later passing run: the key audit passed on run $run_url, and the drill that filed this asked for a failure rather than finding one." "$run_url")
+              gh issue comment "$number" --body "$close_comment"
             fi
           fi
           if [ -n "$close_failed" ]; then

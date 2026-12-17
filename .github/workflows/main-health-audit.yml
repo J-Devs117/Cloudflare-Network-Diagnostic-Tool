@@ -334,7 +334,8 @@ jobs:
       # replaces the log the closer reads with a canned partial judgment and succeeds, since
       # the closer runs only on a pass. Nothing is read from the tip here either.
       - name: Stage a partial judgment for the closer
-        if: ${{ inputs.simulate_partial }}
+        id: stage_partial
+        if: ${{ !cancelled() && steps.audit.outcome == 'success' && inputs.simulate_partial }}
         run: |
           # canned main-health partial: this state is staged, not read from the tip
           printf 'state: partial (6 passed, 0 red, 2 pending, 0 missing)\n' > main-health.log
@@ -344,13 +345,15 @@ jobs:
       # open. Each drill stages the log the step reads, after the audit and with no failure,
       # so the last step runs as it does on a real success. Nothing is read from the tip.
       - name: Stage an escalation for the deadline issue
-        if: ${{ inputs.simulate_escalation }}
+        id: stage_escalation
+        if: ${{ !cancelled() && steps.audit.outcome == 'success' && inputs.simulate_escalation }}
         run: |
           # canned main-health escalation: this line is staged, not read from the tip
           printf 'escalate: Workers Builds: cloudflarediagnostictool-v1: GitHub Actions concluded failure on every commit of main that ran it for at least 9 day(s), back to 2026-12-01, past the 7-day deadline this audit gives a check nobody requires; this line was asked for with workflow_dispatch, so no check was judged and nothing was read from the tip\n' > main-health.log
 
       - name: Stage a cut walk for the deadline issue
-        if: ${{ inputs.simulate_cut_walk }}
+        id: stage_cut_walk
+        if: ${{ !cancelled() && steps.audit.outcome == 'success' && inputs.simulate_cut_walk }}
         run: |
           # canned main-health cut walk: this line is staged, not read from the tip
           printf 'walk: incomplete (0 commit(s) walked before a read failed, so a streak the deadline applies to may not have been dated)\n' > main-health.log
@@ -485,7 +488,7 @@ jobs:
       # it. The title is the one the failure step searches for, so the next failure opens
       # the issue again instead of rewriting a closed one.
       - name: Close the audit issue when the audit passes
-        if: ${{ !cancelled() && steps.audit.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.audit.outcome == 'success' && (!inputs.simulate_partial || steps.stage_partial.outcome == 'success') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -516,8 +519,14 @@ jobs:
             for _ in 1 2 3; do
               if read_runs "$1"; then return 0; fi
             done
-            gh issue reopen "$1"
-            gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it."
+            if ! gh issue reopen "$1"; then
+              printf 'run %s could not reopen issue #%s after closing it, so it could not be read or reopened\n' "$run_url" "$1"
+              return 1
+            fi
+            if ! gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it."; then
+              printf 'run %s reopened issue #%s after closing it, but could not post the recovery comment\n' "$run_url" "$1"
+              return 1
+            fi
             return 1
           }
           close_failed=''
@@ -623,7 +632,7 @@ jobs:
       # failed already has its own issue from the step above, and one run with two issues is
       # two places to read.
       - name: File one issue for a non-required check past its deadline
-        if: ${{ !cancelled() && steps.audit.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.audit.outcome == 'success' && (!inputs.simulate_escalation || steps.stage_escalation.outcome == 'success') && (!inputs.simulate_cut_walk || steps.stage_cut_walk.outcome == 'success') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -689,8 +698,14 @@ jobs:
             for _ in 1 2 3; do
               if read_runs "$1"; then return 0; fi
             done
-            gh issue reopen "$1"
-            gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it."
+            if ! gh issue reopen "$1"; then
+              printf 'run %s could not reopen issue #%s after closing it, so it could not be read or reopened\n' "$run_url" "$1"
+              return 1
+            fi
+            if ! gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it."; then
+              printf 'run %s reopened issue #%s after closing it, but could not post the recovery comment\n' "$run_url" "$1"
+              return 1
+            fi
             return 1
           }
           close_failed=''
@@ -731,7 +746,7 @@ jobs:
             # keeps one issue per set rather than one comment per run. A closed issue is a
             # streak that cleared, so the next one files a fresh issue.
             list=$(printf '%s\n' "$escalated" | sed 's/^escalate: /- /')
-            body=$(printf 'The main health audit on run %s found a check no merge waits on that has stayed red on every recent commit past the deadline this audit gives one. No push to this repository repairs a build that fails before it reads the tree, which is why this is one issue rather than a failing run.\n\n%s\n\nThe lines came from %s, which is where the checks behind them are read.\n\n<!-- failure-report: %s -->' "$run_url" "$list" "$run_url" "$run_marker")
+            body=$(printf 'The main health audit on run %s found a check no merge waits on that has stayed red on every recent commit past the deadline this audit gives one. No push to this repository repairs a build that fails before it reads the tree, which is why this is one issue rather than a failing run.\n\n%s\n\nThe lines came from %s, which is where the checks behind them are read.\n\n%s' "$run_url" "$list" "$run_url" "$run_marker")
             if [ -z "$number" ]; then
               gh issue create --title "$DEADLINE_ISSUE" --body "$body"
             else
@@ -815,6 +830,7 @@ jobs:
       # this job — a gate waiting on a status is a fault to report, not a fault in the
       # tree — so its last line says whether every head was read.
       - name: Find open pull requests whose head has no run of the gate
+        id: pr_watch
         if: ${{ !cancelled() && steps.audit.outcome == 'success' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -829,13 +845,15 @@ jobs:
       # and the two dispatches run back to back: the first files the drill's issue, and the
       # second closes it. Nothing is read from a head here either.
       - name: Stage a stalled head for the pull-request issue
-        if: ${{ inputs.simulate_pr_stall }}
+        id: stage_pr_stall
+        if: ${{ !cancelled() && steps.audit.outcome == 'success' && inputs.simulate_pr_stall }}
         run: |
           # canned pull-request stall: this line is staged, not read from any head
           printf 'stalled: pull request #0 (canned-branch) at 0000000 has no run of ci.yml or pin-review.yml 1.0h after that head landed (2026-01-01T00:00:00Z): it has no workflow run at all, so the required checks on it will wait for a status nothing sends; this line was asked for with workflow_dispatch, no head was read\nstate: complete\n' > pr-runs.log
 
       - name: Stage a clear for the pull-request issue
-        if: ${{ inputs.simulate_pr_clear }}
+        id: stage_pr_clear
+        if: ${{ !cancelled() && steps.audit.outcome == 'success' && inputs.simulate_pr_clear }}
         run: |
           # canned pull-request clear: this state is staged, not read from any head
           printf 'state: complete\n' > pr-runs.log
@@ -846,7 +864,7 @@ jobs:
       # current. A read that could not answer is not a clear, so `state: incomplete`
       # leaves it open for a run that can judge every head.
       - name: File one issue for a head with no Actions run
-        if: ${{ !cancelled() && steps.audit.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.audit.outcome == 'success' && (!inputs.simulate_pr_stall || steps.stage_pr_stall.outcome == 'success') && (!inputs.simulate_pr_clear || steps.stage_pr_clear.outcome == 'success') && (inputs.simulate_pr_stall || inputs.simulate_pr_clear || steps.pr_watch.outcome == 'success') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -910,8 +928,14 @@ jobs:
             for _ in 1 2 3; do
               if read_runs "$1"; then return 0; fi
             done
-            gh issue reopen "$1"
-            gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it."
+            if ! gh issue reopen "$1"; then
+              printf 'run %s could not reopen issue #%s after closing it, so it could not be read or reopened\n' "$run_url" "$1"
+              return 1
+            fi
+            if ! gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it."; then
+              printf 'run %s reopened issue #%s after closing it, but could not post the recovery comment\n' "$run_url" "$1"
+              return 1
+            fi
             return 1
           }
           close_failed=''
@@ -951,7 +975,7 @@ jobs:
               canned=$(printf 'The main health audit was drilled with simulate_pr_stall on run %s. No head of any pull request was read, so nothing here is known to be stalled: the line below is canned, and it is the one a real finding files.\n\n ' "$run_url")
               canned=${canned% }
             fi
-            body=$(printf '%sThe main health audit on run %s found an open pull request whose required checks cannot report: its head did not start both ci.yml and pin-review.yml, or GitHub holds one of those runs for approval on a fork. Every required check is a job in one of the two.\n\n%s\n\nThe lines came from %s, where the heads are read. An empty commit on the branch starts both workflows, since both trigger on pull_request; a dispatch of ci.yml on it starts that one only, because pin-review.yml has no workflow_dispatch; and a held run starts when a maintainer approves it on the Checks page of the pull request.\n\n<!-- failure-report: %s -->' "$canned" "$run_url" "$list" "$run_url" "$run_marker")
+            body=$(printf '%sThe main health audit on run %s found an open pull request whose required checks cannot report: its head did not start both ci.yml and pin-review.yml, or GitHub holds one of those runs for approval on a fork. Every required check is a job in one of the two.\n\n%s\n\nThe lines came from %s, where the heads are read. An empty commit on the branch starts both workflows, since both trigger on pull_request; a dispatch of ci.yml on it starts that one only, because pin-review.yml has no workflow_dispatch; and a held run starts when a maintainer approves it on the Checks page of the pull request.\n\n%s' "$canned" "$run_url" "$list" "$run_url" "$run_marker")
             if [ -z "$number" ]; then
               gh issue create --title "$PR_RUNS_ISSUE" --body "$body"
             else
@@ -977,8 +1001,8 @@ jobs:
               fi
             fi
           elif [ -n "$number" ]; then
-            if [ "$state" = 'incomplete' ]; then
-              echo "::notice::a read could not answer on this run, so no stalled head here is not a clear: the pull-request issue stays open for a run that can judge every head"
+            if [ "$state" != 'complete' ]; then
+              echo "::notice::a read did not report a complete state on this run, so no stalled head here is not a clear: the pull-request issue stays open for a run that can judge every head"
             elif [ "$drilled" = 'true' ]; then
               read_runs "$number"
               if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ] && { [ -z "$resolved" ] || [ "$reported" -gt "$resolved" ]; }; then
@@ -1065,7 +1089,8 @@ jobs:
       # with no failure. A dispatch-only input, and the read above is skipped on it, since
       # a dispatch could not judge the timer that a dispatch created.
       - name: Stage a stopped dispatcher for the issue step
-        if: ${{ inputs.simulate_dispatcher }}
+        id: stage_dispatcher
+        if: ${{ !cancelled() && steps.audit.outcome == 'success' && inputs.simulate_dispatcher }}
         run: |
           # canned dispatcher stall: this line is staged, not read from the Actions API
           printf 'stalled: canned dispatcher stall: this line was asked for with workflow_dispatch, no dispatch was read, and no timer was judged\nstate: complete\n' > dispatcher-watch.log
@@ -1084,7 +1109,7 @@ jobs:
       # script writes the body and the two comments to files and prints that plan, and this
       # step is left with the `gh` calls it cannot make.
       - name: File or close the dispatcher issue
-        if: ${{ !cancelled() && steps.audit.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.simulate_dispatcher) }}
+        if: ${{ !cancelled() && steps.audit.outcome == 'success' && (github.event_name != 'workflow_dispatch' || (inputs.simulate_dispatcher && steps.stage_dispatcher.outcome == 'success')) }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -1149,8 +1174,14 @@ jobs:
             for _ in 1 2 3; do
               if read_runs "$1"; then return 0; fi
             done
-            gh issue reopen "$1"
-            gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it."
+            if ! gh issue reopen "$1"; then
+              printf 'run %s could not reopen issue #%s after closing it, so it could not be read or reopened\n' "$run_url" "$1"
+              return 1
+            fi
+            if ! gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it."; then
+              printf 'run %s reopened issue #%s after closing it, but could not post the recovery comment\n' "$run_url" "$1"
+              return 1
+            fi
             return 1
           }
           close_failed=''

@@ -2476,6 +2476,26 @@ class VerifyReportRule(unittest.TestCase):
                     data, "does not preserve the download's failing exit status"
                 )
 
+    def test_a_failure_marker_writer_after_the_guard_without_else_fails(self):
+        old = (
+            'if [ "$drilled" = \'true\' ]; then\n'
+            "  " + check_workflows.RELEASE_DRILL_MARKER_LINE + "\n"
+            "else\n"
+            "  " + check_workflows.RELEASE_FAILURE_MARKER_LINE + "\n"
+            "fi"
+        )
+        mutated = (
+            old.split("else\n")[0]
+            + "fi\n  "
+            + check_workflows.RELEASE_FAILURE_MARKER_LINE
+        )
+        script = self.filing().replace(old, mutated)
+        self.assertNotEqual(script, self.filing())
+        self.assert_fails(
+            self.workflow(filing=script),
+            "does not write the drill marker only in the drilled branch",
+        )
+
     def test_a_second_failure_marker_writer_outside_its_branch_fails(self):
         guard = "fi\nif [ -n \"$number\" ]; then"
         script = self.filing().replace(
@@ -3614,7 +3634,13 @@ class ScheduledAuditRule:
             or "$AUDIT_DRILL_ISSUE" in run
         ):
             return run
-        return run + (
+        tail = (
+            check_workflows.ISSUE_CLOSE_FAILED_TEST + "\n  exit 1\nfi"
+        )
+        head = run.rstrip("\n")
+        while head.endswith(tail):
+            head = head[: -len(tail)].rstrip("\n")
+        return head + (
             '\nAUDIT_ISSUE="$AUDIT_DRILL_ISSUE"\n'
             + LOOKUP
             + '\nif [ -n "$number" ]; then\n  '
@@ -3626,8 +3652,7 @@ class ScheduledAuditRule:
             + check_workflows.ISSUE_NEWER_REPORT
             + '\n    gh issue reopen "$number"\n  fi\n'
             "fi\n"
-            + check_workflows.ISSUE_CLOSE_FAILED_TEST
-            + "\n  exit 1\nfi"
+            + tail
         )
 
     def closer(self, run=None, token=None, pipefail=True):
@@ -4637,6 +4662,68 @@ class ScheduledAuditRule:
         )
 
 
+    def test_a_noop_final_failure_block_fails(self):
+        step = self.closer()
+        tail = check_workflows.ISSUE_CLOSE_FAILED_TEST + "\n  exit 1\nfi"
+        self.assertIn(tail, step["run"])
+        step["run"] = step["run"].replace(
+            tail, check_workflows.ISSUE_CLOSE_FAILED_TEST + "\n  :\nfi", 1
+        )
+        problems = self.failures(self.workflow(env=self.token(), closer=step))
+        self.assertTrue(
+            any("does not record a failed post-close reread" in p for p in problems),
+            problems,
+        )
+
+    def test_an_early_failure_block_before_drill_cleanup_fails(self):
+        step = self.closer()
+        tail = check_workflows.ISSUE_CLOSE_FAILED_TEST + "\n  exit 1\nfi"
+        cleanup_at = step["run"].index('AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"')
+        self.assertIn(tail, step["run"][cleanup_at:])
+        step["run"] = (
+            step["run"][:cleanup_at] + tail + "\n" + step["run"][cleanup_at:]
+        )
+        problems = self.failures(self.workflow(env=self.token(), closer=step))
+        self.assertTrue(
+            any("does not record a failed post-close reread" in p for p in problems),
+            problems,
+        )
+
+    def test_a_reopen_without_its_status_check_fails(self):
+        step = self.closer()
+        run = step["run"]
+        start = next(
+            i
+            for i, line in enumerate(run.splitlines())
+            if line.strip() == "read_after_close() {"
+        )
+        end = next(
+            i
+            for i in range(start, len(run.splitlines()))
+            if run.splitlines()[i].strip() == "}"
+        )
+        lines = run.splitlines()
+        indent = lines[start][: len(lines[start]) - len(lines[start].lstrip())]
+        old_helper = [
+            indent + "read_after_close() {",
+            indent + "  for _ in 1 2 3; do",
+            indent + '    if read_runs "$1"; then return 0; fi',
+            indent + "  done",
+            indent + '  gh issue reopen "$1"',
+            indent
+            + '  gh issue comment "$1" --body "Run $run_url could not read this issue after '
+            + 'closing it, so it is open again until the next pass can read it."',
+            indent + "  return 1",
+            indent + "}",
+        ]
+        step["run"] = "\n".join(lines[:start] + old_helper + lines[end + 1 :])
+        problems = self.failures(self.workflow(env=self.token(), closer=step))
+        self.assertTrue(
+            any("does not retry the read after closing" in p for p in problems),
+            problems,
+        )
+
+
 class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
     """The pin audit's reporter, whose branch chain still sits in the step.
 
@@ -5348,6 +5435,47 @@ class KeyAuditNewestReportRule(unittest.TestCase):
                 or "no id of its own" in problem
             ],
             problems,
+        )
+
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_the_shipped_key_drift_closer_resolves_closed_issues(self):
+        import yaml
+
+        path = pathlib.Path(__file__).resolve().parent.parent / ".github" / "workflows"
+        data = yaml.safe_load(
+            (path / "key-drift-audit.yml").read_text(encoding="utf-8")
+        )
+        if True in data:
+            data["on"] = data.pop(True)
+        quiet(
+            check_workflows.check_scheduled_audit,
+            ".github/workflows/key-drift-audit.yml",
+            data,
+            self.AUDIT,
+        )
+        self.assertEqual(check_workflows.problems, [])
+        closer = next(
+            step
+            for job in data["jobs"].values()
+            for step in job.get("steps") or []
+            if step.get("name") == "Close the audit issue when the audit passes"
+        )
+        self.assertEqual(
+            closer["run"].count(check_workflows.ISSUE_CLOSED_LOOKUP), 2
+        )
+        closer["run"] = closer["run"].replace(
+            check_workflows.ISSUE_CLOSED_LOOKUP + "\n", "", 1
+        )
+        quiet(
+            check_workflows.check_scheduled_audit,
+            ".github/workflows/key-drift-audit.yml",
+            data,
+            self.AUDIT,
+        )
+        self.assertTrue(
+            any("line(s) naming it" in p for p in check_workflows.problems),
+            check_workflows.problems,
         )
 
 
@@ -8219,6 +8347,287 @@ class PullRequestBodyRule(unittest.TestCase):
             "newer-report check",
             "\n".join(problems),
         )
+
+
+class MainHealthStagingRule(unittest.TestCase):
+    """Main-health staged drills share their handlers' policy and guard their outputs.
+
+    A staging step that keeps an implicit `success()` is skipped when an earlier issue
+    step fails, while its handler still runs under `!cancelled()` and reads the real log.
+    Each handler also has to require its own staging step's outcome, and the real PR path
+    has to require a successful watch and an explicit complete state before closing.
+    """
+
+    AUDIT = check_workflows.SCHEDULED_AUDITS[2]
+    LABEL = ".github/workflows/main-health-audit.yml"
+
+    def setUp(self):
+        check_workflows.problems.clear()
+
+    def shipped(self):
+        import yaml
+
+        path = pathlib.Path(__file__).resolve().parent.parent / self.LABEL
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if True in data:
+            data["on"] = data.pop(True)
+        return data
+
+    def failures(self, data):
+        quiet(check_workflows.check_scheduled_audit, self.LABEL, data, self.AUDIT)
+        return check_workflows.problems
+
+    def step(self, data, name):
+        return next(
+            step
+            for step in next(iter(data["jobs"].values()))["steps"]
+            if step.get("name") == name
+        )
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_the_shipped_drills_pass(self):
+        self.assertEqual(self.failures(self.shipped()), [])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_staging_step_without_the_audit_success_policy_fails(self):
+        stages = (
+            ("Stage a partial judgment for the closer", "simulate_partial"),
+            ("Stage an escalation for the deadline issue", "simulate_escalation"),
+            ("Stage a cut walk for the deadline issue", "simulate_cut_walk"),
+            ("Stage a stalled head for the pull-request issue", "simulate_pr_stall"),
+            ("Stage a clear for the pull-request issue", "simulate_pr_clear"),
+            ("Stage a stopped dispatcher for the issue step", "simulate_dispatcher"),
+        )
+        for name, input_name in stages:
+            with self.subTest(step=name):
+                check_workflows.problems.clear()
+                data = self.shipped()
+                self.step(data, name)["if"] = "${{ inputs.%s }}" % input_name
+                problems = self.failures(data)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("does not run under the same `!cancelled()`", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_handler_that_does_not_require_its_staging_step_fails(self):
+        cases = (
+            (
+                "Close the audit issue when the audit passes",
+                " && (!inputs.simulate_partial || steps.stage_partial.outcome == 'success')",
+                "",
+                "does not require steps.stage_partial.outcome == 'success'",
+            ),
+            (
+                "File one issue for a non-required check past its deadline",
+                "(!inputs.simulate_escalation || steps.stage_escalation.outcome == 'success')",
+                "!inputs.simulate_escalation",
+                "does not require steps.stage_escalation.outcome == 'success'",
+            ),
+            (
+                "File one issue for a head with no Actions run",
+                "(!inputs.simulate_pr_stall || steps.stage_pr_stall.outcome == 'success')",
+                "!inputs.simulate_pr_stall",
+                "does not require steps.stage_pr_stall.outcome == 'success'",
+            ),
+            (
+                "File or close the dispatcher issue",
+                "(inputs.simulate_dispatcher && steps.stage_dispatcher.outcome == 'success')",
+                "inputs.simulate_dispatcher",
+                "does not require steps.stage_dispatcher.outcome == 'success'",
+            ),
+        )
+        for name, old, new, expected in cases:
+            with self.subTest(step=name):
+                check_workflows.problems.clear()
+                data = self.shipped()
+                step = self.step(data, name)
+                self.assertIn(old, step["if"])
+                step["if"] = step["if"].replace(old, new, 1)
+                problems = self.failures(data)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(expected, problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_real_pr_handler_without_the_watch_outcome_fails(self):
+        data = self.shipped()
+        step = self.step(data, "File one issue for a head with no Actions run")
+        old = "(inputs.simulate_pr_stall || inputs.simulate_pr_clear || steps.pr_watch.outcome == 'success')"
+        self.assertIn(old, step["if"])
+        step["if"] = step["if"].replace(
+            old, "(inputs.simulate_pr_stall || inputs.simulate_pr_clear)", 1
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not require steps.pr_watch.outcome == 'success'", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_pr_handler_without_an_explicit_complete_state_fails(self):
+        data = self.shipped()
+        step = self.step(data, "File one issue for a head with no Actions run")
+        old = "if [ \"$state\" != 'complete' ]; then"
+        self.assertIn(old, step["run"])
+        step["run"] = step["run"].replace(
+            old, "if [ \"$state\" = 'incomplete' ]; then", 1
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("explicit `state: complete` check", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_body_builder_that_wraps_the_run_marker_fails(self):
+        cases = (
+            (
+                "File one issue for a non-required check past its deadline",
+                "The lines came from %s, which is where the checks behind them are read.\\n\\n%s'",
+                "The lines came from %s, which is where the checks behind them are read.\\n\\n<!-- failure-report: %s -->'",
+            ),
+            (
+                "File one issue for a head with no Actions run",
+                "approves it on the Checks page of the pull request.\\n\\n%s'",
+                "approves it on the Checks page of the pull request.\\n\\n<!-- failure-report: %s -->'",
+            ),
+        )
+        for name, old, new in cases:
+            with self.subTest(step=name):
+                check_workflows.problems.clear()
+                data = self.shipped()
+                step = self.step(data, name)
+                self.assertIn(old, step["run"])
+                step["run"] = step["run"].replace(old, new, 1)
+                problems = self.failures(data)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("wraps `$run_marker`", problems[0])
+
+
+class ReadAfterCloseHelper(unittest.TestCase):
+    """The post-close helper checks reopen before posting its recovery comment.
+
+    When reopening fails the helper logs that failure, posts no comment that claims the
+    issue is open again, and returns nonzero; a failed recovery comment also returns
+    nonzero. Both leave `close_failed` set so the closer exits after its cleanup.
+    """
+
+    def run_helper(self, fail_reopen=False, fail_comment=False):
+        bash = shutil.which("bash")
+        if bash is None:
+            self.skipTest("bash is not installed")
+        with tempfile.TemporaryDirectory() as directory:
+            log = pathlib.Path(directory, "gh.log")
+            script = (
+                "set -o errexit\n"
+                "run_url='https://github.com/example/repo/actions/runs/100'\n"
+                "read_runs() { return 1; }\n"
+                "gh() {\n"
+                '  printf \'%s\\n\' "$*" >> "$GH_LOG"\n'
+                '  if [ "$1 $2" = "issue reopen" ]; then return "${REOPEN_STATUS:-0}"; fi\n'
+                '  if [ "$1 $2" = "issue comment" ]; then return "${COMMENT_STATUS:-0}"; fi\n'
+                "  return 0\n"
+                "}\n"
+                + "\n".join(check_workflows.ISSUE_READ_AFTER_CLOSE_LINES)
+                + "\nif read_after_close 42; then echo ok; else echo failed; fi\n"
+            )
+            env = os.environ.copy()
+            env["GH_LOG"] = str(log)
+            env["REOPEN_STATUS"] = "1" if fail_reopen else "0"
+            env["COMMENT_STATUS"] = "1" if fail_comment else "0"
+            result = subprocess.run(
+                [bash, "--noprofile", "--norc", "-c", script],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=5,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lines = log.read_text(encoding="utf-8").splitlines()
+            return result.stdout, lines
+
+    def test_a_failed_reopen_logs_and_returns_nonzero_without_a_comment(self):
+        stdout, lines = self.run_helper(fail_reopen=True)
+        self.assertIn("failed", stdout)
+        self.assertIn("could not reopen issue #42", stdout)
+        self.assertIn("issue reopen 42", lines)
+        self.assertFalse([line for line in lines if line.startswith("issue comment")])
+
+    def test_a_failed_recovery_comment_logs_and_returns_nonzero(self):
+        stdout, lines = self.run_helper(fail_comment=True)
+        self.assertIn("failed", stdout)
+        self.assertIn("could not post the recovery comment", stdout)
+        self.assertIn("issue reopen 42", lines)
+        self.assertTrue([line for line in lines if line.startswith("issue comment")])
+
+    def test_a_successful_recovery_still_returns_nonzero(self):
+        stdout, lines = self.run_helper()
+        self.assertIn("failed", stdout)
+        self.assertIn("issue reopen 42", lines)
+        self.assertTrue([line for line in lines if line.startswith("issue comment")])
+
+
+class KeyDriftClosedResolution(unittest.TestCase):
+    """A key-drift pass records on the matching closed issue when none is open."""
+
+    LABEL = ".github/workflows/key-drift-audit.yml"
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_pass_with_no_open_issue_resolves_closed_real_and_drill_issues(self):
+        bash = shutil.which("bash")
+        if bash is None:
+            self.skipTest("bash is not installed")
+        import yaml
+
+        path = pathlib.Path(__file__).resolve().parent.parent / self.LABEL
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        job = next(iter(data["jobs"].values()))
+        closer = next(
+            step
+            for step in job["steps"]
+            if step.get("name") == "Close the audit issue when the audit passes"
+        )
+        script = closer["run"]
+        for expression, value in (
+            ("${{ github.run_id }}", "102"),
+            ("${{ github.server_url }}", "https://github.com"),
+            ("${{ github.repository }}", "example/repo"),
+        ):
+            script = script.replace(expression, value)
+        real_title = job["env"]["AUDIT_ISSUE"]
+        drill_title = job["env"]["AUDIT_DRILL_ISSUE"]
+        with tempfile.TemporaryDirectory() as directory:
+            log = pathlib.Path(directory, "gh.log")
+            fake_gh = (
+                "gh() {\n"
+                '  printf \'%s\\n\' "$*" >> "$GH_LOG"\n'
+                '  if [ "$1 $2" = "issue list" ]; then\n'
+                '    case "$*" in *"--state closed"*) ;; *) return 0 ;; esac\n'
+                '    if printf \'%s\' "$*" | grep -Fq -- "$REAL_TITLE"; then printf \'42\\n\'; return 0; fi\n'
+                '    if printf \'%s\' "$*" | grep -Fq -- "$DRILL_TITLE"; then printf \'43\\n\'; return 0; fi\n'
+                "  fi\n"
+                "  return 0\n"
+                "}\n"
+            )
+            env = os.environ.copy()
+            env["GH_LOG"] = str(log)
+            env["REAL_TITLE"] = real_title
+            env["DRILL_TITLE"] = drill_title
+            env["AUDIT_ISSUE"] = real_title
+            env["AUDIT_DRILL_ISSUE"] = drill_title
+            result = subprocess.run(
+                [bash, "--noprofile", "--norc", "-c", fake_gh + script],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=5,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            text = log.read_text(encoding="utf-8")
+            lines = text.splitlines()
+        comments = [line for line in lines if line.startswith("issue comment ")]
+        self.assertTrue(any(line.startswith("issue comment 42 ") for line in comments), comments)
+        self.assertTrue(any(line.startswith("issue comment 43 ") for line in comments), comments)
+        marker = "<!-- resolution: https://github.com/example/repo/actions/runs/102 -->"
+        self.assertEqual(text.count(marker), 2, text)
+        self.assertFalse([line for line in lines if line.startswith("issue close ")])
+        self.assertFalse([line for line in lines if line.startswith("issue reopen ")])
 
 
 class CloserClaimRule(unittest.TestCase):

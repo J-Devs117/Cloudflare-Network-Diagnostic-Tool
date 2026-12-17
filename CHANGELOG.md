@@ -188,11 +188,20 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `gh issue reopen` first and post the explanation in a separate `gh issue comment`, so a
   rejected comment cannot prevent the reopen or leave the issue closed. After a close they
   reread history and reopen when a newer failure appeared; if all three rereads fail, the
-  helper reopens, attempts the comment, and returns nonzero, and each closer carries that
-  failure to a final nonzero exit after every independent cleanup. Every pass also records
-  its resolution comment before closing, so another run that already closed the issue
-  cannot lose the new resolution. The `main-health-audit.yml` pull-request drill clear now
-  checks for a newer report before closing. `Tools/check-workflows.py` pins each rule and
+  helper checks that the reopen succeeded before attempting its recovery comment, logs and
+  returns nonzero when either call fails, and each closer carries that failure to a final
+  nonzero exit after every independent cleanup; the final active failure block must sit
+  after all cleanup and exit nonzero. Every pass that finds an open issue also records its
+  resolution comment before closing, so another run that already closed the issue cannot
+  lose the new resolution; key-drift also records a resolution on the matching closed
+  issue when its open lookup finds none, while the other scheduled audits' open-only
+  lookups record none when the issue is already closed. The `main-health-audit.yml`
+  pull-request drill clear now checks for a newer report before closing, its staging
+  steps share their handlers' cancellation and audit-success policy and handlers require
+  their own staging step to succeed, and the real pull-request path requires a successful
+  watch and an explicit complete state before closing. Main-health's deadline and
+  pull-request bodies now carry the timed marker as a standalone line rather than nesting
+  a marker inside a marker. `Tools/check-workflows.py` pins each rule and
   `Tools/test_check_workflows.py` covers each mutation and behavior, including a rejected
   comment after a successful reopen, a transient post-close read failure, comments that
   hide a read and lookups whose spacing differs from the pinned line.

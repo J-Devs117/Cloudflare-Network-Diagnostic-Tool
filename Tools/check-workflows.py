@@ -1617,6 +1617,11 @@ def issue_lookup(title, *, json_title=None):
 
 
 ISSUE_LOOKUP = issue_lookup(AUDIT_TITLE)
+# Key-drift's passing closure records its resolution on the matching closed issue when the
+# open lookup finds none, so a delayed failure cannot reopen using an older resolution.
+ISSUE_CLOSED_LOOKUP = issue_lookup(AUDIT_TITLE).replace(
+    "--state open", "--state closed", 1
+)
 # What a step that files prints when the lookup above finds nothing, in one line: the open
 # issue that holds the title it searched for, the login that filed it, and the sentence
 # saying the author test is what dropped it. The author test is a guess about how one login
@@ -2021,8 +2026,14 @@ ISSUE_READ_AFTER_CLOSE_LINES = (
     "for _ in 1 2 3; do",
     'if read_runs "$1"; then return 0; fi',
     "done",
-    'gh issue reopen "$1"',
-    'gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it."',
+    'if ! gh issue reopen "$1"; then',
+    'printf \'run %s could not reopen issue #%s after closing it, so it could not be read or reopened\\n\' "$run_url" "$1"',
+    "return 1",
+    "fi",
+    'if ! gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it."; then',
+    'printf \'run %s reopened issue #%s after closing it, but could not post the recovery comment\\n\' "$run_url" "$1"',
+    "return 1",
+    "fi",
     "return 1",
     "}",
 )
@@ -2194,10 +2205,16 @@ def close_reopen_problems(script):
         yield NEWEST_RUN["unretried"]
     if calls:
         init_at = script.find(ISSUE_CLOSE_FAILED_INIT)
-        end_at = script.rfind(ISSUE_CLOSE_FAILED_TEST)
+        lines = executable_lines(script)
+        tests = [
+            index
+            for index, line in enumerate(lines)
+            if line == ISSUE_CLOSE_FAILED_TEST
+        ]
+        final_block = [ISSUE_CLOSE_FAILED_TEST, "exit 1", "fi"]
         if init_at < 0 or init_at > calls[0].start():
             yield NEWEST_RUN["unreported"]
-        elif end_at < 0 or end_at < calls[-1].start():
+        elif tests != [len(lines) - len(final_block)] or lines[-3:] != final_block:
             yield NEWEST_RUN["unreported"]
     read_body = any(
         re.search(r"(?:issue_)?body=\$\(gh issue view \"\$1\".*\|\| return 1", line)
@@ -4019,6 +4036,7 @@ def check_verify_report(label, data):
         )
     if (
         drill_branch is None
+        or drill_else is None
         or failure_writers[0] not in drill_else.splitlines()
         or failure_writers[0] in drill_branch
         or drill_writers[0] not in drill_branch.splitlines()
@@ -6210,6 +6228,126 @@ past 65,536 characters is refused with a 422 that files nothing.
                             f"inputs.{shape_input}, so asking for the {shape['what']} "
                             "would skip the audit instead of failing beside it"
                         )
+        # Main-health's staged drills all replace the log a later handler reads, so a
+        # staging step must run under the same cancellation and audit-success policy as its
+        # handler: an earlier closer failure that skips the staging would otherwise let the
+        # handler read the real audit log under the drill input. Each handler must also
+        # require its own staging step to have succeeded, and the real pull-request path
+        # must require a successful watch and an explicit complete state before closing.
+        if audit["workflow"] == MAIN_HEALTH_WORKFLOW:
+            by_id = {
+                str(step.get("id")): step for step in steps if step.get("id")
+            }
+            for stage_id, stage_input in (
+                ("stage_partial", "simulate_partial"),
+                ("stage_escalation", "simulate_escalation"),
+                ("stage_cut_walk", "simulate_cut_walk"),
+                ("stage_pr_stall", "simulate_pr_stall"),
+                ("stage_pr_clear", "simulate_pr_clear"),
+                ("stage_dispatcher", "simulate_dispatcher"),
+            ):
+                stage = by_id.get(stage_id)
+                if stage is None:
+                    continue
+                condition = str(stage.get("if") or "")
+                if not re.search(
+                    r"\binputs\." + re.escape(stage_input) + r"\b", condition
+                ):
+                    continue
+                if (
+                    "!cancelled()" not in condition
+                    or "steps.audit.outcome == 'success'" not in condition
+                ):
+                    fail(
+                        f"{label}: the staging step {stage.get('name')!r} does not run "
+                        "under the same `!cancelled()` and `steps.audit.outcome == "
+                        "'success'` policy as its handler, so an earlier issue-step failure "
+                        "skips it while the handler still reads the real log"
+                    )
+            pr_watch = by_id.get("pr_watch")
+            if pr_watch is not None:
+                condition = str(pr_watch.get("if") or "")
+                if (
+                    "!cancelled()" not in condition
+                    or "steps.audit.outcome == 'success'" not in condition
+                ):
+                    fail(
+                        f"{label}: the pull-request watch step does not run under "
+                        "`!cancelled()` and `steps.audit.outcome == 'success'`, so the "
+                        "handler can read a log from a run that did not judge the tip"
+                    )
+            for handler_name, stage_ids in (
+                (
+                    "Close the audit issue when the audit passes",
+                    ("stage_partial",),
+                ),
+                (
+                    "File one issue for a non-required check past its deadline",
+                    ("stage_escalation", "stage_cut_walk"),
+                ),
+                (
+                    "File one issue for a head with no Actions run",
+                    ("stage_pr_stall", "stage_pr_clear"),
+                ),
+                ("File or close the dispatcher issue", ("stage_dispatcher",)),
+            ):
+                handler = next(
+                    (step for step in steps if step.get("name") == handler_name),
+                    None,
+                )
+                if handler is None:
+                    continue
+                condition = str(handler.get("if") or "")
+                if (
+                    "!cancelled()" not in condition
+                    or "steps.audit.outcome == 'success'" not in condition
+                ):
+                    if "always()" in condition or "success()" in condition:
+                        continue
+                    fail(
+                        f"{label}: the issue step {handler_name!r} does not run under "
+                        "`!cancelled()` and `steps.audit.outcome == 'success'`, so it can "
+                        "consume a log the audit did not produce"
+                    )
+                    continue
+                for stage_id in stage_ids:
+                    if f"steps.{stage_id}.outcome == 'success'" not in condition:
+                        fail(
+                            f"{label}: the issue step {handler_name!r} does not require "
+                            f"steps.{stage_id}.outcome == 'success', so it can proceed "
+                            "without its staged log or read another run's log"
+                        )
+                if handler_name == "File one issue for a head with no Actions run":
+                    if "steps.pr_watch.outcome == 'success'" not in condition:
+                        fail(
+                            f"{label}: the pull-request issue step does not require "
+                            "steps.pr_watch.outcome == 'success', so a failed watch can "
+                            "clear a real pull-request issue"
+                        )
+                    if 'if [ "$state" != \'complete\' ]; then' not in str(
+                        handler.get("run") or ""
+                    ):
+                        fail(
+                            f"{label}: the pull-request issue step closes without an "
+                            "explicit `state: complete` check, so an incomplete or empty "
+                            "read can be taken as a clear"
+                        )
+            for step in steps:
+                for line in str(step.get("run") or "").splitlines():
+                    if (
+                        line.lstrip().startswith("body=$(printf")
+                        and '"$run_marker"' in line
+                        and (
+                            "\\n\\n%s'" not in line
+                            or "<!-- failure-report:" in line
+                        )
+                    ):
+                        fail(
+                            f"{label}: the step {step.get('name')!r} wraps "
+                            "`$run_marker` in another failure-report marker, so the body "
+                            "has a nested marker and its run id and time cannot be read; "
+                            "pass `$run_marker` as a standalone `%s` line instead"
+                        )
         # The drill may fail a run; it may not stand in for the audit. A step that hands
         # the script to an interpreter and is also gated on the input would make a dispatch
         # skip the ruleset read while the run still reported a check-shaped failure.
@@ -7092,9 +7230,18 @@ past 65,536 characters is refused with a 422 that files nothing.
             and name in entry["script"]
         ):
             # The second is the drill title's: the closer looks the real issue up, then the
-            # drill's, so a failure drill's issue does not outlive its drill. A closer that
-            # lost that choice is reported by the drill rule alone, not for its line count.
-            allowed = [ISSUE_LOOKUP, ISSUE_LOOKUP]
+            # drill's, so a failure drill's issue does not outlive its drill. Key-drift
+            # also looks up the matching closed issue after each open miss, so its
+            # resolver can still record a newer pass on an issue a pass already closed.
+            if audit["workflow"] == KEY_AUDIT_WORKFLOW:
+                allowed = [
+                    ISSUE_LOOKUP,
+                    ISSUE_CLOSED_LOOKUP,
+                    ISSUE_LOOKUP,
+                    ISSUE_CLOSED_LOOKUP,
+                ]
+            else:
+                allowed = [ISSUE_LOOKUP, ISSUE_LOOKUP]
         if lookups != allowed:
             fail(
                 f"{label}: the step that {when} must find the issue through exactly one "
