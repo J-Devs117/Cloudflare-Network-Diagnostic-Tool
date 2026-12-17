@@ -2034,6 +2034,19 @@ class VerifyReportRule(unittest.TestCase):
             "reads comments from accounts other than `github-actions[bot]`",
         )
 
+    def test_a_closer_that_pages_issue_comments_for_a_comments_read_fails(self):
+        # `ISSUE_COMMENTS` matched inside `issue_comments=$(...)`, so a closer that read
+        # `$comments` and assigned only `issue_comments` passed the paged-check pin while
+        # `$comments` stayed empty and every report on the issue was missed.
+        script = self.closing().replace(
+            check_workflows.ISSUE_COMMENTS,
+            check_workflows.ISSUE_COMMENTS_KEPT,
+        )
+        self.assert_fails(
+            self.workflow(closing=script),
+            "reads the issue's comments with a call that does not page them",
+        )
+
     def test_a_closer_that_compares_runs_as_limited_integers_fails(self):
         # A huge numeric reference makes `[ -gt ]` fail inside the condition and fall
         # through to the close branch, taking a genuine newer report away.

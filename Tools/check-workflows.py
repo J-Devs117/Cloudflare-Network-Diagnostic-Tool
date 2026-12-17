@@ -1545,7 +1545,6 @@ ISSUE_COMMENTS_KEPT = (
     '"repos/${{ github.repository }}/issues/$1/comments" --jq '
     '\'.[] | select(.user.login == "github-actions[bot]") | .body\')'
 )
-ISSUE_COMMENTS_FORMS = (ISSUE_COMMENTS, ISSUE_COMMENTS_KEPT)
 # The same paged reads without the author filter, so a closer that pages but lets another
 # account steer the close fails the author rule rather than the paging one.
 ISSUE_COMMENTS_UNFILTERED = (
@@ -1556,9 +1555,18 @@ ISSUE_COMMENTS_UNFILTERED_KEPT = (
     "issue_comments=$(gh api --paginate "
     '"repos/${{ github.repository }}/issues/$1/comments" --jq \'.[].body\')'
 )
-ISSUE_COMMENTS_PAGED_FORMS = ISSUE_COMMENTS_FORMS + (
-    ISSUE_COMMENTS_UNFILTERED,
-    ISSUE_COMMENTS_UNFILTERED_KEPT,
+# The newest-run read and the comments read it feeds, paired by variable name. A step
+# that reads `$comments` must assign `comments`, and one that reads `$issue_comments` must
+# assign `issue_comments`: `comments=` is a substring of `issue_comments=$(...)`, so an
+# unpaired pin let a step satisfy the paged-read check without ever assigning `comments`.
+# Each entry is its read line, its paged comments forms, and its bot-only comments form.
+NEWEST_RUN_READS = (
+    (ISSUE_LAST_RUN, (ISSUE_COMMENTS, ISSUE_COMMENTS_UNFILTERED), ISSUE_COMMENTS),
+    (
+        ISSUE_LAST_RUN_KEPT,
+        (ISSUE_COMMENTS_KEPT, ISSUE_COMMENTS_UNFILTERED_KEPT),
+        ISSUE_COMMENTS_KEPT,
+    ),
 )
 # The id that guard compares against, kept in a shell variable: compared as the expression
 # itself, the value is what shellcheck reads as an invalid number, and an unquoted expansion
@@ -1575,21 +1583,52 @@ ISSUE_NEWER_REPORT = (
 # what goes wrong without each one. Shared by the verifier's closer and each audit's, so
 # the two rules cannot drift apart.
 NEWEST_RUN_PINS = (
-    (ISSUE_LAST_RUN_FORMS, "unread"),
-    (ISSUE_COMMENTS_PAGED_FORMS, "unpaged"),
-    (ISSUE_COMMENTS_FORMS, "unauthored"),
     ((ISSUE_RUN_ID,), "uncompared"),
     ((ISSUE_NEWER_REPORT,), "unguarded"),
 )
 
 
+def carries(script, form):
+    """True when `form` is in `script` as a whole variable name, not the tail of a longer
+    one: `comments=$(...)` is not found inside `issue_comments=$(...)`."""
+    return re.search(r"(?<![A-Za-z0-9_])" + re.escape(form), script) is not None
+
+
 def newest_run_problems(script, newest, who):
     """What a closer lacks from the newest-report guard, in pin order."""
-    return [
-        f"{who} {newest[key]}"
-        for forms, key in NEWEST_RUN_PINS
-        if not any(form in script for form in forms)
+    reads = [
+        (paged, authored)
+        for read, paged, authored in NEWEST_RUN_READS
+        if carries(script, read)
     ]
+    problems = []
+    if reads:
+        paged_missing = any(
+            not any(carries(script, form) for form in paged) for paged, _ in reads
+        )
+        authored_missing = any(
+            not carries(script, authored) for _, authored in reads
+        )
+    else:
+        # With no read line, `unread` names the fault; still accept either variable's
+        # comments read so the comments pins do not repeat it.
+        problems.append(f"{who} {newest['unread']}")
+        paged_missing = not any(
+            carries(script, form)
+            for _, paged, _ in NEWEST_RUN_READS
+            for form in paged
+        )
+        authored_missing = not any(
+            carries(script, authored) for _, _, authored in NEWEST_RUN_READS
+        )
+    if paged_missing:
+        problems.append(f"{who} {newest['unpaged']}")
+    if authored_missing:
+        problems.append(f"{who} {newest['unauthored']}")
+    for forms, key in NEWEST_RUN_PINS:
+        if not any(carries(script, form) for form in forms):
+            problems.append(f"{who} {newest[key]}")
+    return problems
 
 
 # The cap a reporter that writes its own body applies to what it quotes, pinned as the three
