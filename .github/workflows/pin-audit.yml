@@ -197,7 +197,7 @@ jobs:
           # late leaves the newer body alone. One issue, no comment per run, and comments
           # are not read, so a participant cannot veto an update or a close.
           run_id=${{ github.run_id }}
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"app/github-actions\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\" or .author.login == \"github-actions\")) | .number" | head -1)
           if [ -z "$number" ]; then
             gh issue create --title "$AUDIT_ISSUE" --body-file pin-audit-issue.md
           else
@@ -227,7 +227,7 @@ jobs:
           # The lookup reads the same page: without a limit of its own, `gh` answers with
           # the 30 newest issues, the audit issue falls off that page, and this step closes
           # nothing while staying green.
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"app/github-actions\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\" or .author.login == \"github-actions\")) | .number" | head -1)
           # A pass proves only its own checkout. An older run on `main` can finish after a
           # newer one has reported a failure, and closing here would take that report away:
           # the failure report's opening sentence names the run that wrote it, and a run id
@@ -256,7 +256,7 @@ jobs:
           # same lookup by the drill title, which is this step's second, and the same read of
           # the newest report: an issue a newer run has written on stays open here too.
           AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"app/github-actions\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\" or .author.login == \"github-actions\")) | .number" | head -1)
           if [ -n "$number" ]; then
             read_runs "$number"
             if [ -n "$reported" ] && { [ "${#reported}" -gt "${#run_id}" ] || { [ "${#reported}" -eq "${#run_id}" ] && [[ "$reported" > "$run_id" ]]; }; }; then

@@ -167,16 +167,17 @@ PR_RUNS_ISSUE='Audit issue'
 DISPATCH_ISSUE='Audit issue'
 '''
         participant = {"number": 1, "title": "Audit issue", "author": {"login": "participant"}}
-        bot = {"number": 2, "title": "Audit issue", "author": {"login": "app/github-actions"}}
-        wrong_title = {"number": 3, "title": "Another issue", "author": {"login": "app/github-actions"}}
-        for path, lookup in lookups:
-            for issues, expected in (([participant, wrong_title, bot], "2"), ([participant, wrong_title], "")):
-                with self.subTest(workflow=path, lookup=lookup, expected=expected):
-                    result = subprocess.run(
-                        ["bash", "-o", "pipefail", "-c", gh_stub + lookup + '\nprintf "%s" "$number"'],
-                        input=json.dumps(issues), encoding="utf-8", capture_output=True, check=True,
-                    )
-                    self.assertEqual(result.stdout, expected)
+        for login in ("app/github-actions", "github-actions[bot]", "github-actions"):
+            bot = {"number": 2, "title": "Audit issue", "author": {"login": login}}
+            wrong_title = {"number": 3, "title": "Another issue", "author": {"login": login}}
+            for path, lookup in lookups:
+                for issues, expected in (([participant, wrong_title, bot], "2"), ([participant, wrong_title], "")):
+                    with self.subTest(login=login, workflow=path, lookup=lookup, expected=expected):
+                        result = subprocess.run(
+                            ["bash", "-o", "pipefail", "-c", gh_stub + lookup + '\nprintf "%s" "$number"'],
+                            input=json.dumps(issues), encoding="utf-8", capture_output=True, check=True,
+                        )
+                        self.assertEqual(result.stdout, expected)
 
     @unittest.skipUnless(HAVE_YAML and shutil.which("jq"), "requires PyYAML and jq")
     def test_release_report_uses_platform_orders_and_persists_passes(self):
@@ -5646,10 +5647,7 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
         # The pinned lookup takes the author as well as the title, so an issue a participant
         # filed under the audit's own title is neither commented on nor closed as the
         # audit's. A step that reads the title alone does not carry the line the rule judged.
-        run = self.reporter()["run"].replace(
-            ' and .author.login == \\"app/github-actions\\"', "", 1
-        )
-        run = self.reporter()["run"].replace(lookup, title_only, 1)
+        run = self.reporter()["run"].replace(check_workflows.ISSUE_AUTHOR, "", 1)
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run)),
             "must find the issue through exactly one `gh issue list` line",

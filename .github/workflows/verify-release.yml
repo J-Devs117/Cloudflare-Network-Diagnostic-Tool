@@ -734,7 +734,7 @@ jobs:
 
         lookup_open_alert() {
           local status=0 number
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == $issue_title and .author.login == \"app/github-actions\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == $issue_title and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\" or .author.login == \"github-actions\")) | .number" | head -1)
           status=$?
           printf '%s' "$number"
           return "$status"
@@ -1005,7 +1005,7 @@ jobs:
           # Encode the title before the lookup so the open alert's pass markers can
           # widen the covering passes before this report decides what is current.
           issue_title=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == $issue_title and .author.login == \"app/github-actions\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == $issue_title and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\" or .author.login == \"github-actions\")) | .number" | head -1)
           refresh_covering_passes
           refresh_current_failures
           suppressed_any=false

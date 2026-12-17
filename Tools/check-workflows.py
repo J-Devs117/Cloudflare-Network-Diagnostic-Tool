@@ -236,9 +236,10 @@ guarded by `if: success()` must close it
 again, or the issue outlives the fault it describes. Both steps find the issue by one
 title, kept in a job-level `AUDIT_ISSUE` each step must read: a copy in a step is a second
 place to edit, and one character apart leaves the closer looking for an issue nobody filed.
-The lookup takes the author as well — `app/github-actions`, the login `gh` reports for
-the bot both steps write as — because a participant can file an issue with the audit's
-title, and a title alone would hand that issue the report, or close it as the audit's own.
+The lookup takes the author as well — the logins the GitHub Actions app renders as,
+`app/github-actions`, `github-actions[bot]` and `github-actions` — because a participant
+can file an issue with the audit's title, and a title alone would hand that issue the
+report, or close it as the audit's own.
 Both steps must also set `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}` in their own env, since
 `gh` with no token refuses the write and the failure it exists to report reaches nobody,
 and the reporter must name `GH_REPO: ${{ github.repository }}` as well, since a failed
@@ -1641,22 +1642,30 @@ ERREXIT = re.compile(r"(?:^|\s)(?:-[A-Za-z]*e[A-Za-z]*|-o\s+errexit|--errexit)\b
 # that stripped comments and split commands read prose as code; here every line of a step
 # that names the command must be this line, so a comment cannot stand in for it and a second
 # lookup is never covered by the first one's arguments. The lookup also takes the author:
-# `app/github-actions` is the login `gh` reports for that bot, and a participant can file an
-# issue with the audit's own title, so a title alone would hand that issue the report — or
-# close it as the audit's. The author is part of the pinned line, so a step that reads the
-# title alone does not carry the lookup the rule judged.
+# the GitHub Actions app renders in `gh issue list` as `app/github-actions`,
+# `github-actions[bot]` or `github-actions`, and a participant can file an issue with the
+# audit's own title, so a title alone would hand that issue the report — or close it as the
+# audit's. The author is part of the pinned line, so a step that reads the title alone does
+# not carry the lookup the rule judged.
 ISSUE_LOOKUP = (
     "number=$(gh issue list --state open --limit 1000 --json number,title,author "
-    '--jq ".[] | select(.title == \\"$AUDIT_ISSUE\\" and .author.login == '
-    '\\"app/github-actions\\") | .number" | head -1)'
+    '--jq ".[] | select(.title == \\"$AUDIT_ISSUE\\" and '
+    '(.author.login == \\"app/github-actions\\" or '
+    '.author.login == \\"github-actions[bot]\\" or '
+    '.author.login == \\"github-actions\\")) | .number" | head -1)'
 )
 # Release tags come from event data, so encode the title before passing it to jq.
 VERIFY_ISSUE_TITLE = """issue_title=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')"""
 VERIFY_ISSUE_LOOKUP = ISSUE_LOOKUP.replace(r'\"$AUDIT_ISSUE\"', '$issue_title')
-# The author login `gh` reports for the audit's bot. A participant can file an issue with the
-# audit's own title, so a lookup that reads the title alone can write to that issue or close
-# it as the audit's. Every lookup that names an audit issue carries this test.
-ISSUE_AUTHOR = '.author.login == \\"app/github-actions\\"'
+# The author logins the audit's bot renders as in `gh issue list`. A participant can file
+# an issue with the audit's own title, so a lookup that reads the title alone can write to
+# that issue or close it as the audit's. Every lookup that names an audit issue carries
+# this test.
+ISSUE_AUTHOR = (
+    '.author.login == \\"app/github-actions\\" or '
+    '.author.login == \\"github-actions[bot]\\" or '
+    '.author.login == \\"github-actions\\"'
+)
 # The key audit reports each later failure as a bot-authored comment, so its closer must
 # read the newest run the body and those comments name. The query keeps only bot comments,
 # so a participant cannot veto a close by quoting a higher run id. The read and the guard
@@ -5304,8 +5313,9 @@ def check_scheduled_audit(label, data, audit, sources=None):
     issue on a pass, the report of a fixed fault stays open and is read as current; and
     since both steps find the issue by its title and by the account that filed it, that
     title lives once in the job-level `AUDIT_ISSUE`, which each step must read, so neither
-    can carry its own copy a character away from the other's; `gh` reports the bot's login as
-    `app/github-actions`, because a participant can file an
+    can carry its own copy a character away from the other's; the GitHub Actions app
+    renders in `gh issue list` as `app/github-actions`, `github-actions[bot]` or
+    `github-actions`, because a participant can file an
     issue with the audit's title and a lookup that read the title alone would write to it;
     and each must set `GH_TOKEN` to `${{ secrets.GITHUB_TOKEN }}`,
     because an unauthenticated `gh` refuses the write and the issue is never filed or never
