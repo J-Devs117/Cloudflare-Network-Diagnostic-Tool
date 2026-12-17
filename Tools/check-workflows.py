@@ -49,9 +49,10 @@ required checks on the tip on every merge to `main` and files an issue for one t
 concluded red, on the merge's push, which arrives whether or not a cron fires.
 
 Weekly scan: `codeql.yml` is the one schedule a check watches by name rather than reading
-from the tree. `Tools/check-audit-runs.py` ages the workflow's newest `schedule` run
-against eight days, whatever it concluded: the weekly scan is the only run that re-reads
-unchanged code against CodeQL's current queries, and a red one opens no issue. That watch
+from the tree. `Tools/check-audit-runs.py` ages the workflow's newest successful run
+against eight days, whatever event created it: the weekly scan is the only run that re-reads
+unchanged code against CodeQL's current queries, a dispatch of it is a repair, and a red one
+opens no issue. That watch
 reads the cron, the bound and the start point from the file, so a removed `schedule` no
 longer goes unsaid — but it says so on the next `ci.yml` run, and every other cron it
 judges is found in the tree, so the schedule is held here, where the edit lands: a

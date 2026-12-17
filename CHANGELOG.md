@@ -64,8 +64,17 @@ entries have been removed. The first version in this repository is `1.0.0`.
   required `Validate` job makes — and holds the record's 60 seals to the blocks it lists, so
   a seal naming a block, or a hash, the app never served fails there instead of waiting for
   a live read. An outline that moved alone is refused like a record that did, on the
-  state's own line. `Tools/pin-runbook.py` writes the file and the digest with the copies,
+  state's own line.   `Tools/pin-runbook.py` writes the file and the digest with the copies,
   so one read of the doc re-pins all four.
+- `Tools/check-audit-runs.py` now prints a `record` line for `codeql.yml`'s own `schedule`:
+  the newest run that cron created, whatever it concluded, aged and stamped. The weekly
+  scan's line is aged from the newest success of any trigger, so a dispatch that reads the
+  same code against the same queries clears it, and without this record a cron that had
+  stopped firing left no mark in a run full of green lines. The line is a record and not a
+  judgment: an answer this cannot read prints as an unreadable record and changes no
+  verdict. `scan_record_note` composes it, and `Tools/test_check_audit_runs.py` pins the
+  fired and unreadable answers.
+
 
 ### Changed
 - `verify-release.yml`'s closer now leaves its report issue open when a newer run wrote
@@ -81,6 +90,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
   keeps other accounts, or a limited-integer comparison fails `Validate`, and
   `Tools/test_check_workflows.py` gives its closer fixture the four lines and drops each
   one in turn.
+- Both servers cap one request line at 1 MiB of UTF-8 bytes. Python's
+  `for line in sys.stdin` and Node's growing buffer read until a newline arrived, so one
+  client could make either process hold a line of any size. A longer line now gets one
+  `-32600` error and is dropped up to its newline, and the next request is still answered.
+  `Tools/test_request_line.py` pins a line of exactly the cap, one byte past it, and a
+  multi-byte line whose byte count is past the cap while its character count is not, on
+  both servers. The performance guide no longer says there is no cap.
 - Every audit's issue lookup now takes the author as well as the title: the pinned
   `ISSUE_LOOKUP` reads `--json number,title,author` and keeps the issue that
   `github-actions[bot]` filed, so an issue a participant files under an audit's title is
@@ -198,6 +214,25 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- `server/index.js` filtered DNS answers at dial time, so a name whose first answer was
+  public and whose second was loopback could still start a TLS handshake at the refused
+  address: a ClientHello carrying the URL's name left the process before the connected
+  peer was judged. The dial-time `dns.lookup` now removes every blocked address, and the
+  peer check on the connected socket remains the backstop. `Tools/test_doh_peer_check.py`
+  drives the same rebinding pair over HTTPS through the loaded Python module and the real
+  Node server over stdio, and asserts the refused listener receives no bytes at all.
+- Both servers now answer the two values a DoH body can carry that JSON does not define
+  the same way: `NaN` (and `Infinity`) is read as raw text, as `JSON.parse` refuses it,
+  and an overflow such as `1e999` is written as `null`, as `JSON.stringify` writes it.
+  Python's `json.loads` accepted both and echoed a non-finite float no JSON client can
+  read. `Tools/test_parity.py` serves both bodies from its fixture and pins each answer,
+  and pins a Parse error for a request line carrying `NaN`.
+- `.github/workflows/verify-release.yml` refuses a `tag` input that is not
+  `vMAJOR.MINOR.PATCH` before `gh release download`: a dispatch input is text a person
+  can type, and `gh` reads a leading `-` as an option, so `--repo=other/repo` would
+  download and verify another repository's release. Both jobs carry the guard.
+- `.github/workflows/copilot-setup-steps.yml` installs PyYAML from the committed wheels
+  with `--no-index`, as `ci.yml` does, instead of fetching the pin from an index.
 - `Tools/check-dispatcher.py` no longer reads a hand dispatch as the Cloudflare Worker
   starting the audit. A press of **Run workflow** and a drill create the same
   `workflow_dispatch` event the Worker's dispatch creates, and GitHub records no account on

@@ -52,5 +52,7 @@ jobs:
       # The servers themselves are dependency-free; PyYAML is the only package the
       # checks need (check-runtimes, check-dependabot, check-workflows). It is pinned to
       # the version ci.yml installs, and Tools/check-runtimes.py fails when they differ.
-      - name: Install PyYAML
-        run: python -m pip install --disable-pip-version-check --quiet pyyaml==6.0.3
+      # The wheel comes from Tools/wheels with `--no-index`, exactly as ci.yml installs it,
+      # so this job cannot be handed a different build by a compromised index.
+      - name: Install PyYAML from the committed wheels
+        run: python -m pip install --disable-pip-version-check --quiet --no-index --find-links Tools/wheels pyyaml==6.0.3

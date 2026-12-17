@@ -33,15 +33,30 @@ function Find-Python {
     return $null
 }
 
+function Find-Node {
+    # The server needs Node.js 18 or newer, the floor package.json asks for. Older versions
+    # are skipped, so an old node.exe first on PATH cannot stand in for a newer one.
+    $ErrorActionPreference = "Continue"
+    foreach ($candidate in @(Get-Command node.exe -All -ErrorAction SilentlyContinue)) {
+        try {
+            & $candidate.Source -e "process.exit(Number(process.versions.node.split('.')[0]) >= 18 ? 0 : 1)" 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { return $candidate }
+        } catch {
+            continue
+        }
+    }
+    return $null
+}
+
 $version = "1.0.2"
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $pythonSource = Join-Path $repoRoot "server\index.py"
 $nodeSource = Join-Path $repoRoot "server\index.js"
 $python = Find-Python
-$node = Get-Command node.exe -ErrorAction SilentlyContinue
+$node = Find-Node
 
 if (-not $python -and -not $node) {
-    throw "Python 3 or Node.js is required. Install one and retry."
+    throw "Python 3.8+ or Node.js 18+ is required. Install one and retry."
 }
 
 $InstallDir = [System.IO.Path]::GetFullPath($InstallDir)

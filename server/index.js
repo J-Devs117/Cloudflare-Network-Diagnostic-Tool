@@ -16,6 +16,11 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set([PROTOCOL_VERSION]);
 const TRACE_TIMEOUT_MS = 20000;
 const MAX_DOH_BYTES = 65536;
 const MAX_RAW_CHARS = 4096;
+// One request line, in UTF-8 bytes. A client that never sends a newline would otherwise
+// grow the line buffer until the process runs out of memory.
+const MAX_REQUEST_LINE = 1 << 20;
+// One message, and the same string in server/index.py, for a line past that cap.
+const REQUEST_LINE_MESSAGE = 'request line exceeded 1 MiB limit';
 // Depth either server will parse. Past it a body is answered as raw text instead, so a
 // deeply nested document cannot exhaust the parser's stack (both servers cap it, so the
 // same body gets the same answer).
@@ -176,15 +181,34 @@ const socketPeer = (socket) => {
   return address.startsWith('::ffff:') ? address.slice(7) : address;
 };
 
-// One request, judged on the address it actually reached. The transport resolves and
-// connects as it always does — `autoSelectFamily` tries every answer, so a dual-stack name
-// whose first answer has no route still reaches the next — and the peer is checked on the
-// connected socket before the request is written (Node emits `socket` and flushes the
-// request after it, and a TLS handshake starts from the same place), so a name that answers
-// with a different address a moment later (DNS rebinding) cannot reach a private target.
-// Node keeps the URL's name for the Host header and the certificate check. The signal
-// covers connect, status line, headers and body, and a redirect is never followed, so the
-// 3xx comes back as the result.
+// The addresses a name may be dialed at: the resolver's answers with every blocked one
+// removed, so a refused address is never connected to at all. The transport still connects
+// as it always does — `autoSelectFamily` tries each answer left, so a dual-stack name whose
+// first answer has no route still reaches the next — and the peer is checked again on the
+// connected socket before the request is written, so a name that answers differently a
+// moment later (DNS rebinding) cannot reach a private target. Without the filter the TLS
+// handshake had already started when the peer check ran, so a refused address still
+// received a ClientHello carrying the URL's name.
+const dohLookup = (fixture) => (hostname, options, callback) => {
+  dns.lookup(hostname, { ...options, all: true }, (error, answers) => {
+    if (error) return callback(error);
+    const usable = fixture ? answers : answers.filter((answer) => !isBlockedDohAddress(answer.address));
+    if (!usable.length) {
+      const blocked = new BlockedDoHTarget(DOH_BLOCKED_MESSAGE);
+      // Named so the catch below can tell a refused answer from a resolver failure.
+      blocked.code = 'EBLOCKED_DOH_TARGET';
+      return callback(blocked);
+    }
+    // `autoSelectFamily` asks for every answer; a lookup that asked for one gets the first.
+    if (options?.all) return callback(null, usable);
+    return callback(null, usable[0].address, usable[0].family);
+  });
+};
+
+// One request, judged on the address it is allowed to reach and again on the address it
+// reached. Node keeps the URL's name for the Host header and the certificate check. The
+// signal covers connect, status line, headers and body, and a redirect is never followed,
+// so the 3xx comes back as the result.
 const requestDoh = (url, fixture, signal) => new Promise((resolve, reject) => {
   const transport = url.protocol === 'https:' ? https : http;
   const hostname = url.hostname.replace(/^\[|\]$/g, '');
@@ -198,6 +222,9 @@ const requestDoh = (url, fixture, signal) => new Promise((resolve, reject) => {
     // A fresh connection: a socket the agent pooled for this origin could otherwise carry
     // the request to an address this call did not choose.
     agent: false,
+    // The dial may only use an answer this check allows; the socket check below remains the
+    // backstop for a name that answers differently a moment later.
+    lookup: dohLookup(fixture),
     // Node 18.13 and later, the two versions CI runs: the transport tries every resolved
     // address itself, rather than this code walking a list and deciding when to retry.
     autoSelectFamily: true,
@@ -206,8 +233,7 @@ const requestDoh = (url, fixture, signal) => new Promise((resolve, reject) => {
     socket.once('connect', () => {
       const peer = socketPeer(socket);
       if (!fixture && peer && isBlockedDohAddress(peer)) {
-        // Refuse the address that answered, before Node flushes the request or starts a
-        // TLS handshake: this is the check the request is guaranteed by.
+        // Refuse the address that answered, before Node flushes the request to it.
         socket.destroy();
         reject(new BlockedDoHTarget(DOH_BLOCKED_MESSAGE));
       }
@@ -397,7 +423,7 @@ class DiagnosticServer {
       const ok = response.statusCode >= 200 && response.statusCode < 300;
       return { tool: 'doh_test', url: input, status: ok ? 'ok' : 'error', statusCode: response.statusCode, response: parseDohBody(body), timestamp: timestamp() };
     } catch (error) {
-      if (error instanceof BlockedDoHTarget) throw error;
+      if (error instanceof BlockedDoHTarget || error?.code === 'EBLOCKED_DOH_TARGET') throw new BlockedDoHTarget(DOH_BLOCKED_MESSAGE);
       if (error?.code === 'ENOTFOUND' || (typeof error?.code === 'string' && error.code.startsWith('EAI_'))) {
         // The connection-time lookup failed: the shared message, not the resolver's wording.
         return { tool: 'doh_test', url: input, status: 'error', error: DNS_NO_ANSWER, timestamp: timestamp() };
@@ -532,14 +558,52 @@ class DiagnosticServer {
     // own: a multi-byte character split across two chunks became two U+FFFD. The
     // stream's decoder carries the partial character to the next chunk.
     if (typeof input.setEncoding === 'function') input.setEncoding('utf8');
-    let buffer = '';
+    // One line at a time, bounded. The loop used to append every chunk before looking
+    // for a newline, so a client that never sent one could grow the buffer without
+    // limit. A line over the cap is answered once and dropped up to its newline, so the
+    // next request still starts at a line boundary.
+    let pending = '';
+    let discarding = false;
     for await (const chunk of input) {
-      buffer += chunk;
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() ?? '';
-      for (const line of lines) await this.handleLine(line, output);
+      let start = 0;
+      while (start < chunk.length) {
+        const newline = chunk.indexOf('\n', start);
+        if (discarding) {
+          if (newline === -1) {
+            start = chunk.length;
+            break;
+          }
+          discarding = false;
+          start = newline + 1;
+          continue;
+        }
+        pending += chunk.slice(start, newline === -1 ? chunk.length : newline);
+        if (newline === -1) {
+          // One unit is held back for a `\r` that may sit before the newline.
+          if (pending.length > MAX_REQUEST_LINE + 1) {
+            await this.refuseOversizedLine(output);
+            pending = '';
+            discarding = true;
+          }
+          start = chunk.length;
+          break;
+        }
+        if (pending.endsWith('\r')) pending = pending.slice(0, -1);
+        if (Buffer.byteLength(pending, 'utf8') > MAX_REQUEST_LINE) await this.refuseOversizedLine(output);
+        else await this.handleLine(pending, output);
+        pending = '';
+        start = newline + 1;
+      }
     }
-    if (buffer.trim()) await this.handleLine(buffer, output);
+    if (!discarding && pending.length) {
+      if (Buffer.byteLength(pending, 'utf8') > MAX_REQUEST_LINE) await this.refuseOversizedLine(output);
+      else await this.handleLine(pending, output);
+    }
+  }
+
+  async refuseOversizedLine(output) {
+    // One answer for one line. There is no id to echo: the line was never parsed.
+    output.write(`${JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32600, message: REQUEST_LINE_MESSAGE } })}\n`);
   }
 
   async handleLine(line, output) {
