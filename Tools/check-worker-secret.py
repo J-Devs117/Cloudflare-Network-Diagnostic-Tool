@@ -11,10 +11,12 @@ issue #399, so this check is the place that would say so before a deploy.
 The README gives this name in several places: the token step, the dashboard step, the two
 commands, the `secret list` line, and the error line a reader is told to search the logs
 for. Every one is held to `env.<name>`, because a reader who sets the name the prose gives
-must set the name the code reads. The error line is derived from the code's own `throw`,
-not written here: its first clause is the sentence a log row carries, and the README has to
-quote that sentence, so a reworded throw fails here rather than leaving a reader searching
-for a line nothing prints.
+must set the name the code reads. Each name a `wrangler secret put` command passes is held
+to the same binding whatever its spelling or suffix, so a command that writes another name
+is a finding even when that name is not credential-shaped. The error line is derived from
+the code's own `throw`, not written here: its first clause is the sentence a log row
+carries, and the README has to quote that sentence, so a reworded throw fails here rather
+than leaving a reader searching for a line nothing prints.
 
 Two runbook notes also give the name by hand: `docs/Workers-Builds.md` and its
 `.artifact.md` twin. They are dated readings rather than instructions, but a reader takes
@@ -68,6 +70,9 @@ THROWN = re.compile(
 # A name shaped like a GitHub credential, which is the shape this secret's name has. A
 # name like `CLOUDFLARE_ACCOUNT_ID` is not one, so it is not compared.
 CREDENTIAL = re.compile(r"\b[A-Z][A-Z0-9_]*_(?:TOKEN|SECRET|KEY)\b")
+# A name passed to `wrangler secret put`, read whatever its spelling or suffix: a command
+# naming another entry writes a secret the Worker does not read.
+PUT_NAME = re.compile(r"""\bwrangler\s+secret\s+put\s+(?P<name>[^\s`"'<>),;.:]+)""")
 
 
 def binding_name(code_text):
@@ -92,6 +97,11 @@ def error_line(code_text, binding):
 def names_on(line):
     """Every name one README line gives a secret, deduped."""
     return set(CREDENTIAL.findall(line))
+
+
+def put_names(line):
+    """Every name one line passes to `wrangler secret put`, deduped."""
+    return set(found.group("name") for found in PUT_NAME.finditer(line))
 
 
 def paragraphs(text):
@@ -129,7 +139,8 @@ def check(code_text, readme_text, docs=()):
     tail = clause[len(binding):].strip() if clause.startswith(binding) else ""
     findings = []
     for index, line in enumerate(readme_text.splitlines(), 1):
-        wrong = sorted(name for name in names_on(line) if name != binding)
+        observed = names_on(line) | put_names(line)
+        wrong = sorted(name for name in observed if name != binding)
         if wrong:
             findings.append(
                 f"{README_NAME}:{index} names the secret {', '.join(wrong)}, but "
@@ -156,10 +167,10 @@ def check(code_text, readme_text, docs=()):
             if not any(WORKER in line for _, line in lines):
                 continue
             for index, line in lines:
-                names = names_on(line)
-                if binding in names:
+                observed = names_on(line) | put_names(line)
+                if binding in observed:
                     named = True
-                wrong = sorted(name for name in names if name != binding)
+                wrong = sorted(name for name in observed if name != binding)
                 if wrong:
                     stale = True
                     findings.append(

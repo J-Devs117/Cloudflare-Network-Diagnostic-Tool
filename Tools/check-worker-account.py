@@ -15,8 +15,10 @@ suite on CPython 3.8 as well, where `tomllib` does not exist. Only the root-leve
 `account_id` is read: a table header scopes every key after it, indented or not, and
 `wrangler` ignores an `account_id` under a table.
 
-Every 32-character hex run in the README is compared, quoted or linked or not, because the
-link the dashboard steps open holds the id too and a stale link is the same drift. The
+Every 32-character hex run in the README outside a dashboard link is compared, quoted or
+not. Every dashboard link's first path segment is compared as well, including a segment
+that is not a 32-character hex id at all: the link the dashboard steps open holds the id
+in its path, so a stale or malformed segment opens another account's page or no page. The
 README must name the id at least once for the same reason from the other side: a paragraph
 rewritten without it leaves a reader no id to check against the file.
 
@@ -40,6 +42,11 @@ README_NAME = INFRA + "/README.md"
 ACCOUNT_KEY = re.compile(r"""^\s*account_id\s*=\s*["'](?P<value>[^"'\n]*)["']""")
 # An account id: a 32-character run of lowercase hex, not part of a longer run.
 IDENTIFIER = re.compile(r"(?<![0-9a-fA-F])[0-9a-f]{32}(?![0-9a-fA-F])")
+# A dashboard URL's first path segment, which holds the account id. The segment stops at
+# the next slash, whitespace, or a character that closes a link or code span.
+DASHBOARD = re.compile(
+    r"""dash\.cloudflare\.com/(?P<segment>[^/\s<>"'`)\]#?]*)"""
+)
 
 
 def account_id(config_text):
@@ -57,11 +64,24 @@ def account_id(config_text):
     return None
 
 
+def dashboard_links(text):
+    """Every dashboard link's account segment, as `(line number, segment)`, in order."""
+    return [
+        (text.count("\n", 0, found.start("segment")) + 1, found.group("segment"))
+        for found in DASHBOARD.finditer(text)
+    ]
+
+
 def named(text):
-    """Every account id the text names, as `(line number, id)`, in the order read."""
+    """Every account id outside dashboard links, as `(line number, id)`, in order."""
+    spans = [
+        (found.start("segment"), found.end("segment"))
+        for found in DASHBOARD.finditer(text)
+    ]
     return [
         (text.count("\n", 0, found.start()) + 1, found.group(0))
         for found in IDENTIFIER.finditer(text)
+        if not any(start <= found.start() < end for start, end in spans)
     ]
 
 
@@ -85,18 +105,33 @@ def check(config_text, readme_text):
             "account id"
         )
         return findings
+    links = dashboard_links(readme_text)
     ids = named(readme_text)
-    if not ids:
+    if not ids and not links:
         findings.append(
             f"{README_NAME} names no account id: the dashboard step leaves a reader "
             "no id to check the file against"
         )
+    stale = []
+    for line, segment in links:
+        if segment != pinned:
+            stale.append(
+                (
+                    line,
+                    f"{README_NAME}:{line} has a dashboard link with account segment "
+                    f"{segment!r}, but {CONFIG_NAME} pins {pinned}",
+                )
+            )
     for line, found in ids:
         if found != pinned:
-            findings.append(
-                f"{README_NAME}:{line} names the account id {found}, but "
-                f"{CONFIG_NAME} pins {pinned}"
+            stale.append(
+                (
+                    line,
+                    f"{README_NAME}:{line} names the account id {found}, but "
+                    f"{CONFIG_NAME} pins {pinned}",
+                )
             )
+    findings.extend(message for _, message in sorted(stale, key=lambda item: item[0]))
     return findings
 
 

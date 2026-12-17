@@ -8,7 +8,8 @@ naming a secret the README never gives, and a runbook note keeps naming a secret
 Worker no longer reads. The rule is therefore pinned here, case by case: the tree as it
 is, a name changed in the prose, in a command and in the quoted error line, the name
 dropped from that quote, a throw that names no secret, two throws of which only one does,
-a README with no quote at all, a credential-shaped name that is not this secret, and a
+a README with no quote at all, a credential-shaped name that is not this secret, a
+`secret put` command naming a suffixless or lowercase name or no name at all, and a
 runbook note whose copy is stale, one of its two copies stale, or missing.
 
 `main` is held to its printed line and its status as well, because `Tools/run-tests.py`
@@ -149,6 +150,33 @@ class AgreementTest(unittest.TestCase):
     def test_every_copy_of_the_right_name_passes(self):
         text = README + "`" + BINDING_NAME + "` is set and `wrangler secret list` shows it.\n"
         self.assertEqual(checker.check(CODE, text), [])
+
+    def test_a_secret_put_command_with_an_unrelated_suffix_is_a_finding(self):
+        # The argument is compared with the binding whatever shape it has.
+        stale = README.replace("put " + BINDING_NAME, "put DISPATCH_CREDENTIAL")
+        findings = checker.check(CODE, stale)
+        self.assertEqual(len(findings), 1)
+        self.assertIn(f"{checker.README_NAME}:4", findings[0])
+        self.assertIn("DISPATCH_CREDENTIAL", findings[0])
+        self.assertIn(BINDING_NAME, findings[0])
+
+    def test_a_secret_put_command_in_lowercase_is_a_finding(self):
+        stale = README.replace("put " + BINDING_NAME, "put " + BINDING_NAME.lower())
+        findings = checker.check(CODE, stale)
+        self.assertEqual(len(findings), 1)
+        self.assertIn(f"{checker.README_NAME}:4", findings[0])
+        self.assertIn(BINDING_NAME.lower(), findings[0])
+
+    def test_a_secret_put_command_with_no_argument_is_not_compared(self):
+        text = README + "`npx wrangler secret put` asks for the value on stdin.\n"
+        self.assertEqual(checker.check(CODE, text), [])
+
+    def test_a_stale_secret_put_command_in_a_doc_is_a_finding(self):
+        doc = DOC + "Run `npx wrangler secret put DISPATCH_CREDENTIAL` to fix it.\n"
+        findings = checker.check(CODE, README, [(DOC_NAME, doc)])
+        self.assertEqual(len(findings), 1)
+        self.assertIn(f"{DOC_NAME}:4", findings[0])
+        self.assertIn("DISPATCH_CREDENTIAL", findings[0])
 
     def test_two_stale_copies_are_two_findings_in_line_order(self):
         stale = README.replace(BINDING_NAME, STALE_NAME)

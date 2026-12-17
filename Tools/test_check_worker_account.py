@@ -6,8 +6,9 @@ hex string edited on one side only. Nothing in a deploy or a dashboard visit say
 rule is pinned here, case by case: the tree as it is, one README id standing in for another,
 the key removed, the README left without the id, two ids where one is stale, the two
 spellings of the value, a key indented under a table, an unindented key under a table
-header, a root key with leading spaces, a value that is not an account id, and a run of
-hex one character too long to be one.
+header, a root key with leading spaces, a value that is not an account id, a run of hex one
+character too long to be one, and dashboard links with a stale id, a 33-character id, a
+non-hex segment, or an empty segment.
 
 `main` is held to its printed line and its status as well, because `Tools/run-tests.py`
 reads only the status: a check that reported nothing and a check that found nothing have to
@@ -77,6 +78,37 @@ class AgreementTest(unittest.TestCase):
         self.assertEqual(len(findings), 1)
         self.assertIn(f"{account.README_NAME}:2", findings[0])
 
+    def test_a_dashboard_link_with_a_33_character_id_is_a_finding(self):
+        # Valid references on other lines must not mask a malformed account segment.
+        text = README.replace(
+            "dash.cloudflare.com/" + PINNED, "dash.cloudflare.com/" + PINNED + "a"
+        )
+        findings = account.check(CONFIG, text)
+        self.assertEqual(len(findings), 1)
+        self.assertIn(f"{account.README_NAME}:2", findings[0])
+        self.assertIn(PINNED + "a", findings[0])
+        self.assertIn(PINNED, findings[0])
+
+    def test_a_dashboard_link_with_a_non_hex_segment_is_a_finding(self):
+        text = README.replace(
+            "dash.cloudflare.com/" + PINNED, "dash.cloudflare.com/not-an-account-id"
+        )
+        findings = account.check(CONFIG, text)
+        self.assertEqual(len(findings), 1)
+        self.assertIn(f"{account.README_NAME}:2", findings[0])
+        self.assertIn("not-an-account-id", findings[0])
+
+    def test_a_dashboard_link_with_an_empty_segment_is_a_finding(self):
+        text = README.replace("dash.cloudflare.com/" + PINNED, "dash.cloudflare.com/")
+        findings = account.check(CONFIG, text)
+        self.assertEqual(len(findings), 1)
+        self.assertIn(f"{account.README_NAME}:2", findings[0])
+        self.assertIn("''", findings[0])
+
+    def test_the_dashboard_link_segment_is_a_link_not_a_second_id(self):
+        self.assertEqual(account.dashboard_links(README), [(2, PINNED)])
+        self.assertEqual([line for line, _ in account.named(README)], [1, 3])
+
     def test_two_ids_where_one_differs_names_only_that_line(self):
         text = README + "A note naming `" + OTHER + "`.\n"
         findings = account.check(CONFIG, text)
@@ -128,7 +160,7 @@ class AgreementTest(unittest.TestCase):
 
     def test_a_longer_run_of_hex_is_not_an_id(self):
         # 33 characters is not an account id, so it is not a second copy to compare.
-        longer = README.replace(PINNED, PINNED + "a")
+        longer = "A note naming `" + PINNED + "a`.\n"
         self.assertEqual(account.named(longer), [])
         self.assertIn("names no account id", account.check(CONFIG, longer)[0])
 
