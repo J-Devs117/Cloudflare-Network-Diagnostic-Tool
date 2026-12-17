@@ -3891,7 +3891,8 @@ class Dispatching(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual(sent, [])
         line = next(
-            l for l in out.splitlines() if l.startswith("ok codeql.yml's newest successful scan ")
+            row for row in out.splitlines()
+            if row.startswith("ok codeql.yml's newest successful scan ")
         )
         self.assertIn("newest successful scan is 200.0h ago", line)
         # The fresh line names the bound too, so a reader can tell how much of it the scan
@@ -3957,7 +3958,8 @@ class Dispatching(unittest.TestCase):
             ages={**self.fresh_audits(), "codeql.yml": 1000.0}
         )
         line = next(
-            l for l in out.splitlines() if l.startswith("dispatched codeql.yml on main: ")
+            row for row in out.splitlines()
+            if row.startswith("dispatched codeql.yml on main: ")
         )
         shown = float(line.split("past the ", 1)[1].split("h bound", 1)[0])
         self.assertGreater(shown, 0)

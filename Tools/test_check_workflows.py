@@ -109,6 +109,7 @@ runs — need it, and skip without.
 """
 
 import ast
+import asyncio
 import contextlib
 import importlib.util
 import io
@@ -142,6 +143,36 @@ CAP = (
 )
 
 
+def run_bash(script, *, input="", cwd=None, env=None):
+    """Run a bash script with stdin and return CompletedProcess.
+
+    The helper resolves bash to an absolute path and passes only "-c" and the script, so
+    it does not search a partial path or add unrequested shell arguments.
+    """
+    bash = shutil.which("bash")
+    if bash is None:
+        raise unittest.SkipTest("requires bash")
+
+    async def communicate():
+        process = await asyncio.create_subprocess_exec(
+            bash, "-c", script,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=cwd,
+            env=env,
+        )
+        stdout, stderr = await process.communicate(input.encode("utf-8"))
+        return (
+            process.returncode,
+            stdout.decode("utf-8"),
+            stderr.decode("utf-8"),
+        )
+
+    code, stdout, stderr = asyncio.run(communicate())
+    return subprocess.CompletedProcess([bash, "-c", script], code, stdout, stderr)
+
+
 class IssueAuthorContract(unittest.TestCase):
     @unittest.skipUnless(shutil.which("jq"), "the workflow lookup uses a jq expression")
     def test_shipped_lookups_select_the_bot_and_exclude_participants(self):
@@ -173,10 +204,12 @@ DISPATCH_ISSUE='Audit issue'
             for path, lookup in lookups:
                 for issues, expected in (([participant, wrong_title, bot], "2"), ([participant, wrong_title], "")):
                     with self.subTest(login=login, workflow=path, lookup=lookup, expected=expected):
-                        result = subprocess.run(
-                            ["bash", "-o", "pipefail", "-c", gh_stub + lookup + '\nprintf "%s" "$number"'],
-                            input=json.dumps(issues), encoding="utf-8", capture_output=True, check=True,
+                        result = run_bash(
+                            "set -o pipefail\n"
+                            + gh_stub + lookup + '\nprintf "%s" "$number"',
+                            input=json.dumps(issues),
                         )
+                        self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertEqual(result.stdout, expected)
 
     @unittest.skipUnless(HAVE_YAML and shutil.which("jq"), "requires PyYAML and jq")
@@ -356,7 +389,7 @@ DISPATCH_ISSUE='Audit issue'
 """
 
         def report(directory, action=None, linux="200", windows="400", body="", post="",
-                   alert=True, error=False, pass_on_comment="",
+                   alert=True, error=False, passing_comment="",
                    linux_result="success", windows_result="success",
                    linux_assets=None, windows_assets=None,
                    release_archive=ARCHIVE, release_sums=SUMS,
@@ -385,14 +418,13 @@ DISPATCH_ISSUE='Audit issue'
                 "needs.verify-windows.result": windows_result,
             }.items():
                 script = script.replace("${{ " + expression + " }}", value)
-            environment = {os.fsencode(key): os.fsencode(value)
-                           for key, value in os.environ.items()}
+            environment = dict(os.environ)
             values = {
                 "GH_REPO": "owner/repo", "RELEASE_TAG": "v1.2.3",
                 "AUDIT_ISSUE": "Verify release: v1.2.3 failed verification",
                 "OPEN_ISSUE": "yes" if alert else "", "ISSUE_BODY": body,
                 "POST_COMMENTS": post, "COMMENT_ERROR": "yes" if error else "",
-                "PASS_ON_COMMENT": pass_on_comment,
+                "PASS_ON_COMMENT": passing_comment,
                 "VERIFY_ORDER": linux, "VERIFY_WINDOWS_ORDER": windows,
                 "VERIFY_ASSETS": linux_assets, "VERIFY_WINDOWS_ASSETS": windows_assets,
                 "VERIFY_STATE": job["env"]["VERIFY_STATE"],
@@ -412,13 +444,10 @@ DISPATCH_ISSUE='Audit issue'
                 "SUCCESSOR_STATE": successor_state,
             }
             for key, value in values.items():
-                environment[key.encode("utf-8")] = value.encode("utf-8")
+                environment[key] = value
             if fail_journal_patch:
                 (pathlib.Path(directory) / "fail-next-patch").write_text("1", encoding="utf-8")
-            return subprocess.run(
-                [b"bash", b"-c", (fake_gh + script).encode("utf-8")],
-                cwd=directory, capture_output=True, encoding="utf-8", env=environment,
-            )
+            return run_bash(fake_gh + script, cwd=directory, env=environment)
 
         def merge_journal(directory, extra="", served=""):
             script = (
@@ -428,19 +457,15 @@ DISPATCH_ISSUE='Audit issue'
                 'served_id="$SERVED"\n'
                 'merge_journal_passes "$EXTRA"\n'
             )
-            environment = {os.fsencode(key): os.fsencode(value)
-                           for key, value in os.environ.items()}
+            environment = dict(os.environ)
             values = {
                 "GH_REPO": "owner/repo", "RELEASE_TAG": "v1.2.3",
                 "VERIFY_STATE": job["env"]["VERIFY_STATE"], "EXTRA": extra,
                 "SERVED": served,
             }
             for key, value in values.items():
-                environment[key.encode("utf-8")] = value.encode("utf-8")
-            return subprocess.run(
-                [b"bash", b"-c", script.encode("utf-8")],
-                cwd=directory, capture_output=True, encoding="utf-8", env=environment,
-            )
+                environment[key] = value
+            return run_bash(script, cwd=directory, env=environment)
 
         assets = asset_id()
         failure = marker("failure", "linux", 250, 105)
@@ -492,7 +517,7 @@ DISPATCH_ISSUE='Audit issue'
             (pathlib.Path(directory) / "alert-state").write_text("OPEN\n", encoding="utf-8")
             closed_during_comment = report(
                 directory, "failure", linux="250",
-                pass_on_comment=marker("pass", "linux", 300, 106, assets),
+                passing_comment=marker("pass", "linux", 300, 106, assets),
             )
             self.assertEqual(closed_during_comment.returncode, 0, closed_during_comment.stderr)
             self.assertIn("commented #2", closed_during_comment.stdout)
@@ -501,7 +526,7 @@ DISPATCH_ISSUE='Audit issue'
             (pathlib.Path(directory) / "alert-state").write_text("OPEN\n", encoding="utf-8")
             closed_uncovered = report(
                 directory, "failure", linux="250",
-                pass_on_comment=marker("pass", "linux", 200, 106, assets),
+                passing_comment=marker("pass", "linux", 200, 106, assets),
             )
             self.assertEqual(closed_uncovered.returncode, 0, closed_uncovered.stderr)
             self.assertIn("commented #2", closed_uncovered.stdout)
@@ -981,7 +1006,7 @@ DISPATCH_ISSUE='Audit issue'
             result = report(
                 directory, "failure", linux="100", windows="400",
                 linux_result="failure", windows_result="failure",
-                pass_on_comment=marker("pass", "linux", 120, 91, assets),
+                passing_comment=marker("pass", "linux", 120, 91, assets),
                 final_recheck_download_fail=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -2887,13 +2912,17 @@ class ReleaseDispatchRule(unittest.TestCase):
 
     def workflow(self, script=None, permissions=None, order=("publish", "dispatch")):
         if script is None:
-            script = self.dispatch(ref="${{ github.event.repository.default_branch }}")
+            script = self.dispatch(ref="$DEFAULT_BRANCH")
         steps = {
             "publish": {
                 "name": "Create GitHub release",
                 "run": 'gh release create "$RELEASE_TAG" --notes-file notes.md',
             },
-            "dispatch": {"name": "Dispatch verification for the tag", "run": script},
+            "dispatch": {
+                "name": "Dispatch verification for the tag",
+                "env": {"DEFAULT_BRANCH": check_workflows.DEFAULT_BRANCH},
+                "run": script,
+            },
         }
         return {
             "jobs": {
@@ -2930,12 +2959,23 @@ class ReleaseDispatchRule(unittest.TestCase):
 
     def test_a_dispatch_without_the_tag_fails(self):
         self.assert_fails(
+            self.workflow(script=self.dispatch(ref="$DEFAULT_BRANCH", tag=False)),
+            "passes no tag",
+        )
+
+    def test_a_dispatch_without_the_default_branch_env_fails(self):
+        data = self.workflow()
+        data["jobs"]["release"]["steps"][1]["env"].pop("DEFAULT_BRANCH")
+        self.assert_fails(data, "does not name the default branch")
+
+    def test_a_dispatch_on_the_default_branch_expression_in_the_run_fails(self):
+        self.assert_fails(
             self.workflow(
                 script=self.dispatch(
-                    ref="${{ github.event.repository.default_branch }}", tag=False
+                    ref="${{ github.event.repository.default_branch }}"
                 )
             ),
-            "passes no tag",
+            "does not name the default branch",
         )
 
     def test_a_dispatch_on_the_tag_fails(self):
@@ -3073,7 +3113,7 @@ class VerifyReportRule(unittest.TestCase):
                 "    :",
                 "  fi",
                 "fi",
-                check_workflows.VERIFY_FAILURE_PASS_GUARD,
+                check_workflows.VERIFY_SUPERSEDED_GUARD,
                 "  printf 'covered\\n'",
                 "  if [ -n \"$pass_marker\" ] && [ \"$history_unknown\" = true ]; then",
                 '    gh issue comment "$number" --body "$pass_marker"',
@@ -3700,7 +3740,7 @@ class VerifyReportRule(unittest.TestCase):
 
     def test_a_filing_step_without_the_pass_suppression_fails(self):
         script = self.filing().replace(
-            check_workflows.VERIFY_FAILURE_PASS_GUARD, "  if true; then"
+            check_workflows.VERIFY_SUPERSEDED_GUARD, "  if true; then"
         )
         self.assert_fails(
             self.workflow(filing=script), "does not suppress a report superseded by a pass"
@@ -11116,9 +11156,7 @@ class DispatcherIssueRule(unittest.TestCase):
     def test_a_literal_job_status_fails(self):
         data = self.shipped()
         step = self.step(data)
-        step["run"] = step["run"].replace(
-            '--job-status "${{ job.status }}"', '--job-status "success"'
-        )
+        step["env"]["JOB_STATUS"] = "success"
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("never passes --job-status", problems[0])

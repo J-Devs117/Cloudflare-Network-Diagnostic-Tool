@@ -1,0 +1,21 @@
+# actionlint 1.7.12 predates GitHub's concurrency.queue key; remove this narrow ignore
+# once rhysd/actionlint#654 ships.
+paths:
+  .github/workflows/key-drift-audit.yml:
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\.'
+  .github/workflows/main-health-audit.yml:
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\.'
+  .github/workflows/pin-audit.yml:
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\.'
+  .github/workflows/ruleset-audit.yml:
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\.'
+  .github/workflows/verify-release-audit.yml:
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\.'
+  .github/workflows/verify-release.yml:
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\.'

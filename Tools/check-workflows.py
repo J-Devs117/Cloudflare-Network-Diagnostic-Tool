@@ -587,7 +587,9 @@ RELEASE_WORKFLOW = "release.yml"
 VERIFY_WORKFLOW = "verify-release.yml"
 DISPATCH_COMMAND = "gh workflow run " + VERIFY_WORKFLOW
 PUBLISH_COMMAND = "gh release create"
-DEFAULT_BRANCH = "github.event.repository.default_branch"
+DEFAULT_BRANCH_ENV = "DEFAULT_BRANCH"
+DEFAULT_BRANCH = "${{ github.event.repository.default_branch }}"
+DEFAULT_BRANCH_REF = f'--ref "${DEFAULT_BRANCH_ENV}"'
 # The report `verify-release.yml` files when a verification fails. The two assets are the
 # ones the verifier downloads, so an issue naming anything else describes a release nobody
 # verified; `sha256sum` is what lets it name where the served bytes diverge rather than
@@ -660,7 +662,7 @@ VERIFY_CLEAR_PENDING = "clear_pending_reconcile"
 VERIFY_PENDING_MARKER = "pending-reconcile"
 VERIFY_ASSETS_CHANGED = 'elif [ "$assets_changed" = true ]; then'
 VERIFY_SERVED_ID_REQUIRED = 'if [ -z "$served_id" ]; then'
-VERIFY_FAILURE_PASS_GUARD = 'if ! failure_is_current; then'
+VERIFY_SUPERSEDED_GUARD = 'if ! failure_is_current; then'
 VERIFY_REPLACE_GUARD = 'if failure_is_current; then'
 VERIFY_NEWER_FAILURE = 'if failure_is_current; then'
 VERIFY_BODY_READ = "issue_body=$(gh issue view \"$number\" --json body --jq '.body')"
@@ -757,7 +759,9 @@ DISPATCHER_RUN_NAME = (
 )
 DISPATCHER_CHECKER_TITLE = f'WORKER_TITLE = "{DISPATCHER_RUN_TITLE}"'
 DISPATCHER_CHECKER_FILTER = 'run.get("display_title") == WORKER_TITLE'
-DISPATCHER_JOB_STATUS = r'--job-status\s+"?\$\{\{\s*job\.status\s*\}\}"?'
+DISPATCHER_JOB_STATUS_ENV = "JOB_STATUS"
+DISPATCHER_JOB_STATUS_VALUE = "${{ job.status }}"
+DISPATCHER_JOB_STATUS = r'--job-status\s+"?\$JOB_STATUS"?'
 # The pull-request review of a changed pin, and the only directory one can change in.
 REVIEW_WORKFLOW = "pin-review.yml"
 REVIEW_PATHS = ".github/workflows/**"
@@ -3214,7 +3218,7 @@ def check_release_dispatch(label, data):
         for index, step in enumerate(job.get("steps") or ()):
             script = step.get("run") if isinstance(step, dict) else None
             if isinstance(script, str) and "gh workflow run" in script:
-                dispatches.append((name, job, index, script))
+                dispatches.append((name, job, index, step, script))
     if not dispatches:
         return fail(
             f"{label} never dispatches {VERIFY_WORKFLOW}: a release published with "
@@ -3226,7 +3230,7 @@ def check_release_dispatch(label, data):
             f"{VERIFY_WORKFLOW} is what publishing leaves to verify"
         )
 
-    job_name, job, index, script = dispatches[0]
+    job_name, job, index, step, script = dispatches[0]
     if DISPATCH_COMMAND not in script:
         return fail(
             f"{label}: the dispatch step runs `gh workflow run` without naming "
@@ -3237,7 +3241,11 @@ def check_release_dispatch(label, data):
             f"{label}: the dispatch of {VERIFY_WORKFLOW} passes no tag; the verifier "
             "reads `-f tag=` and has nothing to download without it"
         )
-    if DEFAULT_BRANCH not in script:
+    step_env = step.get("env") if isinstance(step.get("env"), dict) else {}
+    if (
+        step_env.get(DEFAULT_BRANCH_ENV) != DEFAULT_BRANCH
+        or DEFAULT_BRANCH_REF not in script
+    ):
         return fail(
             f"{label}: the dispatch does not name the default branch; on the tag it "
             "would run the verifier the tag was cut with, so a fix to it never reaches "
@@ -3644,7 +3652,7 @@ def check_verify_report(label, data):
         )
     for line, problem in (
         (VERIFY_STATE_SOURCE, "does not load the persistent pass record functions"),
-        (VERIFY_FAILURE_PASS_GUARD, "does not suppress a report superseded by a pass"),
+        (VERIFY_SUPERSEDED_GUARD, "does not suppress a report superseded by a pass"),
         (VERIFY_REPLACE_GUARD, "does not check the pass again before creating an issue"),
         ('result_marker failure linux "$linux_failure" "$linux_failure_assets" "$run_id"', "does not record the Linux failure order and asset identity"),
         ('result_marker failure windows "$windows_failure" "$windows_failure_assets" "$run_id"', "does not record the Windows failure order and asset identity"),
@@ -3668,8 +3676,8 @@ def check_verify_report(label, data):
             f"{label}: the step that files the issue must download and read the assets "
             "served now before it records or compares passes"
         )
-    guard_at = script.find(VERIFY_FAILURE_PASS_GUARD)
-    suppressed = branch_body(script, VERIFY_FAILURE_PASS_GUARD) or ""
+    guard_at = script.find(VERIFY_SUPERSEDED_GUARD)
+    suppressed = branch_body(script, VERIFY_SUPERSEDED_GUARD) or ""
     recheck_at = script.find(VERIFY_RECHECK_REPORT)
     if (
         not 0 <= script.find("record_passes") < guard_at
@@ -5227,7 +5235,11 @@ def check_dispatcher_issue(label, data, sources=None):
     # report a stop, but it may not close the issue, or an older failed run can end a newer
     # finding. The close itself must sit inside the else branch of the newest-run guard, and
     # each close reads the issue body immediately before it.
-    if not re.search(DISPATCHER_JOB_STATUS, block):
+    step_env = call.get("env") if isinstance(call.get("env"), dict) else {}
+    if (
+        step_env.get(DISPATCHER_JOB_STATUS_ENV) != DISPATCHER_JOB_STATUS_VALUE
+        or not re.search(DISPATCHER_JOB_STATUS, block)
+    ):
         fail(
             f"{label}: the step that reports a stopped dispatcher never passes "
             "--job-status from job.status to "

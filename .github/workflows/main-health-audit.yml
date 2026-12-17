@@ -874,6 +874,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           DISPATCH_ISSUE: 'Main health: the dispatcher has stopped starting the audit'
           DISPATCH_DRILL_ISSUE: 'Main health: a drill of the dispatcher issue step (nothing was read)'
+          JOB_STATUS: ${{ job.status }}
         run: |
           set -o errexit
           # The lookups below pipe `gh` into `head`, and a pipeline reports the status of
@@ -902,7 +903,7 @@ jobs:
             --log dispatcher-watch.log \
             --run-url "$run_url" \
             --drill "${{ inputs.simulate_dispatcher }}" \
-            --job-status "${{ job.status }}" \
+            --job-status "$JOB_STATUS" \
             --body dispatcher-issue.md \
             --comment dispatcher-issue-comment.md \
             --cleanup dispatcher-issue-cleanup.md)
