@@ -52,26 +52,26 @@ test("a missing secret throws the message that names the fix, before any request
   assert.equal(fetchImpl.calls.length, 0);
 });
 
-test("a 401 names the expired token or the missing Actions permission", async () => {
+test("a 401 names the possible token problems", async () => {
   const fetchImpl = answers(401, '{"message":"Bad credentials"}');
   await assert.rejects(
     scheduled({ GITHUB_DISPATCH_TOKEN: TOKEN }, fetchImpl),
     (error) =>
       error.message ===
       "could not dispatch main-health-audit.yml on main: GitHub answered 401, " +
-        'the token is expired or lacks Actions: write: {"message":"Bad credentials"}'
+        'the token may be expired or lack Actions: write: {"message":"Bad credentials"}'
   );
   assert.equal(fetchImpl.calls.length, 1);
 });
 
-test("a 403 names the expired token or the missing Actions permission", async () => {
+test("a 403 names the possible token problems", async () => {
   const fetchImpl = answers(403, '{"message":"Resource not accessible by personal access token"}');
   await assert.rejects(
     scheduled({ GITHUB_DISPATCH_TOKEN: TOKEN }, fetchImpl),
     (error) =>
       error.message ===
       "could not dispatch main-health-audit.yml on main: GitHub answered 403, " +
-        'the token is expired or lacks Actions: write: ' +
+        'the token may be expired or lack Actions: write: ' +
         '{"message":"Resource not accessible by personal access token"}'
   );
   assert.equal(fetchImpl.calls.length, 1);
