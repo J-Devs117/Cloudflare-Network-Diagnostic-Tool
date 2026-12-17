@@ -97,8 +97,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
   pass when `Pin review` ran its pin check and passed on that pull request's head and
   current base, so a rollback that removes a bad pin can merge and refresh `main`.
   `ci.yml` passes the head, base and pull request number, `pin-review.yml` records the
-  base in a step name and counts changed and deleted workflows without a diff filter,
-  and Validate waits for a bounded time while an in-flight review finishes. It reads
+  base and pull request number in a step name and counts changed and deleted workflows
+  without a diff filter, and Validate waits for a bounded time while an in-flight review
+  finishes. It reads
   only that pull request's newest review, trusts the pin check only when both
   `.github/workflows/pin-review.yml` and `Tools/check-pins.py` are identical at the pull
   request base and head so a pull request that changes Pin review or its checker gets no

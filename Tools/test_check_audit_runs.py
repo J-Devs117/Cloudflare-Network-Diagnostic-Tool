@@ -5019,6 +5019,31 @@ class Rollback(unittest.TestCase):
         self.assertIn("4 of 5 audit(s) fresh, 1 stale", out)
         self.assertIn("FAIL: pin-audit.yml last succeeded 40.0h ago", err)
 
+    def test_an_unreadable_later_tip_read_refuses_an_accepted_exemption(self):
+        tips = iter([self.BASE, None])
+        fallback = replies(
+            healthy(
+                **{
+                    "pin-audit.yml": (answer(40), None),
+                    "pin-review.yml/runs?head_sha": (self.review(), None),
+                    "actions/runs/1/jobs": (self.jobs("success"), None),
+                }
+            )
+        )
+
+        def request(url, token=None):
+            if "commits?sha=main" in url:
+                tip = next(tips)
+                if tip is None:
+                    return None, "api.github.com answered HTTP 500"
+                return commits((tip, 1.0)), None
+            return fallback(url, token)
+
+        status, out, err = run_main(request=request, environ=self.pr())
+        self.assertEqual(status, 1)
+        self.assertNotIn("pin check passed", out)
+        self.assertIn("FAIL: pin-audit.yml last succeeded 40.0h ago", err)
+
     def test_another_pull_requests_newer_review_does_not_hide_this_one(self):
         other = {
             "id": 2,

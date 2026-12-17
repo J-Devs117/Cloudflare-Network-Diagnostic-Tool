@@ -3108,7 +3108,7 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             tip = again
         if rollback is not None:
             base, stale_message, passed_message = rollback
-            if tip is not None and tip["sha"] != base:
+            if tip is None or tip["sha"] != base:
                 stale += 1
                 say(f"FAIL: {stale_message}", problem=True)
             else:
