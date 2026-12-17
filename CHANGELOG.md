@@ -201,11 +201,21 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
-- `installers/cli.js status` now accepts a Python-owned install written by a PowerShell
-  installer instead of warning that the configs do not select the Node server, and
-  `Tools/check-installers.py` changes each config file on its own to hold both reads.
+- `installers/cli.js status` and `start` read the same config entry, so `start` runs
+  the server status checked, including Python-owned installs written by a PowerShell
+  installer, passes a config `env` entry to that server, and status rejects a
+  directory, non-executable file or missing launcher. Status accepts any absolute
+  executable recorded in the configs, including a different supported Node for a flat
+  install; on Windows a launcher file needs an .exe or .com extension.
+  `Tools/check-installers.py` checks the Python floor guard at the start of `main()`
+  with its refusal body and a negative control, and skips source policy checks in
+  `--installers-root` archive verification; packs older than 1.0.2 use their
+  single-config CLI contract and may print one startup log line before JSON-RPC
+  replies, so an intact older pack can still be verified.
+  `Tools/check-installers.ps1` skips the old-Node refusal in that mode too.
   The PowerShell installers check a `PATH` candidate's Authenticode signature before
-  probing it, and the macOS `installers` checkout sets `persist-credentials: false`.
+  probing it and say so in their refusal messages and docs, and the macOS `installers`
+  checkout sets `persist-credentials: false`.
 - `export_results` with `format: json` now renders numbers in Python the way Node's
   `JSON.stringify` does: `1.0` is `1`, `1e16` is `10000000000000000`, and nested values
   use the same rendering. Object keys use JavaScript property order and a number outside

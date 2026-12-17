@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -127,16 +128,27 @@ Commands:
     ) {
       throw new Error(`${path.basename(file)} has no server entry`);
     }
-    return { command: entry.command, args: entry.args };
+    const env = entry.env;
+    if (
+      env !== undefined &&
+      (env === null ||
+        typeof env !== 'object' ||
+        Array.isArray(env) ||
+        !Object.values(env).every((value) => typeof value === 'string'))
+    ) {
+      throw new Error(`${path.basename(file)} has an invalid env entry`);
+    }
+    return env === undefined
+      ? { command: entry.command, args: entry.args }
+      : { command: entry.command, args: entry.args, env };
   }
 
-  checkInstallation() {
+  readInstallation() {
     const serverConfig = path.join(this.configDir, 'mcp-server.json');
     const clientConfig = path.join(this.configDir, 'mcp-client.json');
     const missing = [serverConfig, clientConfig].filter((file) => !fs.existsSync(file));
     if (missing.length > 0) {
-      this.warning(`Installation appears incomplete; run \`cloudflare-mcp install\` (missing ${missing.join(', ')})`);
-      return false;
+      return { error: `Installation appears incomplete; run \`cloudflare-mcp install\` (missing ${missing.join(', ')})` };
     }
 
     let server;
@@ -145,12 +157,10 @@ Commands:
       server = this.readConfigEntry(serverConfig);
       client = this.readConfigEntry(clientConfig);
     } catch (error) {
-      this.warning(`Cannot read the config files: ${error.message}`);
-      return false;
+      return { error: `Cannot read the config files: ${error.message}` };
     }
-    if (JSON.stringify(server) !== JSON.stringify(client)) {
-      this.warning('The two config files name different servers; run `cloudflare-mcp install` again');
-      return false;
+    if (!isDeepStrictEqual(server, client)) {
+      return { error: 'The two config files name different servers; run `cloudflare-mcp install` again' };
     }
 
     const samePath = (left, right) => {
@@ -158,30 +168,60 @@ Commands:
       const b = path.normalize(right);
       return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
     };
-    // The CLI writes the flat Node server, while the unified installers write
-    // server/node and server/python. The Python installers write server/index.py or
-    // server/python/index.py, and their configs select Python rather than this Node
-    // process, so accept any absolute command that exists for those entries.
+    const isFile = (candidate) => {
+      try {
+        return fs.statSync(candidate).isFile();
+      } catch {
+        return false;
+      }
+    };
+    const isExecutable = (candidate) => {
+      if (!path.isAbsolute(candidate) || !isFile(candidate)) return false;
+      if (process.platform === 'win32') {
+        // spawn() without a shell can only run .exe and .com directly; a .cmd or .bat
+        // file, or a plain text file, must fail here and not at spawn time.
+        return ['.exe', '.com'].includes(path.extname(candidate).toLowerCase());
+      }
+      try {
+        fs.accessSync(candidate, fs.constants.X_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    // Status and start read the same entry. The CLI writes the flat Node server, while
+    // the unified installers write server/node/index.js or server/python/index.py, and
+    // the Python installers write server/index.py or server/python/index.py. Any
+    // absolute executable recorded in the configs can launch a selected file; status
+    // must not require the Node process running it, and a directory or a file Windows
+    // cannot run is not launchable.
     const installedServers = [
-      { file: path.join(this.serverDir, 'index.js'), command: process.execPath },
-      { file: path.join(this.serverDir, 'node', 'index.js') },
-      { file: path.join(this.serverDir, 'index.py') },
-      { file: path.join(this.serverDir, 'python', 'index.py') },
+      path.join(this.serverDir, 'index.js'),
+      path.join(this.serverDir, 'node', 'index.js'),
+      path.join(this.serverDir, 'index.py'),
+      path.join(this.serverDir, 'python', 'index.py'),
     ];
     const selectsServer = (entry) => {
       if (entry.args.length !== 1) return false;
-      const installed = installedServers.find((candidate) => samePath(entry.args[0], candidate.file));
-      if (!installed || !fs.existsSync(installed.file)) return false;
-      if (installed.command) return samePath(entry.command, installed.command);
-      return path.isAbsolute(entry.command) && fs.existsSync(entry.command);
+      const installedFile = entry.args[0];
+      if (!installedServers.some((candidate) => samePath(installedFile, candidate))) return false;
+      if (!isFile(installedFile)) return false;
+      return isExecutable(entry.command);
     };
     for (const [file, entry] of [[serverConfig, server], [clientConfig, client]]) {
       if (!selectsServer(entry)) {
-        this.warning(`${path.basename(file)} does not select an installed server; run \`cloudflare-mcp install\` again`);
-        return false;
+        return { error: `${path.basename(file)} does not select an installed server; run \`cloudflare-mcp install\` again` };
       }
     }
+    return { entry: server };
+  }
 
+  checkInstallation() {
+    const installation = this.readInstallation();
+    if (installation.error) {
+      this.warning(installation.error);
+      return false;
+    }
     this.log(`Install folder: ${this.installDir}`);
     this.log('Installation is complete');
     return true;
@@ -191,14 +231,18 @@ Commands:
     // The child inherits stdout and speaks JSON-RPC on it, so every line this process
     // prints from here on would reach the MCP client as a malformed message.
     this.out = console.error;
-    const serverFile = path.join(this.serverDir, 'index.js');
-    if (!fs.existsSync(serverFile)) {
-      this.error(`Server file not found: ${serverFile}. Run 'cloudflare-mcp install' first.`);
+    const installation = this.readInstallation();
+    if (installation.error) {
+      this.error(installation.error);
       return;
     }
 
+    const { command, args, env } = installation.entry;
     this.log('Starting MCP server (stdio)...');
-    const child = spawn(process.execPath, [serverFile], { stdio: 'inherit' });
+    const child = spawn(command, args, {
+      stdio: 'inherit',
+      env: env ? { ...process.env, ...env } : process.env,
+    });
     child.once('error', (error) => {
       this.error(`Unable to start MCP server: ${error.message}`);
     });

@@ -18,12 +18,16 @@ a fake 3.7 first on `PATH` holds that, so an old interpreter cannot block a work
 Node install or leave a config for a server that will not start.
 
 `installers/install-mcp-server.py` runs on Python alone, so it has no other runtime to
-fall back to: its own source must test the 3.8 floor before it does any work, and this
-check reads that source to hold the comparison and the message in place. `installers/cli.js`
+fall back to: its own source must open `main()` with a 3.8 floor guard that prints
+FLOOR_MESSAGE to stderr and returns non-zero before it does any work, and this check reads
+that source to hold the comparison, refusal body and message in place. `installers/cli.js`
 likewise runs on Node alone: its source must test the 18 floor, a pass with a version
 preload standing in for Node.js 16 holds the refusal, and `status` must verify that both
 configs name one installed server. `status` accepts the server layouts the other
-installers write, and changing either config file alone must still be refused.
+installers write, and changing either config file alone must still be refused. `status`
+and `start` read the same config entry, so start runs the server that status checked and
+passes the config `env` to it, and a directory, non-executable file or missing file is not
+accepted as a launcher.
 
 The two unified installers must also give the same error when neither runtime is
 found, and that text must name both floors. The shell one named the 3.8 floor while the
@@ -40,9 +44,17 @@ to check the copy inside an extracted release archive instead:
     python3 Tools/check-archive.py dist/v1.0.0/mcp-installer-pack.tar.gz
                                    --extract-to dist/pack
     python3 Tools/check-installers.py --installers-root dist/pack
+
+With --installers-root the check keeps to the archive contract: it runs each packaged
+installer, checks the configs that installer writes and handshakes the server. Packs older
+than 1.0.2 use the single-config CLI contract they shipped and may print one startup
+log line on stdout before JSON-RPC replies, so an intact older release pack can still be
+verified. The source policy checks, floor refusal passes and CLI status layout checks run
+only against this repository.
 """
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -154,11 +166,13 @@ def check_config(label, path, keys=()):
     handshake(label, launcher, script)
 
 
-def check_cli_start(label, home):
+def check_cli_start(label, home, extra_env=None, allow_startup_log=False):
     """`cli.js start` hands its stdout to the server, so every line on it must be JSON-RPC.
 
-    handshake() skips lines that are not JSON, which is how a log line printed before the
-    server started went unnoticed: a client reads that line as its first message.
+    Packs older than 1.0.2 print one startup log line on stdout before the server starts,
+    so archive mode allows one such line before the first reply. handshake() skips lines
+    that are not JSON, which is how a log line printed before the server started went
+    unnoticed: a client reads that line as its first message.
     """
     completed = subprocess.run(
         [shutil.which("node"), "installers/cli.js", "start"],
@@ -168,6 +182,7 @@ def check_cli_start(label, home):
             "HOME": str(home),
             "USERPROFILE": str(home),
             "APPDATA": str(home),
+            **(extra_env or {}),
         },
         input=SESSION,
         capture_output=True,
@@ -178,19 +193,26 @@ def check_cli_start(label, home):
     if completed.returncode != 0:
         return fail(f"{label}: exited {completed.returncode}: {completed.stderr.strip()[:200]}")
     lines = [line for line in completed.stdout.splitlines() if line.strip()]
-    stray = []
+    replies = 0
+    startup_logs = 0
     for line in lines:
         try:
-            if json.loads(line).get("jsonrpc") == "2.0":
-                continue
-        except (ValueError, AttributeError):
-            pass
-        stray.append(line)
-    if stray:
-        return fail(f"{label}: stdout carried non-JSON-RPC output: {stray[0][:100]!r}")
-    if len(lines) != 3:
-        return fail(f"{label}: expected 3 replies on stdout, got {len(lines)}")
-    print(f"ok {label}: stdout is JSON-RPC only")
+            message = json.loads(line)
+        except ValueError:
+            message = None
+        if isinstance(message, dict) and message.get("jsonrpc") == "2.0":
+            replies += 1
+            continue
+        if allow_startup_log and replies == 0 and startup_logs == 0:
+            startup_logs += 1
+            continue
+        return fail(f"{label}: stdout carried non-JSON-RPC output: {line[:100]!r}")
+    if replies != 3:
+        return fail(f"{label}: expected 3 replies on stdout, got {replies}")
+    if allow_startup_log:
+        print(f"ok {label}: one startup log line is allowed, then JSON-RPC replies on stdout")
+    else:
+        print(f"ok {label}: stdout is JSON-RPC only")
 
 
 def check_agreement(label, config_dir):
@@ -213,7 +235,7 @@ def check_agreement(label, config_dir):
     print(f"ok {label}: both config files name one server")
 
 
-def run_installer(label, command, home, path=None):
+def run_installer(label, command, home, path=None, client_config=True, agreement=True):
     home.mkdir(parents=True, exist_ok=True)
     environment = {**os.environ, "HOME": str(home)}
     if path is not None:
@@ -235,8 +257,10 @@ def run_installer(label, command, home, path=None):
 
     config_dir = home / INSTALL_DIR / "config"
     check_config(f"{label} server config", config_dir / "mcp-server.json")
-    check_config(f"{label} client config", config_dir / "mcp-client.json", CLIENT_ENTRY)
-    check_agreement(label, config_dir)
+    if client_config:
+        check_config(f"{label} client config", config_dir / "mcp-client.json", CLIENT_ENTRY)
+    if agreement:
+        check_agreement(label, config_dir)
     return config_dir
 
 
@@ -324,24 +348,132 @@ def check_cli_node_floor_is_probed(name):
     print(f"ok {name}: it tests the Node.js {NODE_FLOOR} floor before it runs")
 
 
+NEGATIVE_FLOOR_SOURCE = '''\
+PYTHON_FLOOR = (3, 8)
+FLOOR_MESSAGE = "Python 3.8 or newer is required."
+
+def main(argv):
+    args = argv[1:]
+    return install(args)
+
+def install(args):
+    if sys.version_info < PYTHON_FLOOR:
+        print(FLOOR_MESSAGE, file=sys.stderr)
+        return 1
+    return 0
+'''
+
+EMPTY_FLOOR_SOURCE = '''\
+PYTHON_FLOOR = (3, 8)
+FLOOR_MESSAGE = "Python 3.8 or newer is required."
+
+def main(argv):
+    if sys.version_info < PYTHON_FLOOR:
+        pass
+    return install(argv)
+'''
+
+
+def is_nonzero_int(node):
+    return (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, int)
+        and not isinstance(node.value, bool)
+        and node.value != 0
+    )
+
+
+def python_floor_refusal_problem(body):
+    """Why a floor-guard body does not refuse the interpreter, or None."""
+    prints_message = False
+    returns_nonzero = False
+    for statement in body:
+        if isinstance(statement, ast.Return) and is_nonzero_int(statement.value):
+            returns_nonzero = True
+        if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Call):
+            continue
+        call = statement.value
+        if not (isinstance(call.func, ast.Name) and call.func.id == "print"):
+            continue
+        names = {arg.id for arg in call.args if isinstance(arg, ast.Name)}
+        destination = next((kw.value for kw in call.keywords if kw.arg == "file"), None)
+        if (
+            "FLOOR_MESSAGE" in names
+            and isinstance(destination, ast.Attribute)
+            and isinstance(destination.value, ast.Name)
+            and destination.value.id == "sys"
+            and destination.attr == "stderr"
+        ):
+            prints_message = True
+    if not prints_message:
+        return "its floor guard does not print FLOOR_MESSAGE to stderr"
+    if not returns_nonzero:
+        return "its floor guard does not return a non-zero exit code"
+    return None
+
+
+def python_floor_guard_problem(source):
+    """Why `main()` does not open with the Python floor guard, or None."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as error:
+        return f"it does not parse as Python: {error.msg}"
+    main_function = next(
+        (node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main"),
+        None,
+    )
+    if main_function is None:
+        return "it has no main() function"
+    if not main_function.body:
+        return "its main() is empty"
+    guard = main_function.body[0]
+    test = guard.test if isinstance(guard, ast.If) else None
+    compare = test if isinstance(test, ast.Compare) else None
+    left = compare.left if compare is not None else None
+    if (
+        compare is None
+        or not isinstance(left, ast.Attribute)
+        or not isinstance(left.value, ast.Name)
+        or left.value.id != "sys"
+        or left.attr != "version_info"
+        or not any(isinstance(op, ast.Lt) for op in compare.ops)
+        or not any(
+            isinstance(comparator, ast.Name) and comparator.id == "PYTHON_FLOOR"
+            for comparator in compare.comparators
+        )
+    ):
+        return "its main() does not open with a sys.version_info < PYTHON_FLOOR guard"
+    return python_floor_refusal_problem(guard.body)
+
+
 def check_python_floor_is_probed(name):
     """The Python-only installer must test the 3.8 floor before it does any work.
 
     It runs on Python alone, so an old interpreter has nothing to fall back to. The
-    floor is one constant and one comparison, and the message must name the floor, so a
-    removed or reworded check fails here instead of reaching a user.
+    floor is one constant and one comparison at the start of `main()`, followed by a
+    refusal that prints the floor message to stderr and exits non-zero, so an old
+    interpreter cannot reach --help, --version or status. Sources with the guard moved
+    into `install()` and with a guard that only `pass`es are the negative controls.
     """
     path = tree_root / "installers" / name
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        source = path.read_text(encoding="utf-8")
     except OSError as error:
         return fail(f"{name}: cannot read the installer: {error}")
+    lines = source.splitlines()
     if not any("sys.version_info" in line and "PYTHON_FLOOR" in line for line in lines):
         return fail(f"{name}: it runs without testing the Python {PYTHON_FLOOR} floor")
+    problem = python_floor_guard_problem(source)
+    if problem:
+        return fail(f"{name}: {problem}; the floor must be checked before any command runs")
+    if python_floor_guard_problem(NEGATIVE_FLOOR_SOURCE) is None:
+        return fail(f"{name}: the Python floor check accepts a guard moved into install()")
+    if python_floor_guard_problem(EMPTY_FLOOR_SOURCE) is None:
+        return fail(f"{name}: the Python floor check accepts a guard with no refusal body")
     message = next((line for line in lines if line.startswith("FLOOR_MESSAGE")), "")
     if f"Python {PYTHON_FLOOR}" not in message:
         return fail(f"{name}: its floor message does not name Python {PYTHON_FLOOR}")
-    print(f"ok {name}: it tests the Python {PYTHON_FLOOR} floor before it runs")
+    print(f"ok {name}: it tests the Python {PYTHON_FLOOR} floor at the start of main()")
 
 
 def check_no_runtime_message_agrees():
@@ -464,6 +596,16 @@ def check_old_node_is_refused(workdir):
     print(f"ok {label}: it refused the old Node.js and printed the no-runtime error")
 
 
+def archive_cli_is_legacy():
+    """Whether this extracted pack predates the two-config CLI contract of 1.0.2."""
+    try:
+        version = (tree_root / "VERSION").read_text(encoding="utf-8").strip().lstrip("v")
+        parts = tuple(int(part) for part in version.split("."))
+    except (OSError, ValueError):
+        return False
+    return parts < (1, 0, 2)
+
+
 def cli_env(home):
     return {
         **os.environ,
@@ -545,15 +687,18 @@ def check_cli_status(label, home):
         for name, content in original.items():
             (config_dir / name).write_bytes(content)
 
-    def point_somewhere_else(name):
+    def edit_config(name, field, value):
         path = config_dir / name
         data = json.loads(original[name].decode("utf-8"))
         entry = data
         if name == "mcp-client.json":
             for key in CLIENT_ENTRY:
                 entry = entry[key]
-        entry["args"] = [str(home / "not-the-server.js")]
+        entry[field] = value
         path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    def point_somewhere_else(name):
+        edit_config(name, "args", [str(home / "not-the-server.js")])
 
     mismatch = "The two config files name different servers"
     try:
@@ -577,6 +722,42 @@ def check_cli_status(label, home):
         if warning not in completed.stdout + completed.stderr:
             return fail(f"{label}: status did not say {warning!r}")
         print(f"ok {label}: it verifies both configs name the installed server")
+
+        restore()
+        edit_config("mcp-server.json", "env", {"PYTHONUNBUFFERED": "0"})
+        completed = run_cli_status(node, home)
+        if completed.returncode == 0:
+            return fail(f"{label}: status accepted a config env difference")
+        if mismatch not in completed.stdout + completed.stderr:
+            return fail(f"{label}: status did not report the config env mismatch")
+        print(f"ok {label}: a config env difference is refused")
+
+        restore()
+        directory = home / "launcher-directory"
+        directory.mkdir(parents=True, exist_ok=True)
+        for name in CONFIG_FILES:
+            edit_config(name, "command", str(directory))
+        completed = run_cli_status(node, home)
+        if completed.returncode == 0:
+            return fail(f"{label}: status accepted a directory as the launcher")
+        if warning not in completed.stdout + completed.stderr:
+            return fail(f"{label}: status did not refuse a directory launcher with {warning!r}")
+        print(f"ok {label}: a directory launcher is refused")
+
+        restore()
+        # A .cmd file needs a shell on Windows, and this file has no execute bit on POSIX.
+        plain = home / "launcher.cmd"
+        plain.write_text("not a directly runnable launcher\n", encoding="utf-8")
+        if os.name != "nt":
+            plain.chmod(0o644)
+        for name in CONFIG_FILES:
+            edit_config(name, "command", str(plain))
+        completed = run_cli_status(node, home)
+        if completed.returncode == 0:
+            return fail(f"{label}: status accepted a non-executable file as the launcher")
+        if warning not in completed.stdout + completed.stderr:
+            return fail(f"{label}: status did not refuse a non-executable launcher")
+        print(f"ok {label}: a non-executable launcher is refused")
     finally:
         restore()
 
@@ -606,6 +787,17 @@ def check_cli_status_layouts(label, workdir):
         return fail(f"{label}: install exited {install.returncode}")
     config_dir = home / INSTALL_DIR / "config"
     original = {name: (config_dir / name).read_bytes() for name in CONFIG_FILES}
+    def write_layout(command, script):
+        for name in CONFIG_FILES:
+            data = json.loads(original[name].decode("utf-8"))
+            entry = data
+            if name == "mcp-client.json":
+                for key in CLIENT_ENTRY:
+                    entry = entry[key]
+            entry["command"] = command
+            entry["args"] = [str(script)]
+            (config_dir / name).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
     layouts = (
         ("server/node/index.js", node),
         ("server/index.py", sys.executable),
@@ -618,15 +810,7 @@ def check_cli_status_layouts(label, workdir):
         script = home / INSTALL_DIR / layout
         script.parent.mkdir(parents=True, exist_ok=True)
         script.write_text("// installed server\n", encoding="utf-8")
-        for name in CONFIG_FILES:
-            data = json.loads(original[name].decode("utf-8"))
-            entry = data
-            if name == "mcp-client.json":
-                for key in CLIENT_ENTRY:
-                    entry = entry[key]
-            entry["command"] = launcher
-            entry["args"] = [str(script)]
-            (config_dir / name).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        write_layout(launcher, script)
         completed = run_cli_status(node, home)
         if completed.returncode != 0:
             return fail(
@@ -636,6 +820,64 @@ def check_cli_status_layouts(label, workdir):
         if "Install folder:" not in completed.stdout:
             return fail(f"{label}: status did not print the install folder for {layout}")
         print(f"ok {label}: it accepts the {layout} layout")
+
+    # A flat Node install keeps working when status runs under another supported
+    # executable than the Node path recorded in the two configs.
+    flat = home / INSTALL_DIR / "server" / "index.js"
+    write_layout(sys.executable, flat)
+    completed = run_cli_status(node, home)
+    if completed.returncode != 0:
+        return fail(
+            f"{label}: status rejected the configured executable for the flat layout: "
+            f"{(completed.stderr or completed.stdout).strip()[:200]}"
+        )
+    print(f"ok {label}: it accepts the executable recorded in the flat Node configs")
+
+
+def check_cli_start_uses_configured_server(label, workdir):
+    """`cli.js start` must launch the entry the configs select, not a stale flat file."""
+    node = shutil.which("node")
+    if not node:
+        print(f"-- {label}: node is missing, so start cannot be checked")
+        return
+    home = workdir / "cli-start-config"
+    home.mkdir(parents=True, exist_ok=True)
+    completed = subprocess.run(
+        [node, "installers/cli.js", "install"],
+        cwd=tree_root,
+        env=cli_env(home),
+        capture_output=True,
+        encoding="utf-8",
+        text=True,
+        timeout=30,
+    )
+    if completed.returncode != 0:
+        return fail(f"{label}: install exited {completed.returncode}")
+    config_dir = run_installer(
+        f"{label} Python install",
+        [sys.executable, "installers/install-mcp-server.py", "install"],
+        home,
+    )
+    if config_dir is None:
+        return
+    # The Python install selected server/index.py; a stale flat Node server left by the
+    # CLI must not be what `start` launches. Its configs set PYTHONUNBUFFERED=1, and the
+    # check environment sets it to 0, so inheritance alone cannot satisfy the server.
+    server = home / INSTALL_DIR / "server" / "index.py"
+    first_line, separator, rest = server.read_text(encoding="utf-8").partition("\n")
+    server.write_text(
+        first_line
+        + separator
+        + "import os as _env_os\nimport sys as _env_sys\n"
+        + "if _env_os.environ.get('PYTHONUNBUFFERED') != '1':\n"
+        + "    print('config env was not passed to the server', file=_env_sys.stderr)\n"
+        + "    _env_sys.exit(2)\n"
+        + rest,
+        encoding="utf-8",
+    )
+    flat = home / INSTALL_DIR / "server" / "index.js"
+    flat.write_text("throw new Error('stale flat Node server ran');\n", encoding="utf-8")
+    check_cli_start(label, home, extra_env={"PYTHONUNBUFFERED": "0"})
 
 
 def main():
@@ -649,17 +891,28 @@ def main():
     )
     args = parser.parse_args()
 
-    if args.installers_root:
+    archive = args.installers_root is not None
+    if archive:
+        if not args.installers_root.strip():
+            print("FAIL: --installers-root needs a directory", file=sys.stderr)
+            return 1
         tree_root = Path(args.installers_root).resolve()
     if not (tree_root / "installers").is_dir():
         print(f"FAIL: {tree_root} has no installers directory", file=sys.stderr)
         return 1
     print(f"checking installers in {tree_root}")
-    check_no_runtime_message_agrees()
-    check_windows_candidates_are_trusted("install-mcp-unified.ps1", ("Find-Python", "Find-Node"))
-    check_windows_candidates_are_trusted("install-mcp-server.ps1", ("Find-Python",))
-    check_cli_node_floor_is_probed("cli.js")
-    check_python_floor_is_probed("install-mcp-server.py")
+    if not archive:
+        check_no_runtime_message_agrees()
+        check_windows_candidates_are_trusted("install-mcp-unified.ps1", ("Find-Python", "Find-Node"))
+        check_windows_candidates_are_trusted("install-mcp-server.ps1", ("Find-Python",))
+        check_cli_node_floor_is_probed("cli.js")
+        check_python_floor_is_probed("install-mcp-server.py")
+
+    # Packs older than 1.0.2 shipped a CLI that wrote only mcp-server.json and logged on
+    # stdout at start; archive verification checks them against that single-config
+    # contract instead of the current one.
+    legacy_cli = archive and archive_cli_is_legacy()
+    cli_options = {"client_config": False, "agreement": False} if legacy_cli else {}
 
     installers = [
         ("install-mcp-server.sh", ["bash", "installers/install-mcp-server.sh"]),
@@ -673,12 +926,19 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         for label, command in installers:
-            run_installer(label, command, workdir / "alone" / label)
+            options = cli_options if label == "cli.js" else {}
+            run_installer(label, command, workdir / "alone" / label, **options)
 
         if node:
-            check_cli_start("cli.js start", workdir / "alone" / "cli.js")
-            check_cli_status("cli.js status", workdir / "alone" / "cli.js")
-            check_cli_status_layouts("cli.js status with installer layouts", workdir)
+            check_cli_start(
+                "cli.js start",
+                workdir / "alone" / "cli.js",
+                allow_startup_log=legacy_cli,
+            )
+            if not archive:
+                check_cli_status("cli.js status", workdir / "alone" / "cli.js")
+                check_cli_status_layouts("cli.js status with installer layouts", workdir)
+                check_cli_start_uses_configured_server("cli.js start uses the configured server", workdir)
 
         # One folder, one installer after another. The checks run after each install,
         # so an installer that overwrote only one of the two files fails here even
@@ -686,11 +946,13 @@ def main():
         print("installing every installer again into one folder")
         shared = workdir / "shared"
         for label, command in installers:
-            run_installer(f"{label} into a used folder", command, shared)
+            options = cli_options if label == "cli.js" else {}
+            run_installer(f"{label} into a used folder", command, shared, **options)
 
-        check_old_python_falls_back_to_node(workdir)
-        check_old_node_is_refused(workdir)
-        check_old_node_cli_is_refused(workdir)
+        if not archive:
+            check_old_python_falls_back_to_node(workdir)
+            check_old_node_is_refused(workdir)
+            check_old_node_cli_is_refused(workdir)
 
     if failures:
         print(f"{len(failures)} installer check(s) failed", file=sys.stderr)

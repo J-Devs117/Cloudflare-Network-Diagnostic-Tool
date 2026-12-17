@@ -30,7 +30,8 @@ function Test-TrustedExecutable {
 function Find-Python {
     # `python.exe` on a stock Windows PATH is often the Microsoft Store alias, which prints a
     # notice and exits non-zero instead of running Python. Take the first python.exe or
-    # py.exe that really runs Python 3.8 or newer, the version the server needs.
+    # py.exe with a valid Authenticode signature that really runs Python 3.8 or newer, the
+    # version the server needs.
     $ErrorActionPreference = "Continue"
     foreach ($name in @("python.exe", "py.exe")) {
         foreach ($candidate in @(Get-Command $name -All -ErrorAction SilentlyContinue)) {
@@ -53,7 +54,7 @@ if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
 }
 
 $python = Find-Python
-if (-not $python) { throw "Python 3.8 or newer is required but was not found on PATH (the Microsoft Store python.exe alias does not count)." }
+if (-not $python) { throw "Python 3.8 or newer with a valid Authenticode signature is required but was not found on PATH (the Microsoft Store python.exe alias does not count)." }
 
 $InstallDir = [System.IO.Path]::GetFullPath($InstallDir)
 $serverDir = Join-Path $InstallDir "server"

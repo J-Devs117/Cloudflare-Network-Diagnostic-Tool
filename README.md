@@ -12,6 +12,8 @@ those are tracked in [ROADMAP.md](./ROADMAP.md).
 ## Requirements
 
 - Node.js 18+ **or** Python 3.8+ (either runtime is enough)
+- On Windows, a runtime with a valid Authenticode signature (the PowerShell installers
+  skip a candidate whose signature Windows does not report as valid)
 - An MCP-capable client, or `stdio` plus JSON-RPC
 
 Neither server uses third-party packages, so no `npm install` or `pip install` is
@@ -73,7 +75,9 @@ node installers/cli.js start     # runs the installed server on stdio
 ```
 
 On Windows the CLI uses `%APPDATA%\Cloudflare-MCP`, the folder both `.ps1` installers
-write, and not `%USERPROFILE%\.local`.
+write, and not `%USERPROFILE%\.local`. `status` and `start` read the same config entry,
+so `start` launches the installed server the configs select, including a Python server
+written by a `.ps1` installer.
 
 ## Usage
 
