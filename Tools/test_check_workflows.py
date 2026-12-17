@@ -7085,6 +7085,9 @@ class CheckmarxScanRule(unittest.TestCase):
         )
 
     def test_script_cannot_set_a_missing_secret_flag(self):
+        bash = shutil.which("bash")
+        if bash is None:
+            self.skipTest("bash is not installed, so the step cannot be run")
         for secret in check_workflows.CHECKMARX_SECRETS:
             with self.subTest(secret=secret), tempfile.TemporaryDirectory() as tmp:
                 data = self.workflow()
@@ -7096,10 +7099,12 @@ class CheckmarxScanRule(unittest.TestCase):
                     for name in check_workflows.CHECKMARX_SECRETS
                 }
                 env["GITHUB_OUTPUT"] = str(output)
-                subprocess.run(["bash", "-ec", step["run"]], env=env, check=True)
+                # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
+                subprocess.run([bash, "-ec", step["run"]], env=env, check=True)
                 self.assertEqual(output.read_text(encoding="utf-8"), "ready=false\n")
                 step["run"] = f"{flag}=true\n" + step["run"]
-                subprocess.run(["bash", "-ec", step["run"]], env=env, check=True)
+                # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
+                subprocess.run([bash, "-ec", step["run"]], env=env, check=True)
                 self.assertEqual(
                     output.read_text(encoding="utf-8"), "ready=false\nready=true\n"
                 )
