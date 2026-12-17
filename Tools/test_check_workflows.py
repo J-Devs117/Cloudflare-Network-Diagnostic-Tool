@@ -155,11 +155,11 @@ def run_bash(script, *, input="", cwd=None, env=None):
 
     async def communicate():
         process = await asyncio.create_subprocess_exec(
-            bash, "-c", script,
+            os.fsencode(bash), b"-c", script.encode("utf-8"),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            cwd=cwd,
+            cwd=os.fsencode(cwd) if cwd else None,
             env=env,
         )
         stdout, stderr = await process.communicate(input.encode("utf-8"))
@@ -418,7 +418,8 @@ DISPATCH_ISSUE='Audit issue'
                 "needs.verify-windows.result": windows_result,
             }.items():
                 script = script.replace("${{ " + expression + " }}", value)
-            environment = dict(os.environ)
+            environment = {os.fsencode(key): os.fsencode(value)
+                           for key, value in os.environ.items()}
             values = {
                 "GH_REPO": "owner/repo", "RELEASE_TAG": "v1.2.3",
                 "AUDIT_ISSUE": "Verify release: v1.2.3 failed verification",
@@ -444,7 +445,7 @@ DISPATCH_ISSUE='Audit issue'
                 "SUCCESSOR_STATE": successor_state,
             }
             for key, value in values.items():
-                environment[key] = value
+                environment[key.encode("utf-8")] = value.encode("utf-8")
             if fail_journal_patch:
                 (pathlib.Path(directory) / "fail-next-patch").write_text("1", encoding="utf-8")
             return run_bash(fake_gh + script, cwd=directory, env=environment)
@@ -457,14 +458,15 @@ DISPATCH_ISSUE='Audit issue'
                 'served_id="$SERVED"\n'
                 'merge_journal_passes "$EXTRA"\n'
             )
-            environment = dict(os.environ)
+            environment = {os.fsencode(key): os.fsencode(value)
+                           for key, value in os.environ.items()}
             values = {
                 "GH_REPO": "owner/repo", "RELEASE_TAG": "v1.2.3",
                 "VERIFY_STATE": job["env"]["VERIFY_STATE"], "EXTRA": extra,
                 "SERVED": served,
             }
             for key, value in values.items():
-                environment[key] = value
+                environment[key.encode("utf-8")] = value.encode("utf-8")
             return run_bash(script, cwd=directory, env=environment)
 
         assets = asset_id()
