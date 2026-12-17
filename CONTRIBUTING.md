@@ -1242,8 +1242,11 @@ asset pair is suppressed once the served replacement pair has a recorded pass, r
 of run id, while a failure with no asset identity keeps the conservative order comparison.
 Before closing, the closer records the alert as pending reconciliation in the verification
 history; a retry resumes that alert even when it is closed, and clears the pending record
-only after the post-close asset recheck and any required reopen succeed. An inconclusive
-post-close recheck reopens the alert and fails the run so the operator retries. Both
+only after the post-close asset recheck and any required reopen succeed. A failed restore
+keeps the pending record for a later retry, and a closed pending alert with an open
+successor transfers its current failure markers to that successor before the record is
+cleared. An inconclusive post-close recheck reopens the alert and fails the run so the
+operator retries. Both
 steps reject a tag that is not `vMAJOR.MINOR.PATCH`
 before any `gh` call, so a dispatch tag starting with `-` cannot be parsed as an option,
 and both read the served asset hashes through one helper in the shared verification state.

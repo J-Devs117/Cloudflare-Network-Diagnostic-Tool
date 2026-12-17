@@ -423,7 +423,10 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   replaced asset pair is suppressed once the served pair has passed. The closer records the
   alert as pending reconciliation before closing, resumes it on retry even when closed, and
   clears the record only after the post-close asset recheck and any required reopen
-  succeed; an inconclusive recheck reopens the alert and fails the run. Each step
+  succeed; a failed restore keeps the pending record for a later retry, and a closed
+  pending alert with an open successor transfers its current failure markers to that
+  successor before the record is cleared. An inconclusive recheck reopens the alert and
+  fails the run. Each step
   reads the conclusions in `needs.<job>.result` rather than `failure()` and `success()`,
   which report the report job's own status and are green under `always()` — a drill
   against a published tag found the filing step skipped on the run it exists for.

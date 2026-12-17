@@ -644,6 +644,8 @@ VERIFY_RECLASSIFY_COMMAND = r"^[ \t]*refresh_current_failures[ \t]*$"
 VERIFY_REFRESH_PASSES_COMMAND = r"^[ \t]*refresh_covering_passes[ \t]*$"
 VERIFY_OPEN_ALERT = "lookup_open_alert"
 VERIFY_TRANSFER_PASSES = "transfer_alert_passes"
+VERIFY_TRANSFER_FAILURES = "transfer_alert_failures"
+VERIFY_NO_SUCCESSOR = 'if [ -n "$successor" ] && [ "$successor" != "$number" ]; then'
 VERIFY_RESTORE_PENDING = "restore_pending_alert"
 VERIFY_PENDING_NUMBER = "pending_reconcile_number"
 VERIFY_RECORD_PENDING = "record_pending_reconcile"
@@ -1853,6 +1855,73 @@ def command_count(script, command):
         for line in script.splitlines()
         if command in line and not line.lstrip().startswith("#")
     )
+
+
+def shell_function_body(script, name):
+    """The body of a shell function `name() { ... }`, or None when it is absent."""
+    match = re.search(
+        r"(?m)^[ \t]*" + re.escape(name) + r"\(\)[ \t]*\{[ \t]*\n(.*?)\n[ \t]*\}[ \t]*$",
+        script,
+        re.DOTALL,
+    )
+    return match.group(1) if match else None
+
+
+def has_failing_command(body, command):
+    """Whether a non-comment line runs `command` and returns on its failure."""
+    return any(
+        command in line and "|| return 1" in line
+        for line in body.splitlines()
+        if not line.lstrip().startswith("#")
+    )
+
+
+def branch_tail(script, marker):
+    """The elif/else branches of the if whose header is `marker`, up to its fi, or None.
+
+    `branch_body` returns only the first branch; this returns everything after it, so a
+    rule can require a command to sit only in the branches reached when the guard is false.
+    """
+    at = script.find(marker)
+    if at < 0:
+        return None
+    start = script.rfind("\n", 0, at) + 1
+    rest = script[start:]
+    lines = rest.splitlines(keepends=True)
+    if not lines:
+        return None
+    indent = lines[0][: len(lines[0]) - len(lines[0].lstrip())]
+    depth = 0
+    tail_at = None
+    offset = 0
+    for line in lines:
+        stripped = line.lstrip()
+        if re.match(r"if\b", stripped):
+            depth += 1
+        elif re.match(r"fi\b", stripped):
+            depth -= 1
+            if depth == 0:
+                if tail_at is None:
+                    return None
+                return rest[tail_at:offset]
+        elif depth == 1 and line.startswith(indent) and re.match(r"(?:elif|else)\b", stripped):
+            if tail_at is None:
+                tail_at = offset
+        offset += len(line)
+    return None
+
+
+def successor_controls_reopen(branch):
+    """Whether every reopen in the branch sits after the no-open-successor guard."""
+    if VERIFY_NO_SUCCESSOR not in branch:
+        return False
+    before = branch[: branch.find(VERIFY_NO_SUCCESSOR)]
+    if VERIFY_OPEN_ALERT not in before:
+        return False
+    tail = branch_tail(branch, VERIFY_NO_SUCCESSOR)
+    reopens = command_count(branch, "gh issue reopen")
+    guarded = command_count(tail, "gh issue reopen") if tail else 0
+    return tail is not None and reopens > 0 and guarded == reopens
 
 
 def branch_else_bodies(script, marker):
@@ -3685,6 +3754,7 @@ def check_verify_report(label, data):
         (VERIFY_RECLASSIFY + "() {", "has no refreshed failure-currency helper"),
         (VERIFY_TRANSFER_PASSES + "() {", "has no fallback-pass transfer helper"),
         (VERIFY_OPEN_ALERT + "() {", "has no open-alert lookup helper"),
+        (VERIFY_TRANSFER_FAILURES + "() {", "has no failure-marker transfer helper"),
         (VERIFY_RESTORE_PENDING + "() {", "has no pending-alert restore helper"),
         ("latest_matching_pass_run", "does not read the run id of a matching pass"),
         (VERIFY_PENDING_NUMBER + "() {", "has no pending-reconciliation lookup"),
@@ -3757,6 +3827,26 @@ def check_verify_report(label, data):
             f"{label}: the closer does not restore a pending alert before exiting over "
             "a failed download"
         )
+    restore_body = shell_function_body(state_script, VERIFY_RESTORE_PENDING)
+    if restore_body is None:
+        return fail(f"{label}: the shared pending-alert restore helper has no body")
+    if not has_failing_command(restore_body, 'state=$(gh issue view "$pending_number"'):
+        return fail(
+            f"{label}: the pending-alert restore helper does not return when the "
+            "alert's state cannot be read, so it can clear the pending record with the "
+            "alert still closed"
+        )
+    if not has_failing_command(restore_body, 'gh issue reopen "$pending_number"'):
+        return fail(
+            f"{label}: the pending-alert restore helper does not return when the "
+            "alert cannot be reopened, so it can clear the pending record with the "
+            "alert still closed"
+        )
+    if not has_failing_command(restore_body, VERIFY_CLEAR_PENDING):
+        return fail(
+            f"{label}: the pending-alert restore helper clears the pending record "
+            "without returning when that update fails"
+        )
     if (
         'result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS"' not in closed
         or 'result_marker pass windows "$VERIFY_WINDOWS_ORDER" "$VERIFY_WINDOWS_ASSETS"' not in closed
@@ -3785,6 +3875,26 @@ def check_verify_report(label, data):
         return fail(
             f"{label}: the shared alert reconciliation does not transfer fallback pass "
             "markers into the journal before closing an alert"
+        )
+    pending_branch = branch_body(before, VERIFY_NEWER_FAILURE) or ""
+    pending_transfer = branch_body(pending_branch, VERIFY_NO_SUCCESSOR) or ""
+    if (
+        VERIFY_TRANSFER_FAILURES not in pending_transfer
+        or "|| return 1" not in pending_transfer.split(VERIFY_TRANSFER_FAILURES, 1)[1].splitlines()[0]
+    ):
+        return fail(
+            f"{label}: the shared alert reconciliation does not transfer a pending "
+            "alert's current failure markers to an open successor before clearing the "
+            "pending record"
+        )
+    if not (
+        0
+        <= pending_branch.find(VERIFY_TRANSFER_FAILURES)
+        < pending_branch.find(VERIFY_CLEAR_PENDING)
+    ):
+        return fail(
+            f"{label}: the shared alert reconciliation clears a pending record before "
+            "transferring its current failure markers to an open successor"
         )
     if VERIFY_CLEAR_PENDING not in after:
         return fail(
@@ -3820,6 +3930,11 @@ def check_verify_report(label, data):
             f"{label}: the shared alert reconciliation does not check for an open "
             "successor before reopening a closed alert"
         )
+    if not successor_controls_reopen(inner):
+        return fail(
+            f"{label}: the shared alert reconciliation does not condition reopening "
+            "on there being no distinct open successor"
+        )
     changed = branch_body(after, VERIFY_ASSETS_CHANGED) or ""
     if VERIFY_ISSUE_STATE not in changed or VERIFY_CLOSED not in changed or "gh issue reopen" not in changed:
         return fail(
@@ -3830,6 +3945,11 @@ def check_verify_report(label, data):
         return fail(
             f"{label}: the shared alert reconciliation does not check for an open "
             "successor before restoring a closed alert after a changed asset read"
+        )
+    if not successor_controls_reopen(changed):
+        return fail(
+            f"{label}: the shared alert reconciliation does not condition restoring a "
+            "closed alert on there being no distinct open successor"
         )
 
     # The drill is what makes the two steps above reachable on GitHub at all, since the
@@ -3935,6 +4055,25 @@ def check_verify_report(label, data):
         "assets and the digest the served archive diverges at, and drills both report "
         "steps on demand"
     )
+
+
+GROUP_EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
+GROUP_LITERAL = re.compile(r"^\s*'((?:[^']|'')*)'\s*$")
+
+
+def resolve_literal_group(value):
+    """Replace `${{ 'literal' }}` segments in a concurrency group with the literal text.
+
+    GitHub evaluates both spellings to the same group name, so comparing the raw strings
+    would miss a job that joins the workflow's group through a quoted expression.
+    """
+    def replace(match):
+        literal = GROUP_LITERAL.match(match.group(1))
+        if not literal:
+            return match.group(0)
+        return literal.group(1).replace("''", "'")
+
+    return GROUP_EXPRESSION.sub(replace, value)
 
 
 def check_concurrency(label, data):
@@ -6425,6 +6564,28 @@ past 65,536 characters is refused with a 422 that files nothing.
         shared_group = None
         top_level = data.get("concurrency")
         top_group = top_level.get("group") if isinstance(top_level, dict) else top_level
+        if isinstance(top_group, str) and top_group.strip():
+            effective_top = resolve_literal_group(top_group)
+            if "github.run_id" not in effective_top:
+                if isinstance(top_level, str):
+                    fail(
+                        f"{label}: workflow concurrency group {top_level!r} can be "
+                        "shared across runs but has no `queue: max`, so a later run "
+                        "replaces a pending audit and its failure is never reported"
+                    )
+                else:
+                    if top_level.get("cancel-in-progress"):
+                        fail(
+                            f"{label}: workflow concurrency group {top_group!r} cancels "
+                            "a running audit, so a failing run can be stopped before it "
+                            "reports"
+                        )
+                    if top_level.get("queue") != "max":
+                        fail(
+                            f"{label}: workflow concurrency group {top_group!r} can be "
+                            "shared across runs but has no `queue: max`, so a later run "
+                            "replaces a pending audit and its failure is never reported"
+                        )
         for job_name, role in scoped:
             scoped_job = jobs.get(job_name)
             if not isinstance(scoped_job, dict):
@@ -6432,17 +6593,25 @@ past 65,536 characters is refused with a 422 that files nothing.
             elif "concurrency" in scoped_job:
                 serial = scoped_job.get("concurrency")
                 job_group = serial.get("group") if isinstance(serial, dict) else serial
-                if (
-                    isinstance(job_group, str)
-                    and isinstance(top_group, str)
-                    and job_group.strip().casefold() == top_group.strip().casefold()
-                ):
-                    fail(
-                        f"{label}: {role} declares job concurrency group {job_group!r} "
-                        f"matching the workflow's {top_group!r}, so the job shares the "
-                        "workflow's group and can block or cancel its own run"
-                    )
-                    break
+                if isinstance(job_group, str) and isinstance(top_group, str):
+                    effective_job = resolve_literal_group(job_group).strip().casefold()
+                    effective_top = resolve_literal_group(top_group).strip().casefold()
+                    if "${{" not in effective_job and "${{" in effective_top:
+                        if "github.run_id" not in effective_top:
+                            fail(
+                                f"{label}: {role} declares job concurrency group "
+                                f"{job_group!r}, and the workflow group {top_group!r} "
+                                "contains an expression the validator cannot resolve, "
+                                "so it cannot show the job does not share that group"
+                            )
+                            break
+                    elif effective_job == effective_top:
+                        fail(
+                            f"{label}: {role} declares job concurrency group {job_group!r} "
+                            f"matching the workflow's {top_group!r}, so the job shares the "
+                            "workflow's group and can block or cancel its own run"
+                        )
+                        break
             else:
                 serial = top_level
             group = serial.get("group") if isinstance(serial, dict) else None

@@ -543,6 +543,27 @@ jobs:
           merge_journal_passes "$markers"
         }
 
+        transfer_alert_failures() {
+          local target=$1 markers
+          [ -n "$alert_results" ] || return 0
+          markers=$(printf '%s\n' "$alert_results" | awk -v tag="tag=$tag_key" -v linux="$linux_failure" -v windows="$windows_failure" '
+            /^<!-- / && $1 == "<!--" && $2 == "verify-release" && $3 == "result=failure" &&
+            $4 == tag && $NF == "-->" {
+              platform=""; order=""
+              for (i = 1; i <= NF; i++) {
+                if ($i ~ /^platform=/) { platform=$i; sub(/^platform=/, "", platform) }
+                if ($i ~ /^order=/) { order=$i; sub(/^order=/, "", order) }
+              }
+              if ((platform == "linux" && linux != "" && order == linux) ||
+                  (platform == "windows" && windows != "" && order == windows) ||
+                  (platform == "" && order != "" && (order == linux || order == windows))) {
+                if (!seen[$0]++) print $0
+              }
+            }')
+          [ -n "$markers" ] || return 0
+          gh issue comment "$target" --body "$markers" || return 1
+        }
+
         failure_order_is_current() {
           local order=$1 assets=$2 run=$3 pass_order=$4 pass_run=$5
           if [ -z "$order" ]; then
@@ -662,16 +683,16 @@ jobs:
           local pending_number state successor
           pending_number=$(pending_reconcile_number)
           [ -n "$pending_number" ] || return 0
-          state=$(gh issue view "$pending_number" --json state --jq '.state')
+          state=$(gh issue view "$pending_number" --json state --jq '.state') || return 1
           if [ "$state" = 'CLOSED' ]; then
             successor=$(lookup_open_alert) || return 1
             if [ -n "$successor" ] && [ "$successor" != "$pending_number" ]; then
               printf 'Open alert #%s already covers %s; leaving issue #%s closed.\n' "$successor" "$RELEASE_TAG" "$pending_number"
             else
-              gh issue reopen "$pending_number" --comment "The served assets for $RELEASE_TAG could not be downloaded to confirm that closing this alert is still warranted, so it stays open."
+              gh issue reopen "$pending_number" --comment "The served assets for $RELEASE_TAG could not be downloaded to confirm that closing this alert is still warranted, so it stays open." || return 1
             fi
           fi
-          clear_pending_reconcile
+          clear_pending_reconcile || return 1
         }
 
         recheck_served_assets_for_report() {
@@ -715,16 +736,17 @@ jobs:
             issue_has_current_failure
             if failure_is_current; then
               if [ "$was_pending" = true ]; then
-                state=$(gh issue view "$number" --json state --jq '.state')
+                state=$(gh issue view "$number" --json state --jq '.state') || return 1
                 if [ "$state" = 'CLOSED' ]; then
                   successor=$(lookup_open_alert) || return 1
                   if [ -n "$successor" ] && [ "$successor" != "$number" ]; then
-                    printf 'Open alert #%s already covers %s; leaving issue #%s closed.\n' "$successor" "$RELEASE_TAG" "$number"
+                    transfer_alert_failures "$successor" || return 1
+                    printf 'Open alert #%s already covers %s; transferred the current failure markers from issue #%s.\n' "$successor" "$RELEASE_TAG" "$number"
                   else
-                    gh issue reopen "$number" --comment "A newer verification failure for $RELEASE_TAG keeps this issue open."
+                    gh issue reopen "$number" --comment "A newer verification failure for $RELEASE_TAG keeps this issue open." || return 1
                   fi
                 fi
-                clear_pending_reconcile
+                clear_pending_reconcile || return 1
                 resolved_pending=true
               fi
               printf 'A newer verification failure for %s keeps issue #%s open.\n' "$RELEASE_TAG" "$number"
@@ -746,25 +768,25 @@ jobs:
               fi
               issue_has_current_failure
               if failure_is_current; then
-                state=$(gh issue view "$number" --json state --jq '.state')
+                state=$(gh issue view "$number" --json state --jq '.state') || return 1
                 if [ "$state" = 'CLOSED' ]; then
                   successor=$(lookup_open_alert) || return 1
                   if [ -n "$successor" ] && [ "$successor" != "$number" ]; then
                     printf 'Open alert #%s already covers %s; leaving issue #%s closed.\n' "$successor" "$RELEASE_TAG" "$number"
                   else
-                    gh issue reopen "$number" --comment "A newer verification failure for $RELEASE_TAG keeps this issue open."
+                    gh issue reopen "$number" --comment "A newer verification failure for $RELEASE_TAG keeps this issue open." || return 1
                   fi
                 fi
               elif [ "$assets_changed" = true ]; then
-                state=$(gh issue view "$number" --json state --jq '.state')
+                state=$(gh issue view "$number" --json state --jq '.state') || return 1
                 if [ "$state" = 'CLOSED' ]; then
                   successor=$(lookup_open_alert) || return 1
                   if [ -n "$successor" ] && [ "$successor" != "$number" ]; then
                     printf 'Open alert #%s already covers %s; leaving issue #%s closed.\n' "$successor" "$RELEASE_TAG" "$number"
                   elif [ "$recheck_status" = 2 ]; then
-                    gh issue reopen "$number" --comment "The served assets for $RELEASE_TAG could not be re-checked after verification closed this alert, so it stays open."
+                    gh issue reopen "$number" --comment "The served assets for $RELEASE_TAG could not be re-checked after verification closed this alert, so it stays open." || return 1
                   else
-                    gh issue reopen "$number" --comment "The served assets for $RELEASE_TAG changed after verification closed this alert, so it stays open."
+                    gh issue reopen "$number" --comment "The served assets for $RELEASE_TAG changed after verification closed this alert, so it stays open." || return 1
                   fi
                 fi
               fi
@@ -772,7 +794,7 @@ jobs:
                 printf '::error::could not re-check the served assets for %s after closing issue #%s; the recheck is inconclusive, so the alert was restored and this run must be retried\n' "$RELEASE_TAG" "$number" >&2
                 return 2
               fi
-              clear_pending_reconcile
+              clear_pending_reconcile || return 1
               if [ "$was_pending" = true ]; then
                 resolved_pending=true
               fi
@@ -812,7 +834,7 @@ jobs:
           export archive actual history_unknown unjudged_failure served_id marker run_url
           export covering_linux_pass covering_windows_pass covering_linux_pass_run covering_windows_pass_run
           export linux_failure windows_failure linux_failure_assets windows_failure_assets current_failure
-          export journal_body journal_number journal_state tag_key
+          export journal_body journal_number journal_state tag_key ignore_passes
           # The issue lookup below pipes `gh` into `head`, and a pipeline reports the status
           # of its last command: without pipefail a failed lookup reads as "no issue", so
           # this step would file a second issue instead of commenting on the open one.
