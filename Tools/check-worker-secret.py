@@ -16,8 +16,8 @@ to the same binding whatever its spelling or suffix, quoted or not, and even whe
 backslash continues the command onto the next line. A command that writes another name is
 a finding even when that name is not credential-shaped. The error line is derived from
 the code's own `throw`, not written here: its first clause is the sentence a log row
-carries, and the README has to quote that sentence, so a reworded throw fails here rather
-than leaving a reader searching for a line nothing prints.
+carries, and each documented quote of it is checked on its own, so a reworded quote fails
+here even when another quote is correct.
 
 Two runbook notes also give the name by hand: `docs/Workers-Builds.md` and its
 `.artifact.md` twin. They are dated readings rather than instructions, but a reader takes
@@ -78,6 +78,10 @@ PUT_NAME = re.compile(
     r"""\bwrangler\s+secret\s+put\s+"""
     r"""(?P<name>"[^"\n]*"|'[^'\n]*'|[^\s`"'<>),;.:]+)"""
 )
+# An inline code span, which is how the README quotes a log line.
+INLINE_CODE = re.compile(r"`([^`\n]+)`")
+# A shell command is not an error quote even when it names the secret.
+COMMAND = re.compile(r"^\s*(?:npx\s+)?wrangler\b")
 
 
 def binding_name(code_text):
@@ -113,6 +117,22 @@ def put_names(line):
             name = name[1:-1]
         names.add(name)
     return names
+
+
+def error_quotes(line, binding, tail):
+    """Every inline code quote that quotes the thrown error line."""
+    quotes = []
+    name = re.compile(
+        r"(?<![A-Za-z0-9_$])" + re.escape(binding) + r"(?![A-Za-z0-9_$])"
+    )
+    for found in INLINE_CODE.finditer(line):
+        quote = found.group(1).strip()
+        names_secret = name.search(quote) is not None
+        if names_secret and quote != binding and not COMMAND.match(quote):
+            quotes.append(quote)
+        elif tail and tail in quote:
+            quotes.append(quote)
+    return quotes
 
 
 def logical_lines(lines):
@@ -169,25 +189,45 @@ def check(code_text, readme_text, docs=()):
     clause = message.split(":", 1)[0].strip()
     tail = clause[len(binding):].strip() if clause.startswith(binding) else ""
     findings = []
+    quoted_error = False
     numbered = list(enumerate(readme_text.splitlines(), 1))
     for index, line in logical_lines(numbered):
         observed = names_on(line) | put_names(line)
         wrong = sorted(name for name in observed if name != binding)
+        quotes = error_quotes(line, binding, tail)
+        if quotes:
+            quoted_error = True
         if wrong:
             findings.append(
                 f"{README_NAME}:{index} names the secret {', '.join(wrong)}, but "
                 f"{CODE_NAME} reads {binding}"
             )
-        elif tail and tail in line and clause not in line:
-            # A quote of the sentence without the name leaves a reader nothing to
-            # search the logs for.
+            continue
+        stale = []
+        for quote in quotes:
+            if quote == clause or quote.startswith(clause + ":"):
+                continue
+            if quote not in stale:
+                stale.append(quote)
+        if stale:
+            # Each documented quote stands on its own: a correct quote elsewhere in the
+            # README cannot hide a reworded or partial one.
+            for quote in stale:
+                findings.append(
+                    f"{README_NAME}:{index} quotes {quote!r} without {clause!r}, the "
+                    f"line {CODE_NAME} throws"
+                )
+        elif not quotes and tail and tail in line and clause not in line:
+            quoted_error = True
             findings.append(
                 f"{README_NAME}:{index} quotes {tail!r} but not {clause!r}, the line "
                 f"{CODE_NAME} throws"
             )
-    # One copy of the sentence is enough for a reader to find it, and a line that quotes
-    # part of it has its own finding above.
-    if not any((tail or clause) in line for line in readme_text.splitlines()):
+    # With no quote at all, the reader has nothing to search the logs for. A stale quote
+    # already has its own finding above.
+    if not quoted_error and not any(
+        (tail or clause) in line for line in readme_text.splitlines()
+    ):
         findings.append(
             f"{README_NAME} quotes no {clause!r} line: that line is what a reader "
             "searches the logs for when every cron fails"
