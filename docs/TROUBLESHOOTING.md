@@ -115,8 +115,9 @@ A tool that completes but fails returns a normal result with
 
 - `results` must be a JSON object — arrays produce `-32602`.
 - `format` must be `json` or `csv`.
-- Very large inputs produce a very large single response frame; there is no output
-  size limit.
+- The formatted output is capped at 1 MiB (1,048,576 UTF-8 bytes) in both servers; a
+  larger export returns `-32602` with `export output exceeded 1 MiB limit`. Nothing is
+  written to disk.
 
 ## Logging
 
@@ -146,10 +147,11 @@ A tool that completes but fails returns a normal result with
 
 | Behaviour | Node | Python |
 |---|---|---|
-| `format: json` holding a float | `JSON.stringify`, so `1.0` renders as `1` | `json.dumps`, so `1.0` renders as `1.0` |
 | `dns_check` with `ß` or `ς` | UTS#46: `xn--fa-hia.test`, `xn--3xa.test` | IDNA2003: `fass.test`, `xn--4xa.test` |
 
-Timestamps are not a difference: both servers stamp results
+`export_results` matches on both servers in both formats, including numbers, key order
+and the `null` written for a number outside the double range. Timestamps are not a
+difference either: both servers stamp results
 `YYYY-MM-DDTHH:MM:SS.mmmZ` (UTC, milliseconds), `doh_test` echoes the `url` exactly as
 supplied on both (`https://host` keeps no trailing slash), and `dns_check` addresses are
 de-duplicated and sorted on both.

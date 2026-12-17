@@ -54,7 +54,7 @@ All diagnostics use the standard library or the operating system's utilities:
 | Tool | Mechanism | Timeout |
 |---|---|---|
 | `dns_check` | `dns.lookup` (Node), `getaddrinfo` (Python) — hosts file, then DNS; IDNA-encoded first | resolver default |
-| `doh_test` | `fetch` (Node), `urllib` (Python) | 5 s |
+| `doh_test` | `http`/`https` (Node), `http.client` (Python) | 5 s |
 | `trace_route` | `traceroute`, then `tracepath`; `tracert -d -h 15 -w 300` on Windows | 20 s |
 | `health_score` | TCP connect to `1.1.1.1:443` | 3 s |
 | `export_results` | in-process string formatting | none |
@@ -73,6 +73,15 @@ the client's working directory):
 | `installers/install-mcp-unified.ps1` | Windows | Python and/or Node | same |
 | `installers/install-mcp-server.py` | macOS/Linux, Windows | Python server, `install`/`status` | `~/.local/cloudflare-mcp/config`, or `%APPDATA%\Cloudflare-MCP\config` on Windows |
 | `installers/cli.js` | macOS/Linux, Windows | Node server, `install`/`start`/`status` | same as the Python installer |
+
+On Windows, `node installers/cli.js status` also accepts the Python server entries the
+PowerShell installers write in `%APPDATA%\Cloudflare-MCP\config`, and `start` launches
+the entry the configs select. The PowerShell installers check a `PATH` candidate's
+Authenticode signature before running its version probe, so an unsigned runtime is
+skipped. When the selected candidate is the `py.exe` launcher, the installer resolves
+`sys.executable`, checks that interpreter's Authenticode signature too, and writes the
+resolved interpreter path to the configs, so the client does not start a different
+interpreter through the launcher later.
 
 The Node server needs no dependencies; the unified installers write a
 `{"type": "module"}` manifest beside `index.js` and never invoke `npm`.
@@ -348,10 +357,11 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   in, so neither caller keeps a copy that can drift.
 - `.github/workflows/macos.yml` — calls `core-checks.yml` on `macos-15`, scheduled
   daily and dispatchable instead of a job in `ci.yml`: a macOS runner GitHub has no
-  capacity for cannot hold the release gate open. Two jobs beside that call run what only
-  macOS can: `libressl` derives the archive's key with the system `/usr/bin/openssl`, and
-  `trace` runs `--live-trace 127.0.0.1`, so the BSD `traceroute` is executed instead of
-  stubbed.
+  capacity for cannot hold the release gate open. Jobs beside that call cover the Mac:
+  `libressl` derives the archive's key with the system `/usr/bin/openssl`, `trace` runs
+  `--live-trace 127.0.0.1` so the BSD `traceroute` is executed instead of stubbed, and
+  `installers` runs `Tools/check-installers.py` against the shell, Python and Node CLI
+  installers with macOS's own `bash` and userland.
 - `.github/workflows/pin-audit.yml` — runs `Tools/check-pins.py` daily and on demand with
   the job's own `GITHUB_TOKEN`, since the audit's dozen lookups outrun the
   unauthenticated quota and a 403 from it reads like a stale pin. A failure opens an issue

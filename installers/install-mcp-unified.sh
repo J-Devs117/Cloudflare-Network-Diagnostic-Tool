@@ -62,7 +62,7 @@ else
 fi
 
 if [ "${PYTHON_AVAILABLE}" = false ] && [ "${NODE_AVAILABLE}" = false ]; then
-    error "Python 3.8+ or Node.js 18+ is required. Install one and retry."
+    error "Python 3.8+ or Node.js 18+ is required. On Windows, the runtime must also have a valid Authenticode signature. Install one and retry."
 fi
 
 if [ "${PYTHON_AVAILABLE}" = true ]; then

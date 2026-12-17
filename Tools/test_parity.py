@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Differential test: both servers must answer a randomized corpus identically.
 
-`Tools/check-conformance.py` pins 39 hand-written cases. That catches drift in the
+`Tools/check-conformance.py` pins 43 hand-written cases. That catches drift in the
 behaviour someone thought to list, and nothing else. This drives both servers with a
 seeded random corpus plus a fixed set of edge cases and fails on any difference in the
 JSON-RPC responses, so validation rules, error wording, argument defaults, protocol
@@ -13,12 +13,12 @@ normally need one are compared too: name resolution is stubbed in both runtimes 
 table (A, AAAA, both, neither), DoH is served by a loopback fixture (200, 404, 503, a
 redirect that is not followed, empty, non-JSON, over the 64 KiB cap, a body nested
 past the shared parse depth, and two bodies JSON does not define — `NaN`, which both
-refuse as text, and `1e999`, which both read as `null`), `trace_route` runs a shim `traceroute`
-that succeeds for one destination and exits 1 for another, so a completed trace and a
-failed one are compared field by field (`check-conformance.py` keeps the empty-PATH
-"unavailable" case), and `health_score` — which dials 1.1.1.1 — is not generated;
-`check-conformance.py` stubs that probe and asserts both documented scores instead.
-Timestamps record the instant a call ran, so they are compared by shape —
+refuse as text, and `1e999`, which both read as `null`), `trace_route` runs a shim
+`traceroute` that succeeds for one destination and exits 1 for another, so a completed
+trace and a failed one are compared field by field (`check-conformance.py` keeps the
+empty-PATH "unavailable" case), and `health_score` — which dials 1.1.1.1 — is not
+generated; `check-conformance.py` stubs that probe and asserts both documented scores
+instead. Timestamps record the instant a call ran, so they are compared by shape —
 `YYYY-MM-DDTHH:MM:SS.mmmZ` on both servers — rather than ignored, the `doh_test` echo is
 compared with the URL that was sent, including one endpoint addressed without a path, and
 every `dns_check` address list is checked against a sorted copy of itself.
@@ -179,6 +179,10 @@ RESULTS = [
     {}, {"a": 1}, {"note": "a, b"}, {"line": "a\r\nb"}, {"quote": 'a "b"'},
     {"accent": "héllo"}, {"emoji": "🙂"}, {"none": None}, {"empty": ""},
     {"nested": {"hosts": ["1.1.1.1", "8.8.8.8"]}}, {"count": 2},
+    {"count": 2, "trailing": 1230.0, "half": 0.5, "tiny": 1e-7, "e16": 1e16,
+     "e21": 1e21, "negzero": -0.0, "nested": {"a": 1.0, "list": [1.0, 2]}},
+    {"b": 0, "10": 1, "2": 2, "nested": {"b": 0, "10": 1, "2": 2}},
+    {"huge": 10 ** 400},
     [1, 2], "text", 42, None, True,
 ]
 
@@ -219,7 +223,7 @@ EDGE_MESSAGES = [
     [{}],
     {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "dns_check"}},
     {"jsonrpc": "2.0", "id": "id", "method": "tools/call", "params": {"name": 42}},
-    {"jsonrpc": "2.0", "id": "id", "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "json", "results": {"accent": "héllo"}}}},
+    {"jsonrpc": "2.0", "id": "id", "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "json", "results": {"accent": "héllo", "trailing": 1230.0, "tiny": 1e-7, "e16": 1e16, "e21": 1e21, "negzero": -0.0, "nested": {"a": 1.0}}}}},
     {"jsonrpc": "2.0", "id": "id", "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "csv", "results": {"accent": "héllo", "emoji": "🙂"}}}},
     {"jsonrpc": "2.0", "id": "id", "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "json", "results": None}}},
     {"jsonrpc": "2.0", "id": "id", "method": "tools/call", "params": {"name": "export_results", "arguments": None}},

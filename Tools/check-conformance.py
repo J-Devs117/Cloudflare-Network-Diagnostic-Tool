@@ -146,6 +146,55 @@ CSV_FORMULA_EXPECTED = {
 # A guarded carriage return is quoted as well, so it sits inside one CSV line and
 # `splitlines()` cannot be used to read it back: the whole quoted cell is asserted.
 CSV_FORMULA_GUARDED_CR = "\"'\r=1+1\""
+JSON_NUMBERS_ID = 54
+# The JSON form of the numbers case: the servers must agree and the document must be
+# `JSON.stringify(value, null, 2)`, so a shared mistake (both writing `1.0` or both
+# dropping the indentation) cannot pass. The index-like keys pin JavaScript property
+# order, and `huge` is a number outside the double range, which both write as `null`.
+JSON_NUMBERS_EXPECTED = """{
+  "2": 2,
+  "10": 1,
+  "count": 2,
+  "trailing": 1230,
+  "tiny": 1e-7,
+  "e16": 10000000000000000,
+  "e21": 1e+21,
+  "negzero": 0,
+  "nested": {
+    "a": 1,
+    "list": [
+      0.5,
+      2
+    ]
+  },
+  "b": 0,
+  "huge": null
+}"""
+JSON_DEEP_ID = 55
+CSV_DEEP_ID = 56
+JSON_LIMIT_ID = 57
+JSON_DEEP_DEPTH = 400
+# The compact CSV cell is checked end to end at 600 levels: a depth the old recursive
+# compact writer failed on every supported Python, while both servers accept it now.
+CSV_DEEP_DEPTH = 600
+
+
+def nested_arrays(depth, leaf=0):
+    """A value inside `depth` nested single-item arrays."""
+    value = leaf
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+JSON_DEEP_RESULTS = {"k": nested_arrays(JSON_DEEP_DEPTH)}
+CSV_DEEP_RESULTS = {"k": nested_arrays(CSV_DEEP_DEPTH)}
+# A small input whose pretty-printed form passes the shared 1 MiB output cap: the
+# document is checked to be refused with the same error on both servers.
+JSON_LIMIT_DEPTH = 100
+JSON_LIMIT_WIDTH = 6000
+JSON_LIMIT_MESSAGE = "export output exceeded 1 MiB limit"
+JSON_LIMIT_RESULTS = {"k": nested_arrays(JSON_LIMIT_DEPTH, [1] * JSON_LIMIT_WIDTH)}
 DOH_REDIRECT_ID = 31
 DOH_UPGRADE_ID = 45
 DOH_IDENTITY_ID = 46
@@ -422,6 +471,14 @@ REQUESTS = [
     # it, while a string that only holds one further in is untouched and the row is still
     # quoted for its comma. `check_csv_formula` asserts every one of them.
     {"jsonrpc": "2.0", "id": CSV_FORMULA_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "csv", "results": {"=cmd": "v", "equals": "=1+1", "plus": "+1", "minus": "-1", "at": "@SUM(A1)", "tab": "\t=1+1", "cr": "\r=1+1", "safe": "a=b", "quoted": "=a, b"}}}},
+    # The same numbers in `format: json`: compare() proves the servers agree and
+    # check_json_numbers pins the exact indented document.
+    {"jsonrpc": "2.0", "id": JSON_NUMBERS_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "json", "results": {"count": 2, "trailing": 1230.0, "tiny": 1e-7, "e16": 1e16, "e21": 1e21, "negzero": -0.0, "nested": {"a": 1.0, "list": [0.5, 2]}, "b": 0, "10": 1, "2": 2, "huge": 10 ** 400}}}},
+    # A deeply nested results object must still export instead of escaping as -32602.
+    {"jsonrpc": "2.0", "id": JSON_DEEP_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "json", "results": JSON_DEEP_RESULTS}}},
+    {"jsonrpc": "2.0", "id": CSV_DEEP_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "csv", "results": CSV_DEEP_RESULTS}}},
+    # The formatted output cap: the input is small, but pretty JSON would be over 1 MiB.
+    {"jsonrpc": "2.0", "id": JSON_LIMIT_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "json", "results": JSON_LIMIT_RESULTS}}},
     # Served by the loopback fixture in main(); the port is filled in by payload().
     {"jsonrpc": "2.0", "id": 26, "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": f"http://127.0.0.1:{DOH_PORT_PLACEHOLDER}/doh/{DOH_CAP}"}}},
     {"jsonrpc": "2.0", "id": 27, "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": f"http://127.0.0.1:{DOH_PORT_PLACEHOLDER}/doh/{DOH_CAP + 1}"}}},
@@ -995,6 +1052,56 @@ def check_csv_numbers(label, normalized):
             fail(f"{label}: CSV row {key!r} kept a trailing .0: {rows.get(key)!r}")
 
 
+def check_json_numbers(label, normalized):
+    """The pretty JSON document must render numbers the way Node's `JSON.stringify` does."""
+    response = next((item for item in normalized if item.get("id") == JSON_NUMBERS_ID), None)
+    structured = ((response or {}).get("result") or {}).get("structuredContent") or {}
+    content = structured.get("content")
+    if content != JSON_NUMBERS_EXPECTED:
+        fail(f"{label}: JSON numbers rendered as {content!r}, expected {JSON_NUMBERS_EXPECTED!r}")
+
+
+def check_json_deep(label, normalized):
+    """A deeply nested results object must still export instead of raising RecursionError."""
+    response = next((item for item in normalized if item.get("id") == JSON_DEEP_ID), None)
+    structured = ((response or {}).get("result") or {}).get("structuredContent") or {}
+    content = structured.get("content")
+    expected = json.dumps(JSON_DEEP_RESULTS, indent=2, ensure_ascii=False)
+    if content != expected:
+        if isinstance(content, str):
+            detail = f"a string of length {len(content)}"
+        else:
+            detail = repr(content)[:120]
+        fail(f"{label}: a {JSON_DEEP_DEPTH}-deep export returned {detail}, expected the indented document")
+
+
+def check_json_limit(label, normalized):
+    """An export past the shared 1 MiB output cap must return the same -32602 error."""
+    response = next((item for item in normalized if item.get("id") == JSON_LIMIT_ID), None)
+    error = (response or {}).get("error") or {}
+    if error.get("code") != -32602 or error.get("message") != JSON_LIMIT_MESSAGE:
+        fail(
+            f"{label}: an export past the output cap returned {json.dumps(response)[:220]}, "
+            f"expected -32602 {JSON_LIMIT_MESSAGE!r}"
+        )
+
+
+def check_csv_deep(label, normalized):
+    """A deeply nested CSV cell must still export instead of raising RecursionError."""
+    response = next((item for item in normalized if item.get("id") == CSV_DEEP_ID), None)
+    structured = ((response or {}).get("result") or {}).get("structuredContent") or {}
+    content = structured.get("content")
+    cell = "[" * CSV_DEEP_DEPTH + "0" + "]" * CSV_DEEP_DEPTH
+    expected = "name,value\nk," + cell
+    if content != expected:
+        if isinstance(content, str):
+            detail = f"a string of length {len(content)}"
+        else:
+            detail = repr(content)[:120]
+        fail(f"{label}: a {CSV_DEEP_DEPTH}-deep CSV export returned {detail}, expected the compact cell")
+
+
+
 def check_csv_formula(label, normalized):
     """A formula-shaped cell must be prefixed, not passed through to a spreadsheet.
 
@@ -1059,6 +1166,10 @@ def run_server(command, workdir, label, doh_fixture):
     check_doh_scope(label, normalized)
     check_hosts_name(label, normalized)
     check_csv_numbers(label, normalized)
+    check_json_numbers(label, normalized)
+    check_json_deep(label, normalized)
+    check_json_limit(label, normalized)
+    check_csv_deep(label, normalized)
     check_csv_formula(label, normalized)
     return normalized
 

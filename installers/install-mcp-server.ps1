@@ -14,16 +14,43 @@ function Write-JsonFile {
     [System.IO.File]::WriteAllText($Path, $Json + [Environment]::NewLine, (New-Object System.Text.UTF8Encoding($false)))
 }
 
+function Test-TrustedExecutable {
+    # A later PATH directory can hold any file named python.exe. Check the file's
+    # signature before probing it: the probe itself runs the candidate.
+    param([string]$Path)
+    try {
+        $signature = Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
+        return $signature.Status -eq "Valid"
+    }
+    catch {
+        return $false
+    }
+}
+
 function Find-Python {
     # `python.exe` on a stock Windows PATH is often the Microsoft Store alias, which prints a
     # notice and exits non-zero instead of running Python. Take the first python.exe or
-    # py.exe that really runs Python 3.8 or newer, the version the server needs.
+    # py.exe with a valid Authenticode signature that really runs Python 3.8 or newer, the
+    # version the server needs. A py.exe launcher can resolve a different interpreter from
+    # the one probed, so resolve sys.executable, check its signature too, and return the
+    # interpreter path that goes into the configs.
     $ErrorActionPreference = "Continue"
     foreach ($name in @("python.exe", "py.exe")) {
         foreach ($candidate in @(Get-Command $name -All -ErrorAction SilentlyContinue)) {
+            if (-not (Test-TrustedExecutable $candidate.Source)) { continue }
             try {
                 & $candidate.Source -c "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)" 2>$null | Out-Null
-                if ($LASTEXITCODE -eq 0) { return $candidate }
+                if ($LASTEXITCODE -ne 0) { continue }
+                # ASCII-escaped JSON survives a pipe whose ANSI code page cannot carry a
+                # Unicode path; ConvertFrom-Json restores the original characters.
+                $resolvedJson = (& $candidate.Source -c "import json, sys; print(json.dumps(sys.executable))" 2>$null | Out-String).Trim()
+                if ($LASTEXITCODE -ne 0 -or -not $resolvedJson) { continue }
+                $resolved = $resolvedJson | ConvertFrom-Json
+                if (-not $resolved) { continue }
+                if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) { continue }
+                if (-not (Test-TrustedExecutable $resolved)) { continue }
+                & $resolved -c "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)" 2>$null | Out-Null
+                if ($LASTEXITCODE -eq 0) { return [System.IO.Path]::GetFullPath($resolved) }
             } catch {
                 continue
             }
@@ -39,7 +66,7 @@ if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
 }
 
 $python = Find-Python
-if (-not $python) { throw "Python 3.8 or newer is required but was not found on PATH (the Microsoft Store python.exe alias does not count)." }
+if (-not $python) { throw "Python 3.8 or newer with a valid Authenticode signature is required but was not found on PATH (the Microsoft Store python.exe alias does not count)." }
 
 $InstallDir = [System.IO.Path]::GetFullPath($InstallDir)
 $serverDir = Join-Path $InstallDir "server"
@@ -48,7 +75,7 @@ New-Item -ItemType Directory -Path $serverDir, $configDir -Force | Out-Null
 $destination = Join-Path $serverDir "index.py"
 Copy-Item -LiteralPath $source -Destination $destination -Force
 
-$pythonCommand = $python.Source
+$pythonCommand = $python
 $serverConfig = @{
     name = "Cloudflare Network Diagnostic Tool"
     version = "1.0.2"

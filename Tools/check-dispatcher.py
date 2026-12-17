@@ -222,7 +222,8 @@ def verdict(runs, now, bound_hours):
 
 
 def summary(lines):
-    """Append the report to the run's step summary; a summary that cannot be written warns."""
+    """Append the report to the run's step summary; a summary that cannot be written
+    warns."""
     where = os.environ.get(STEP_SUMMARY)
     if not where:
         return

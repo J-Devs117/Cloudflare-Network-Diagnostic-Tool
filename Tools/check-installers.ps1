@@ -9,7 +9,10 @@
 # so the floor is tested on a runner whose own Node.js is new enough to install.
 #
 # By default the installers in this repository are checked. Pass -InstallersRoot to
-# check the copy inside an extracted release archive instead:
+# check the copy inside an extracted release archive instead. Archive mode keeps to the
+# archive contract: it runs both packaged installers and handshakes what they wrote. The
+# old-Node refusal check runs only against this repository, so a pack built under an earlier
+# installer policy can still be verified:
 #
 #   python Tools/check-archive.py dist/v1.0.0/mcp-installer-pack.tar.gz --extract-to dist/pack
 #   ./Tools/check-installers.ps1 -InstallersRoot dist/pack
@@ -20,7 +23,16 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$root = if ($InstallersRoot) { (Resolve-Path -LiteralPath $InstallersRoot).Path } else { (Resolve-Path (Join-Path $PSScriptRoot "..")).Path }
+$archive = $PSBoundParameters.ContainsKey("InstallersRoot")
+if ($archive) {
+    if ([string]::IsNullOrWhiteSpace($InstallersRoot)) {
+        Write-Host "FAIL: -InstallersRoot needs a directory" -ForegroundColor Red
+        exit 1
+    }
+    $root = (Resolve-Path -LiteralPath $InstallersRoot).Path
+} else {
+    $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+}
 $installersDir = Join-Path $root "installers"
 $failures = @()
 $expectedTools = @("dns_check", "doh_test", "export_results", "health_score", "trace_route" | Sort-Object)
@@ -239,7 +251,9 @@ New-Item -ItemType Directory -Path $workDir -Force | Out-Null
 try {
     Invoke-Installer -Label "install-mcp-unified.ps1" -Installer (Join-Path $installersDir "install-mcp-unified.ps1") -InstallDir (Join-Path $workDir "unified")
     Invoke-Installer -Label "install-mcp-server.ps1" -Installer (Join-Path $installersDir "install-mcp-server.ps1") -InstallDir (Join-Path $workDir "server")
-    Invoke-OldNodeRefusal -Installer (Join-Path $installersDir "install-mcp-unified.ps1") -WorkDir $workDir
+    if (-not $archive) {
+        Invoke-OldNodeRefusal -Installer (Join-Path $installersDir "install-mcp-unified.ps1") -WorkDir $workDir
+    }
 }
 finally {
     Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue

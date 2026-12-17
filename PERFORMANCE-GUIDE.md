@@ -34,7 +34,7 @@ Every network or process operation is bounded:
 | `doh_test` | HTTP(S) request | 5 s |
 | `trace_route` | `traceroute` / `tracepath` (`tracert` on Windows) | 20 s |
 | `health_score` | TCP connect to `1.1.1.1:443` | 3 s |
-| `export_results` | in-process formatting | none — see payload sizes |
+| `export_results` | in-process formatting | 1 MiB — see payload sizes |
 
 The 5 s and 20 s bounds are enforced in both implementations; check the tool
 descriptions in [docs/Modules.md](docs/Modules.md) for the exact error text a
@@ -61,8 +61,10 @@ Clients that need parallel diagnostics should start more than one server process
   reading at 64 KiB and return `status: "error"` for a larger body, so a hostile or
   misconfigured endpoint cannot make either process buffer an unbounded response.
   Both keep only the first 4096 characters of a non-JSON body.
-- `export_results` has no output limit — the formatted string goes out in a single
-  frame, so a large input produces a large frame on stdout.
+- `export_results` is capped at 1 MiB of UTF-8 formatted output in both servers; a
+  larger export returns `-32602` with `export output exceeded 1 MiB limit`. Pretty JSON
+  stops once its output passes the cap; CSV builds the full document and then checks
+  its size.
 - One request line is capped at 1 MiB of UTF-8 bytes in both servers. A longer line gets
   one `-32600` error and is dropped up to its newline, so the next request is read from a
   line boundary and neither process holds more than the cap plus one chunk.

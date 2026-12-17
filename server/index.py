@@ -29,6 +29,12 @@ MAX_RAW_CHARS = 4096
 MAX_REQUEST_LINE = 1 << 20
 # One message, and the same string in server/index.js, for a line past that cap.
 REQUEST_LINE_MESSAGE = "request line exceeded 1 MiB limit"
+# The formatted export document, in UTF-8 bytes, capped in both servers. Pretty
+# printing a deep or wide value can be many times its input size, and the response
+# carries the document twice, so the pretty JSON formatter refuses an oversized export
+# once its output passes the cap. CSV builds its full document and then checks its size.
+MAX_EXPORT_BYTES = 1 << 20
+EXPORT_LIMIT_MESSAGE = "export output exceeded 1 MiB limit"
 # Depth either server will parse. Past it a body is answered as raw text instead, so a
 # deeply nested document cannot exhaust the parser's stack (both servers cap it, so the
 # same body gets the same answer).
@@ -528,14 +534,32 @@ def finite_json(value):
     Python parses `1e999` as `inf` where Node parses it as `Infinity` and serialises that
     as `null`. A caller-supplied export or a remote DoH body can carry either, and the
     frame this server writes must stay JSON a client can parse (docs/Modules.md).
+    The walk uses an explicit stack so a deeply nested value cannot hit the Python
+    recursion limit.
     """
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    if isinstance(value, list):
-        return [finite_json(item) for item in value]
-    if isinstance(value, dict):
-        return {key: finite_json(item) for key, item in value.items()}
-    return value
+    if isinstance(value, (list, dict)):
+        root = [] if isinstance(value, list) else {}
+        stack = [(value, root)]
+        while stack:
+            source, target = stack.pop()
+            items = enumerate(source) if isinstance(source, list) else source.items()
+            for key, item in items:
+                if isinstance(item, float) and not math.isfinite(item):
+                    item = None
+                elif isinstance(item, list):
+                    child = []
+                    stack.append((item, child))
+                    item = child
+                elif isinstance(item, dict):
+                    child = {}
+                    stack.append((item, child))
+                    item = child
+                if isinstance(target, list):
+                    target.append(item)
+                else:
+                    target[key] = item
+        return root
+    return None if isinstance(value, float) and not math.isfinite(value) else value
 
 
 def parse_doh_body(text):
@@ -600,7 +624,8 @@ def js_number(value):
 
     `repr` supplies the shortest round-tripping digits; the layout around them is the
     ECMAScript choice: plain notation for 1e-6 <= |x| < 1e21, exponent notation outside
-    it, `0` for zero and `null` for a non-finite value.
+    it, `0` for zero and `null` for a non-finite value. An integer too large for a
+    double becomes `null` too, as `JSON.stringify` writes the Infinity Node parsed for it.
     """
     try:
         number = float(value)
@@ -626,23 +651,158 @@ def js_number(value):
     return f"{sign}{mantissa}e{'+' if power >= 0 else '-'}{abs(power)}"
 
 
+def js_property_order(keys):
+    """Object keys in the order JavaScript enumerates them.
+
+    `JSON.stringify` and `Object.entries` list integer-like own keys first in ascending
+    numeric order, then the other keys in insertion order. Python keeps insertion order
+    for both, so without this a key such as `"2"` would be written in a different place.
+    """
+    index_keys = []
+    other_keys = []
+    for key in keys:
+        if (
+            isinstance(key, str)
+            and key.isascii()
+            and key.isdigit()
+            and (key == "0" or not key.startswith("0"))
+            and len(key) <= 10
+        ):
+            number = int(key)
+            if number < 0xFFFFFFFF:
+                index_keys.append((number, key))
+                continue
+        other_keys.append(key)
+    index_keys.sort(key=lambda pair: pair[0])
+    return [key for _, key in index_keys] + other_keys
+
+
+def js_items(mapping):
+    """The mapping's key/value pairs in JavaScript property order."""
+    return ((key, mapping[key]) for key in js_property_order(mapping))
+
+
 def js_json(value):
-    """A value as compact JSON, the way the Node server writes a CSV cell."""
-    if value is None:
-        return "null"
-    if value is True:
-        return "true"
-    if value is False:
-        return "false"
-    if isinstance(value, str):
-        return '"' + js_string(value) + '"'
-    if isinstance(value, (int, float)):
-        return js_number(value)
-    if isinstance(value, list):
-        return "[" + ",".join(js_json(item) for item in value) + "]"
-    if isinstance(value, dict):
-        return "{" + ",".join(f'"{js_string(key)}":{js_json(item)}' for key, item in value.items()) + "}"
-    raise TypeError(f"cannot render {type(value).__name__} as JSON")
+    """A value as compact JSON, the way the Node server writes a CSV cell.
+
+    The walk uses an explicit stack so a deeply nested value cannot hit the Python
+    recursion limit.
+    """
+    parts = []
+    stack = [("value", value)]
+    while stack:
+        kind, payload = stack.pop()
+        if kind == "text":
+            parts.append(payload)
+        elif payload is None:
+            parts.append("null")
+        elif payload is True:
+            parts.append("true")
+        elif payload is False:
+            parts.append("false")
+        elif isinstance(payload, str):
+            parts.append('"' + js_string(payload) + '"')
+        elif isinstance(payload, (int, float)):
+            parts.append(js_number(payload))
+        elif isinstance(payload, list):
+            if not payload:
+                parts.append("[]")
+                continue
+            stack.append(("text", "]"))
+            for index in range(len(payload) - 1, -1, -1):
+                stack.append(("value", payload[index]))
+                if index:
+                    stack.append(("text", ","))
+            parts.append("[")
+        elif isinstance(payload, dict):
+            if not payload:
+                parts.append("{}")
+                continue
+            items = list(js_items(payload))
+            stack.append(("text", "}"))
+            for index in range(len(items) - 1, -1, -1):
+                key, item = items[index]
+                stack.append(("value", item))
+                stack.append(("text", '"' + js_string(key) + '":'))
+                if index:
+                    stack.append(("text", ","))
+            parts.append("{")
+        else:
+            raise TypeError(f"cannot render {type(payload).__name__} as JSON")
+    return "".join(parts)
+
+
+def js_pretty_json(value, level=0, limit=MAX_EXPORT_BYTES):
+    """Pretty JSON with two-space indentation, as `JSON.stringify(value, null, 2)` writes it.
+
+    `json.dumps` writes a float as `1.0` where `JSON.stringify` writes `1`, and `1e+16`
+    where it writes `10000000000000000`. Building the document from `js_string` and
+    `js_number` gives `format: json` the same number and string text as the Node server.
+    The walk uses an explicit stack so a document nested as deeply as `json.loads`
+    accepts cannot exhaust the Python call stack. Children are visited one at a time,
+    and output is counted in UTF-8 bytes as it is produced, so a wide value cannot queue
+    work for every child before `ValueError` is raised once the output passes `limit`.
+    """
+    step = "  "
+    parts = []
+    size = 0
+
+    def append(text):
+        nonlocal size
+        size += len(text) if text.isascii() else len(text.encode("utf-8"))
+        if limit is not None and size > limit:
+            raise ValueError(EXPORT_LIMIT_MESSAGE)
+        parts.append(text)
+
+    stack = [("value", value, level, True)]
+    while stack:
+        kind, payload, depth, first = stack.pop()
+        if kind == "text":
+            append(payload)
+        elif kind == "array":
+            try:
+                item = next(payload)
+            except StopIteration:
+                append("\n" + step * depth + "]")
+                continue
+            append(("\n" if first else ",\n") + step * (depth + 1))
+            stack.append(("array", payload, depth, False))
+            stack.append(("value", item, depth + 1, True))
+        elif kind == "object":
+            keys, mapping = payload
+            try:
+                key = next(keys)
+            except StopIteration:
+                append("\n" + step * depth + "}")
+                continue
+            append(("\n" if first else ",\n") + step * (depth + 1) + '"' + js_string(key) + '": ')
+            stack.append(("object", payload, depth, False))
+            stack.append(("value", mapping[key], depth + 1, True))
+        elif payload is None:
+            append("null")
+        elif payload is True:
+            append("true")
+        elif payload is False:
+            append("false")
+        elif isinstance(payload, str):
+            append('"' + js_string(payload) + '"')
+        elif isinstance(payload, (int, float)):
+            append(js_number(payload))
+        elif isinstance(payload, list):
+            if not payload:
+                append("[]")
+                continue
+            append("[")
+            stack.append(("array", iter(payload), depth, True))
+        elif isinstance(payload, dict):
+            if not payload:
+                append("{}")
+                continue
+            append("{")
+            stack.append(("object", (iter(js_property_order(payload)), payload), depth, True))
+        else:
+            raise TypeError(f"cannot render {type(payload).__name__} as JSON")
+    return "".join(parts)
 
 
 REQUEST_LINE_TOO_LONG = object()
@@ -940,16 +1100,21 @@ class DiagnosticServer:
         if not isinstance(results, dict):
             raise ValueError("results must be an object")
         if format == "json":
-            content = json.dumps(results, indent=2, ensure_ascii=False)
+            content = js_pretty_json(results)
         else:
             rows = ["name,value"]
-            for key, value in results.items():
+            for key, value in js_items(results):
                 # A string is guarded against a formula shape and every other value is
                 # compact JSON, matching the Node server. A nested string sits inside JSON
                 # text in its cell, where a spreadsheet reads no formula.
                 cell = csv_text(value) if isinstance(value, str) else js_json(value)
                 rows.append(f"{csv_cell(csv_text(key))},{csv_cell(cell)}")
             content = "\n".join(rows)
+        # Node's Buffer.byteLength counts a lone surrogate as the 3-byte U+FFFD that
+        # UTF-8 substitutes for it; surrogatepass gives the same count without raising
+        # UnicodeEncodeError on a CSV string or key that holds one.
+        if len(content.encode("utf-8", "surrogatepass")) > MAX_EXPORT_BYTES:
+            raise ValueError(EXPORT_LIMIT_MESSAGE)
         return {"tool": "export_results", "format": format, "status": "ok", "content": content, "timestamp": now()}
 
     def list_tools(self):
