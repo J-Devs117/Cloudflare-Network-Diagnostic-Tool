@@ -37,7 +37,7 @@ import time
 import urllib.error
 import urllib.request
 
-REPO = "hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0"
+REPO = "hyrated117/Cloudflare-Network-Diagnostic-Tool"
 API = f"https://api.github.com/repos/{REPO}/commits/{{ref}}/check-runs?per_page=100"
 TIMEOUT = 30
 

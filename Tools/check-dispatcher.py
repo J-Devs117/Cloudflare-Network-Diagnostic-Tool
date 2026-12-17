@@ -52,7 +52,7 @@ from datetime import datetime, timezone
 
 # The repository the Worker dispatches into. Named rather than read from the context,
 # because the same default is what a reader runs by hand.
-DEFAULT_REPO = "hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0"
+DEFAULT_REPO = "hyrated117/Cloudflare-Network-Diagnostic-Tool"
 # The workflow the timer starts, and the branch it starts it on: both are what the Worker
 # sends, and a dispatch on another ref proves nothing about this one.
 WORKFLOW = "main-health-audit.yml"
