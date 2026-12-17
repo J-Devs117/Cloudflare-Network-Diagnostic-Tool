@@ -1248,10 +1248,11 @@ it reopens a closed pending alert if no distinct successor is open; if a distinc
 successor is open, it clears the pending record only when that successor already carries
 the pending issue's failure markers, and otherwise keeps the record for the next
 conclusive reconciliation. A closed pending alert with an open successor transfers its
-current failure markers to that successor before the record is cleared. An inconclusive
-post-close recheck reopens the original alert when no distinct successor is open and
-leaves it closed when one is; in both cases the run fails and the pending record is kept
-for retry. Both
+current failure markers to that successor before the record is cleared, and a changed
+served pair during the post-close recheck is classified again against the pair served
+now. An inconclusive post-close recheck reopens the original alert when no distinct
+successor is open and leaves it closed when one is; in both cases the run fails and the
+pending record is kept for retry. Both
 steps reject a tag that is not `vMAJOR.MINOR.PATCH`
 before any `gh` call, so a dispatch tag starting with `-` cannot be parsed as an option,
 and both read the served asset hashes through one helper in the shared verification state.

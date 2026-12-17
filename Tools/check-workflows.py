@@ -646,6 +646,9 @@ VERIFY_OPEN_ALERT = "lookup_open_alert"
 VERIFY_TRANSFER_PASSES = "transfer_alert_passes"
 VERIFY_TRANSFER_FAILURES = "transfer_alert_failures"
 VERIFY_SUCCESSOR_COVERS = "successor_covers_pending_failures"
+VERIFY_UNCOVERED_SUCCESSOR = (
+    "if ! " + VERIFY_SUCCESSOR_COVERS + ' "$pending_number" "$successor"; then'
+)
 VERIFY_NO_SUCCESSOR = 'if [ -n "$successor" ] && [ "$successor" != "$number" ]; then'
 VERIFY_RESTORE_PENDING = "restore_pending_alert"
 VERIFY_RECHECK_INCONCLUSIVE = 'elif [ "$recheck_status" = 2 ]; then'
@@ -3927,6 +3930,15 @@ def check_verify_report(label, data):
         return fail(
             f"{label}: the pending-alert restore helper clears the pending record without "
             "checking whether an open successor carries the pending issue's failure markers"
+        )
+    uncovered_branch = branch_body(restore_body, VERIFY_UNCOVERED_SUCCESSOR)
+    if uncovered_branch is None or not any(
+        runs_command(line, "return") or runs_command(line, "exit")
+        for line in uncovered_branch.splitlines()
+    ):
+        return fail(
+            f"{label}: the pending-alert restore helper clears the pending record when "
+            "an open successor lacks the pending issue's failure markers"
         )
     transfer_body = shell_function_body(state_script, VERIFY_TRANSFER_FAILURES)
     if transfer_body is None:

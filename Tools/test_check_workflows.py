@@ -956,7 +956,59 @@ DISPATCH_ISSUE='Audit issue'
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertNotIn("reopened #2", result.stdout)
             self.assertIn("leaving issue #2 closed", result.stdout)
-            self.assertNotIn("pending-reconcile", journal.read_text(encoding="utf-8"))
+            journal_text = journal.read_text(encoding="utf-8")
+            self.assertNotIn("pending-reconcile", journal_text)
+            self.assertIn(marker("pass", "linux", 200, 90, assets), journal_text)
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = pathlib.Path(directory) / "journal"
+            pending = "<!-- verify-release pending-reconcile tag=v1.2.3 issue=2 run=90 -->"
+            journal.write_text(
+                "Latest successful release verification on each platform.\n\n"
+                + marker("pass", "linux", 200, 90, assets) + "\n" + pending + "\n",
+                encoding="utf-8",
+            )
+            (pathlib.Path(directory) / "journal-state").write_text("CLOSED\n", encoding="utf-8")
+            (pathlib.Path(directory) / "alert-state").write_text("CLOSED\n", encoding="utf-8")
+            pending_failure = marker("failure", "linux", 100, 80, assets)
+            result = report(
+                directory, "pass", linux="300", windows="400",
+                body=pending_failure, download_fail=True,
+                successor_issue="5", successor_state="OPEN",
+                successor_body=marker("failure", "linux", 50, 70, assets) + "\n"
+                + marker("failure", "windows", 250, 80, assets),
+            )
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertNotIn("reopened #2", result.stdout)
+            self.assertIn("stays pending", result.stdout)
+            journal_text = journal.read_text(encoding="utf-8")
+            self.assertIn(pending, journal_text)
+            self.assertIn(marker("pass", "linux", 200, 90, assets), journal_text)
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = pathlib.Path(directory) / "journal"
+            pending = "<!-- verify-release pending-reconcile tag=v1.2.3 issue=2 run=90 -->"
+            journal.write_text(
+                "Latest successful release verification on each platform.\n\n"
+                + marker("pass", "linux", 200, 90, assets) + "\n" + pending + "\n",
+                encoding="utf-8",
+            )
+            (pathlib.Path(directory) / "journal-state").write_text("CLOSED\n", encoding="utf-8")
+            (pathlib.Path(directory) / "alert-state").write_text("CLOSED\n", encoding="utf-8")
+            pending_failure = marker("failure", "linux", 100, 80, assets)
+            result = report(
+                directory, "pass", linux="300", windows="400",
+                body=pending_failure, download_fail=True,
+                successor_issue="5", successor_state="OPEN",
+                successor_body=marker("failure", "windows", 250, 80, assets),
+                successor_comments=pending_failure,
+            )
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertNotIn("reopened #2", result.stdout)
+            self.assertIn("leaving issue #2 closed", result.stdout)
+            journal_text = journal.read_text(encoding="utf-8")
+            self.assertNotIn("pending-reconcile", journal_text)
+            self.assertIn(marker("pass", "linux", 200, 90, assets), journal_text)
 
         with tempfile.TemporaryDirectory() as directory:
             journal = pathlib.Path(directory) / "journal"
@@ -1090,6 +1142,7 @@ DISPATCH_ISSUE='Audit issue'
             )
             (pathlib.Path(directory) / "journal-state").write_text("CLOSED\n", encoding="utf-8")
             (pathlib.Path(directory) / "alert-state").write_text("CLOSED\n", encoding="utf-8")
+            (pathlib.Path(directory) / "successor-state").write_text("OPEN\n", encoding="utf-8")
             result = report(
                 directory, "pass", linux="300", windows="400",
                 linux_assets=old_assets, windows_assets=assets,
@@ -1102,6 +1155,15 @@ DISPATCH_ISSUE='Audit issue'
             self.assertIn("transferred the current failure markers", result.stdout)
             self.assertIn("keeps issue #5 open", result.stdout)
             self.assertNotIn("closed #5", result.stdout)
+            self.assertNotIn("reopened #2", result.stdout)
+            self.assertEqual(
+                "CLOSED",
+                (pathlib.Path(directory) / "alert-state").read_text(encoding="utf-8").strip(),
+            )
+            self.assertEqual(
+                "OPEN",
+                (pathlib.Path(directory) / "successor-state").read_text(encoding="utf-8").strip(),
+            )
             posted = (pathlib.Path(directory) / "issue-comments-5").read_text(encoding="utf-8")
             self.assertIn(transferred_failure, posted)
             self.assertFalse((pathlib.Path(directory) / "issue-comments-2").exists())
@@ -1140,6 +1202,7 @@ DISPATCH_ISSUE='Audit issue'
             )
             (pathlib.Path(directory) / "journal-state").write_text("CLOSED\n", encoding="utf-8")
             (pathlib.Path(directory) / "alert-state").write_text("CLOSED\n", encoding="utf-8")
+            (pathlib.Path(directory) / "successor-state").write_text("OPEN\n", encoding="utf-8")
             result = report(
                 directory, "pass", linux="", windows="400",
                 body=older_failure + "\n" + newer_failure,
@@ -1148,9 +1211,58 @@ DISPATCH_ISSUE='Audit issue'
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("commented #5", result.stdout)
+            self.assertNotIn("reopened #2", result.stdout)
+            self.assertNotIn("closed #5", result.stdout)
+            self.assertEqual(
+                "CLOSED",
+                (pathlib.Path(directory) / "alert-state").read_text(encoding="utf-8").strip(),
+            )
+            self.assertEqual(
+                "OPEN",
+                (pathlib.Path(directory) / "successor-state").read_text(encoding="utf-8").strip(),
+            )
             posted = (pathlib.Path(directory) / "issue-comments-5").read_text(encoding="utf-8")
             self.assertIn(older_failure, posted)
             self.assertIn(newer_failure, posted)
+            self.assertNotIn("pending-reconcile", journal.read_text(encoding="utf-8"))
+
+        replacement_pair = asset_id("b-archive", "b-sums")
+        pending_failure = marker("failure", "linux", 100, 80, assets)
+        with tempfile.TemporaryDirectory() as directory:
+            journal = pathlib.Path(directory) / "journal"
+            pending = "<!-- verify-release pending-reconcile tag=v1.2.3 issue=2 run=90 -->"
+            journal.write_text(
+                "Latest successful release verification on each platform.\n\n"
+                + marker("pass", "linux", 300, 90, replacement_pair) + "\n"
+                + pending + "\n",
+                encoding="utf-8",
+            )
+            (pathlib.Path(directory) / "journal-state").write_text("CLOSED\n", encoding="utf-8")
+            (pathlib.Path(directory) / "alert-state").write_text("CLOSED\n", encoding="utf-8")
+            (pathlib.Path(directory) / "successor-state").write_text("OPEN\n", encoding="utf-8")
+            result = report(
+                directory, "pass", linux="300", windows="400",
+                linux_assets=replacement_pair, windows_assets=replacement_pair,
+                release_archive="b-archive", release_sums="b-sums",
+                recheck_archive=ARCHIVE, recheck_sums=SUMS,
+                body=pending_failure,
+                successor_issue="5", successor_state="OPEN",
+                successor_body=marker("failure", "windows", 250, 80, replacement_pair),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("commented #5", result.stdout)
+            self.assertIn("transferred the current failure markers", result.stdout)
+            self.assertNotIn("reopened #2", result.stdout)
+            self.assertEqual(
+                "CLOSED",
+                (pathlib.Path(directory) / "alert-state").read_text(encoding="utf-8").strip(),
+            )
+            self.assertEqual(
+                "OPEN",
+                (pathlib.Path(directory) / "successor-state").read_text(encoding="utf-8").strip(),
+            )
+            posted = (pathlib.Path(directory) / "issue-comments-5").read_text(encoding="utf-8")
+            self.assertIn(pending_failure, posted)
             self.assertNotIn("pending-reconcile", journal.read_text(encoding="utf-8"))
 
 
@@ -2974,7 +3086,7 @@ class VerifyReportRule(unittest.TestCase):
             "  if [ \"$state\" = 'CLOSED' ]; then",
             "    successor=$(lookup_open_alert) || return 1",
             "    if [ -n \"$successor\" ] && [ \"$successor\" != \"$pending_number\" ]; then",
-            "      if ! " + check_workflows.VERIFY_SUCCESSOR_COVERS + ' "$pending_number" "$successor"; then',
+            "      " + check_workflows.VERIFY_UNCOVERED_SUCCESSOR,
             "        printf 'Open alert covers pending\\n'",
             "        return 0",
             "      fi",
@@ -3382,7 +3494,7 @@ class VerifyReportRule(unittest.TestCase):
 
     def test_a_restore_helper_without_the_successor_marker_check_fails(self):
         state = self.state().replace(
-            "      if ! " + check_workflows.VERIFY_SUCCESSOR_COVERS + ' "$pending_number" "$successor"; then',
+            "      " + check_workflows.VERIFY_UNCOVERED_SUCCESSOR,
             "      if false; then",
             1,
         )
@@ -3391,6 +3503,19 @@ class VerifyReportRule(unittest.TestCase):
         self.assert_fails(
             data,
             "clears the pending record without checking whether an open successor carries",
+        )
+
+    def test_a_restore_helper_that_clears_when_the_successor_lacks_markers_fails(self):
+        state = self.state().replace(
+            "        printf 'Open alert covers pending\\n'\n        return 0\n",
+            "        printf 'Open alert covers pending\\n'\n        :\n",
+            1,
+        )
+        data = self.workflow()
+        data["jobs"]["report"]["env"]["VERIFY_STATE"] = state
+        self.assert_fails(
+            data,
+            "clears the pending record when an open successor lacks the pending issue's failure markers",
         )
 
     def test_a_transfer_helper_that_filters_by_latest_order_fails(self):

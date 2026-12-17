@@ -429,9 +429,10 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   successor already carries the pending issue's failure markers, and otherwise keeps the
   record for the next conclusive reconciliation. A closed pending alert with an open
   successor transfers its current failure markers to that successor before the record is
-  cleared. An inconclusive recheck reopens the original alert when no distinct successor
-  is open and leaves it closed when one is; in both cases the run fails and the pending
-  record is kept for retry. Each step
+  cleared, and a changed served pair during the post-close recheck is classified again
+  against the pair served now. An inconclusive recheck reopens the original alert when no
+  distinct successor is open and leaves it closed when one is; in both cases the run fails
+  and the pending record is kept for retry. Each step
   reads the conclusions in `needs.<job>.result` rather than `failure()` and `success()`,
   which report the report job's own status and are green under `always()` — a drill
   against a published tag found the filing step skipped on the run it exists for.

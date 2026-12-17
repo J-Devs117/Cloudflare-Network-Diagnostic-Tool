@@ -764,7 +764,7 @@ jobs:
         }
 
         reconcile_alert() {
-          local number state assets_changed recheck_status pending_number
+          local number state assets_changed recheck_status pending_number recheck_id
           local was_pending processed lookup_open resolved_pending successor
           pending_number=$(pending_reconcile_number)
           was_pending=false
@@ -819,13 +819,24 @@ jobs:
               if [ "$recheck_status" != 0 ]; then
                 assets_changed=true
               fi
+              if [ "$recheck_status" = 1 ]; then
+                recheck_id=$(asset_id_in dist/recheck)
+                if [ -n "$recheck_id" ]; then
+                  served_id=$recheck_id
+                fi
+              fi
               issue_has_current_failure
               if failure_is_current; then
                 state=$(gh issue view "$number" --json state --jq '.state') || return 1
                 if [ "$state" = 'CLOSED' ]; then
                   successor=$(lookup_open_alert) || return 1
                   if [ -n "$successor" ] && [ "$successor" != "$number" ]; then
-                    printf 'Open alert #%s already covers %s; leaving issue #%s closed.\n' "$successor" "$RELEASE_TAG" "$number"
+                    if [ "$was_pending" = true ]; then
+                      transfer_alert_failures "$successor" || return 1
+                      printf 'Open alert #%s already covers %s; transferred the current failure markers from issue #%s.\n' "$successor" "$RELEASE_TAG" "$number"
+                    else
+                      printf 'Open alert #%s already covers %s; leaving issue #%s closed.\n' "$successor" "$RELEASE_TAG" "$number"
+                    fi
                   else
                     gh issue reopen "$number" --comment "A newer verification failure for $RELEASE_TAG keeps this issue open." || return 1
                   fi
