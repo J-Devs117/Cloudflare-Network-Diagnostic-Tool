@@ -59,6 +59,16 @@ async function dispatch(env, at) {
     return;
   }
   const text = (await response.text()).slice(0, 300);
+  // A 401 or 403 is usually GitHub refusing the token itself, though a 403 can also be
+  // a rate limit. The common causes are an expired token or a fine-grained token made
+  // without `Actions: write`; GitHub's body may name the cause, so the likely causes are
+  // stated as possibilities here, where the reader of the log can act on them.
+  if (response.status === 401 || response.status === 403) {
+    throw new Error(
+      `could not dispatch ${WORKFLOW} on ${REF}: GitHub answered ${response.status}, ` +
+        `the token may be expired or lack Actions: write${text ? `: ${text}` : ""}`
+    );
+  }
   throw new Error(
     `could not dispatch ${WORKFLOW} on ${REF}: GitHub answered ${response.status}${text ? `: ${text}` : ""}`
   );

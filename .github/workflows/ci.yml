@@ -159,6 +159,14 @@ jobs:
           PYTHONUTF8: '0'
         run: python Tools/run-tests.py
 
+      # The dispatch Worker's test is Node's, not Python's: `Tools/run-tests.py` discovers
+      # `Tools/test_*.py` and `Tools/check-*.py` only, so it cannot see a `.mjs` file under
+      # `infra/`. It runs here, on both legs, with the Node each leg sets up, because the
+      # Worker throws on the cron path a reader meets in the logs, and that message is
+      # worth a gate rather than a reader noticing it changed.
+      - name: Test the dispatch Worker
+        run: node --test infra/main-health-dispatch/test/dispatch.test.mjs
+
       # The runner leaves these three to `core-checks.yml`, because they drive a server
       # process rather than import a module. They are the ones whose failures moved with
       # the locale — a server that encodes its argv or decodes its child with the locale's
