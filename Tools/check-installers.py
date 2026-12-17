@@ -174,6 +174,7 @@ def check_cli_start(label, home, extra_env=None, allow_startup_log=False):
     that are not JSON, which is how a log line printed before the server started went
     unnoticed: a client reads that line as its first message.
     """
+    # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
     completed = subprocess.run(
         [shutil.which("node"), "installers/cli.js", "start"],
         cwd=tree_root,
