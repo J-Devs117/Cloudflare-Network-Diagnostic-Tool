@@ -682,10 +682,8 @@ MAIN_HEALTH_SCRIPT = "Tools/check-main-health.py"
 # The scheduled audits whose failure reporter replaces the issue body in place. Their
 # audit job serializes with cancel-in-progress: false, so two runs cannot both read the
 # same body and let the older edit replace newer findings. GitHub has no conditional issue
-# edit and keeps only one pending job per group unless `queue: max` is set. The ruleset and
-# verify-release audits split real and drill runs by effective issue title, using every
-# drill input; pin and main-health keep one group for the whole job, because pin writes a
-# real and a drill title and main-health writes several titles in one job, and retain
+# edit and keeps only one pending job per group unless `queue: max` is set, so every audit
+# keeps one shared group for the whole job, covering real and drill titles, and retains
 # pending runs with `queue: max` instead of letting a newer run replace them.
 ISSUE_BODY_JOB_GROUPS = {
     AUDIT_WORKFLOW: "pin-audit-issue",
@@ -693,40 +691,17 @@ ISSUE_BODY_JOB_GROUPS = {
     MAIN_HEALTH_WORKFLOW: "main-health-audit-issue",
     VERIFY_AUDIT_WORKFLOW: "verify-release-audit-issue",
 }
-ISSUE_BODY_QUEUE_AUDITS = (AUDIT_WORKFLOW, MAIN_HEALTH_WORKFLOW)
-
-
-def audit_drill_inputs(audit):
-    """The dispatch inputs that select a drill, in the order the group expression names."""
-    spec = audit.get("drill") or {}
-    names = []
-    if spec.get("input"):
-        names.append(spec["input"])
-    if spec.get("drift"):
-        names.append(spec["drift"]["input"])
-    for shape in (spec.get("shapes") or {}).values():
-        names.append(shape["input"])
-    return tuple(names)
+ISSUE_BODY_QUEUE_AUDITS = (
+    AUDIT_WORKFLOW,
+    RULESET_AUDIT_WORKFLOW,
+    MAIN_HEALTH_WORKFLOW,
+    VERIFY_AUDIT_WORKFLOW,
+)
 
 
 def issue_body_group(audit):
-    """The job concurrency group for an audit that replaces its issue body in place.
-
-    A drill files under its own title and skips the audit, so it gets a group of its own:
-    GitHub keeps only one pending job per group, and a drill queued behind a real audit
-    would otherwise replace the real audit waiting there.
-    """
-    base = ISSUE_BODY_JOB_GROUPS.get(audit["workflow"])
-    if base is None:
-        return None
-    if audit["workflow"] in ISSUE_BODY_QUEUE_AUDITS:
-        return base
-    names = audit_drill_inputs(audit)
-    if not names:
-        return base
-    tests = [f"inputs.{name}" for name in names]
-    condition = tests[0] if len(tests) == 1 else "(" + " || ".join(tests) + ")"
-    return base + "-${{ " + condition + " && 'drill' || 'real' }}"
+    """The job concurrency group for an audit that replaces its issue body in place."""
+    return ISSUE_BODY_JOB_GROUPS.get(audit["workflow"])
 # The dispatcher watch's issue step, held through the Tools script that composes it. The
 # timer is a Cloudflare Worker outside this repository, so a timer that stopped leaves
 # nothing in the tree to read: this step is the only thing that says so, and its body is
@@ -991,6 +966,11 @@ NEWEST_RUN = {
         "reads the issue after closing through a helper that does not return failure "
         "when the read fails, so the retry never runs and a newer report can stay on a "
         "closed issue"
+    ),
+    "unreported": (
+        "does not record a failed post-close reread and exit nonzero after every "
+        "independent cleanup, so the reopen is reported as success or skips the cleanup "
+        "after it"
     ),
     "unmarked": (
         "reads every run URL on the issue without keeping only the failure-report "
@@ -2019,12 +1999,23 @@ ISSUE_LAST_RUN_FORMS = (ISSUE_LAST_RUN, ISSUE_LAST_RUN_KEPT)
 # itself, the value is what shellcheck reads as an invalid number, and an unquoted expansion
 # there is the one place the step could compare the wrong thing.
 ISSUE_RUN_ID = "run_id=${{ github.run_id }}"
+# The time this run observed what it judged, set before the audit step and carried with
+# every failure marker, so a fresh observation from a rerun of an older run id can update
+# the issue while a delayed older observation still cannot replace a newer one.
+ISSUE_OBSERVED_AT = "observed_at=${OBSERVED_AT:-$(date +%s)}"
+ISSUE_RUN_MARKER = (
+    'run_marker="<!-- failure-report: $run_url attempt=${{ github.run_attempt }} '
+    'at=$observed_at -->"'
+)
 # The call that runs the read above on the number the lookup set. A closer that keeps the
 # read but never calls it compares whatever `$reported` held, which is nothing on the run
 # the guard exists for: the read and the call are two edits, and only the call makes the
 # guard read the issue.
 ISSUE_READ_RUNS = 'read_runs "$number"'
 ISSUE_READ_AFTER_CLOSE = 'read_after_close "$number"'
+ISSUE_CLOSE_FAILED_INIT = "close_failed=''"
+ISSUE_READ_AFTER_CLOSE_CALL = ISSUE_READ_AFTER_CLOSE + " || close_failed=1"
+ISSUE_CLOSE_FAILED_TEST = 'if [ -n "$close_failed" ]; then'
 ISSUE_READ_AFTER_CLOSE_LINES = (
     "read_after_close() {",
     "for _ in 1 2 3; do",
@@ -2062,9 +2053,12 @@ ISSUE_RECONCILE_LINES = (
     'if read_reconcile_runs "$1"; then read_after_close_ok=\'true\'; break; fi',
     "done",
     'if [ -z "$read_after_close_ok" ]; then',
-    'gh issue reopen "$1" --comment "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it."',
+    'gh issue reopen "$1" || return 1',
+    'gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it." || return 1',
+    "return 1",
     'elif [ -n "$reported" ] && [ "$reported" -gt "$run_id" ] && { [ -z "$resolved" ] || [ "$reported" -gt "$resolved" ]; }; then',
-    'gh issue reopen "$1" --comment "Run $reported reported on this issue while this pass was closing it, so it is open again."',
+    'gh issue reopen "$1" || return 1',
+    'gh issue comment "$1" --body "Run $reported reported on this issue while this pass was closing it, so it is open again." || return 1',
     "else",
     'printf \'run %s already resolved issue #%s after this failure started, so it stays closed\\n\' "$resolved" "$1"',
     "fi",
@@ -2140,12 +2134,25 @@ def has_lines(script, lines):
 
 
 def executable_lines(script):
-    """The non-blank, non-comment lines of a shell script, stripped of indentation."""
-    return [
-        line.strip()
-        for line in script.splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    ]
+    """The non-blank, non-comment lines of a shell script, stripped of indentation.
+
+    A blank or comment line inside a backslash continuation ends the command in Bash,
+    so it is kept in the result and makes an exact-shape comparison fail instead of being
+    dropped as an ordinary comment.
+    """
+    lines = []
+    continued = False
+    for line in script.splitlines():
+        stripped = line.strip()
+        comment_or_blank = not stripped or line.lstrip().startswith("#")
+        if comment_or_blank:
+            if continued:
+                lines.append(stripped)
+            continue
+        lines.append(stripped)
+        trailing = len(line.rstrip()) - len(line.rstrip().rstrip("\\"))
+        continued = trailing % 2 == 1
+    return lines
 
 
 def has_active_command(script, prefix):
@@ -2170,19 +2177,28 @@ def close_reopen_problems(script):
     The read that decides the close and the close itself are two calls, and the API cannot
     make the second conditional on the first: a report can land between them, and the
     close then closes over it. The three lines after the close read the issue again and
-    reopen it when a newer id is there, which puts that report back.
+    reopen it when a newer id is there, which puts that report back. A failed reread is
+    recorded and left to fail the step only after every independent cleanup has run.
     """
 
+    calls = list(re.finditer(re.escape(ISSUE_READ_AFTER_CLOSE_CALL), script))
     for match in re.finditer(re.escape(ISSUE_CLOSE), script):
         after = script[script.find("\n", match.end()) :].splitlines()
         if [line.strip() for line in after[1:4]] != [
-            ISSUE_READ_AFTER_CLOSE,
+            ISSUE_READ_AFTER_CLOSE_CALL,
             ISSUE_NEWER_REPORT,
             ISSUE_REOPEN,
         ]:
             yield NEWEST_RUN["unreopened"]
     if not has_lines(script, ISSUE_READ_AFTER_CLOSE_LINES):
         yield NEWEST_RUN["unretried"]
+    if calls:
+        init_at = script.find(ISSUE_CLOSE_FAILED_INIT)
+        end_at = script.rfind(ISSUE_CLOSE_FAILED_TEST)
+        if init_at < 0 or init_at > calls[0].start():
+            yield NEWEST_RUN["unreported"]
+        elif end_at < 0 or end_at < calls[-1].start():
+            yield NEWEST_RUN["unreported"]
     read_body = any(
         re.search(r"(?:issue_)?body=\$\(gh issue view \"\$1\".*\|\| return 1", line)
         for line in script.splitlines()
@@ -2292,19 +2308,29 @@ ISSUE_BODY_RUN = (
     "/^<!-- failure-report: [^>]*-->$/ { print }' | grep -o 'actions/runs/[0-9]*' | "
     "awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)"
 )
-ISSUE_BODY_OLDER_GUARD = 'if [ -n "$body_run" ] && [ "$body_run" -gt "$run_id" ]; then'
+ISSUE_BODY_AT = (
+    "body_at=$(printf '%s\\n' \"$issue_body\" | "
+    "awk '/^<!-- failure-report: [^>]*-->$/ { print }' | grep -o ' at=[0-9]*' | "
+    "awk -F= 'length($2) <= 18 && $2 !~ /^0/ {print $2}' | sort -n | tail -1 || true)"
+)
+ISSUE_BODY_OLDER_GUARD = (
+    'if { [ -n "$body_at" ] && [ "$body_at" -gt "$observed_at" ]; } || '
+    '{ [ -n "$body_at" ] && [ "$body_at" -eq "$observed_at" ] && '
+    '[ -n "$body_run" ] && [ "$body_run" -gt "$run_id" ]; } || '
+    '{ [ -z "$body_at" ] && [ -n "$body_run" ] && [ "$body_run" -gt "$run_id" ]; }; then'
+)
 ISSUE_BODY_DIFFERS = 'if [ "$open" != "$findings" ]; then'
 ISSUE_BODY_MARKER_ABSENT = (
     'elif ! printf \'%s\\n\' "$issue_body" | '
-    'grep -qxF "<!-- failure-report: $run_url -->"; then'
+    'grep -qxF "$run_marker"; then'
 )
 ISSUE_BODY_MARKER_COMMENT = (
-    'gh issue comment "$number" --body "<!-- failure-report: $run_url -->"'
+    'gh issue comment "$number" --body "$run_marker"'
 )
 ISSUE_LIST_DIFFERS = 'if [ "$open" != "$list" ]; then'
 ISSUE_LIST_MARKER_ABSENT = (
     'elif ! printf \'%s\\n\' "$issue_body" | '
-    'grep -qxF "<!-- failure-report: $run_url -->"; then'
+    'grep -qxF "$run_marker"; then'
 )
 
 
@@ -3973,13 +3999,30 @@ def check_verify_report(label, data):
         if guard_at >= 0
         else None
     )
+    failure_writers = [
+        line
+        for line in script.splitlines()
+        if re.search(r"['\"]<!-- failure-report:", line)
+    ]
+    drill_writers = [
+        line
+        for line in script.splitlines()
+        if re.search(r"['\"]<!-- failure-report-drill:", line)
+    ]
+    if len(failure_writers) != 1 or len(drill_writers) != 1:
+        return fail(
+            f"{label}: the failure report writes the failure marker "
+            f"{len(failure_writers)} time(s) and the drill marker {len(drill_writers)} "
+            "time(s) in the submitted body; each marker must have exactly one writer so "
+            "a drill cannot also submit a genuine failure marker or a second command can "
+            "add one outside its branch"
+        )
     if (
         drill_branch is None
-        or RELEASE_DRILL_MARKER_LINE not in drill_branch
-        or RELEASE_FAILURE_MARKER_LINE in drill_branch
-        or drill_else is None
-        or RELEASE_FAILURE_MARKER_LINE not in drill_else
-        or RELEASE_DRILL_MARKER_LINE in drill_else
+        or failure_writers[0] not in drill_else.splitlines()
+        or failure_writers[0] in drill_branch
+        or drill_writers[0] not in drill_branch.splitlines()
+        or drill_writers[0] in drill_else
     ):
         return fail(
             f"{label}: the failure report does not write the drill marker only in the "
@@ -5722,6 +5765,7 @@ past 65,536 characters is refused with a 422 that files nothing.
                 audit.get("body_compare")
                 and line.strip() == ISSUE_BODY_MARKER_COMMENT
             )
+            and not line.strip().startswith('gh issue comment "$1" ')
         ]
     elif f"issue {other}" in scan_script:
         stray = [other]
@@ -5762,9 +5806,24 @@ past 65,536 characters is refused with a 422 that files nothing.
                 "so it cannot read that body's newest report or update its marker",
             ),
             (
+                ISSUE_OBSERVED_AT,
+                "never records when it observed what it judged",
+                "so a rerun of an older run id cannot update a newer body",
+            ),
+            (
+                ISSUE_RUN_MARKER,
+                "never builds its failure marker with the observation time",
+                "so freshness falls back to the original run id alone",
+            ),
+            (
                 ISSUE_BODY_RUN,
                 "never reads the newest report on the open issue",
                 "so an older run can replace a newer report or leave the old marker in place",
+            ),
+            (
+                ISSUE_BODY_AT,
+                "never reads when the open body's report was observed",
+                "so a delayed observation can replace a newer report",
             ),
             (
                 ISSUE_BODY_OLDER_GUARD,
@@ -5798,6 +5857,19 @@ past 65,536 characters is refused with a 422 that files nothing.
                 fail(
                     f"{label}: the failure report does not set `run_id` before it compares "
                     "with the open body, so the check tests an empty id and admits every run"
+                )
+            observed_at_at = script.find(ISSUE_OBSERVED_AT)
+            marker_at = script.find(ISSUE_RUN_MARKER)
+            if (
+                observed_at_at < 0
+                or marker_at < 0
+                or observed_at_at > marker_at
+                or marker_at > guard_at
+            ):
+                fail(
+                    f"{label}: the failure report does not set its observation time and "
+                    "run marker before it compares with the open body, so the freshness "
+                    "check cannot compare observation times"
                 )
             older_body = branch_else_body(script, ISSUE_BODY_OLDER_GUARD)
             if older_body is not None:
@@ -6210,6 +6282,17 @@ past 65,536 characters is refused with a 422 that files nothing.
     body = drill.get("body") if drill else None
     if drills and body:
         audit_body_script(label, body, guarded[0], drill, drift, sources)
+        if audit["workflow"] == RULESET_AUDIT_WORKFLOW:
+            reporter_body = str(guarded[0].get("script") or "")
+            if not re.search(
+                r"--attempt\s+\"\$\{\{\s*github\.run_attempt\s*\}\}\"",
+                reporter_body,
+            ) or not re.search(r"--observed-at\s+\"\$observed_at\"", reporter_body):
+                fail(
+                    f"{label}: the reporter does not pass the run attempt and "
+                    "observation time to Tools/ruleset-audit-issue.sh, so its marker "
+                    "falls back to the original run id and loses observation-time freshness"
+                )
     if not body:
         # A drilled run is not a fault, so its issue must not open by claiming one. An
         # audit that still keeps its reporter in the workflow is held there: the reporter
@@ -6711,7 +6794,10 @@ past 65,536 characters is refused with a 422 that files nothing.
                 )
             elif (
                 ISSUE_BODY_READ not in escalating
+                or ISSUE_OBSERVED_AT not in escalating
+                or ISSUE_RUN_MARKER not in escalating
                 or ISSUE_BODY_RUN not in escalating
+                or ISSUE_BODY_AT not in escalating
                 or ISSUE_BODY_OLDER_GUARD not in escalating
                 or ISSUE_LIST_DIFFERS not in escalating
                 or ISSUE_LIST_MARKER_ABSENT not in escalating
@@ -6730,6 +6816,19 @@ past 65,536 characters is refused with a 422 that files nothing.
                         f"{label}: the escalation step does not set `run_id` before it "
                         "checks for a newer body, so the check tests an empty id and "
                         "admits every run"
+                    )
+                observed_at_at = escalating.find(ISSUE_OBSERVED_AT)
+                marker_at = escalating.find(ISSUE_RUN_MARKER)
+                if (
+                    observed_at_at < 0
+                    or marker_at < 0
+                    or observed_at_at > marker_at
+                    or marker_at > guard_at
+                ):
+                    fail(
+                        f"{label}: the escalation step does not set its observation "
+                        "time and run marker before it checks for a newer body, so the "
+                        "check cannot compare observation times"
                     )
                 older_body = branch_else_body(escalating, ISSUE_BODY_OLDER_GUARD)
                 comparison = branch_body(escalating, ISSUE_LIST_DIFFERS)
@@ -6855,7 +6954,10 @@ past 65,536 characters is refused with a 422 that files nothing.
                 )
             elif (
                 ISSUE_BODY_READ not in pr_run
+                or ISSUE_OBSERVED_AT not in pr_run
+                or ISSUE_RUN_MARKER not in pr_run
                 or ISSUE_BODY_RUN not in pr_run
+                or ISSUE_BODY_AT not in pr_run
                 or ISSUE_BODY_OLDER_GUARD not in pr_run
                 or ISSUE_LIST_DIFFERS not in pr_run
                 or ISSUE_LIST_MARKER_ABSENT not in pr_run
@@ -6874,6 +6976,19 @@ past 65,536 characters is refused with a 422 that files nothing.
                         f"{label}: the pull-request issue step does not set `run_id` "
                         "before it checks for a newer body, so the check tests an empty "
                         "id and admits every run"
+                    )
+                observed_at_at = pr_run.find(ISSUE_OBSERVED_AT)
+                marker_at = pr_run.find(ISSUE_RUN_MARKER)
+                if (
+                    observed_at_at < 0
+                    or marker_at < 0
+                    or observed_at_at > marker_at
+                    or marker_at > guard_at
+                ):
+                    fail(
+                        f"{label}: the pull-request issue step does not set its "
+                        "observation time and run marker before it checks for a newer "
+                        "body, so the check cannot compare observation times"
                     )
                 older_body = branch_else_body(pr_run, ISSUE_BODY_OLDER_GUARD)
                 comparison = branch_body(pr_run, ISSUE_LIST_DIFFERS)
@@ -7130,6 +7245,7 @@ def reporter_reconcile_problems(script):
                 and (
                     "--body-file" in stripped
                     or "<!-- failure-report:" in stripped
+                    or '"$run_marker"' in stripped
                 )
             )
         ):

@@ -219,10 +219,13 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   failure marker comment instead, so an older run cannot replace newer findings while
   refreshing its marker. `Tools/check-workflows.py` names each audit's form in its
   `SCHEDULED_AUDITS` entry and fails the other one. An entry that sets `body_compare` reads
-  the quoted lines and the open body's newest failure marker. It sets `run_id` before the
-  freshness guard, rewrites the body only when the findings differ and no newer marker is
-  there, and records a matching run in a marker comment. Both paths have to sit inside the
-  branch that admits an older body, so a newer body cannot be replaced.
+  the quoted lines and the open body's newest failure marker. It records its observation
+  time as `observed_at` and carries it, with `run_attempt`, in `run_marker`; it sets
+  `run_id`, `observed_at` and `run_marker` before the freshness guard, compares the open
+  body's newest `at=` (falling back to run ids for untimed legacy bodies), rewrites the body
+  only when the findings differ and no newer observation is there, and records a matching
+  run in a marker comment. Both paths have to sit inside the branch that admits an older
+  body, so a newer body cannot be replaced.
   `.github/workflows/ruleset-audit.yml` keeps the same steps for the same reason, since
   nothing gates on it either: a daily cron, `workflow_dispatch` and a timeout; a step that
   hands `Tools/check-ruleset.py` to an interpreter with
@@ -402,10 +405,13 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   follows the failure's latest finish, so a pass delayed after downloading older bytes
   cannot close it and a delayed failure download stays open. A marker with only `at=`
   uses that time as its start and is compared before run ids; run id and attempt decide
-  only when both markers have no time. Reconcile rereads each open issue before closing
-  it and keeps it open when the resolution does not establish a later download. A failure
-  appended after that reread and before the close can still land on a closed issue; a
-  later successful reconcile reopens it. Each step reads the conclusions in
+  only when both markers have no time. An untimed legacy failure is assigned time zero, so
+  a timed resolution supersedes it even when the failure's download finished later, and a
+  later reconcile leaves that failure closed. Reconcile rereads every open issue before
+  its close loop and keeps an issue open when the resolution does not establish a later
+  download. A failure appended after that reread and before the close can still land on a
+  closed issue; a later successful reconcile reopens the issue holding the latest failure
+  only if no recorded pass supersedes it. Each step reads the conclusions in
   `needs.<job>.result` rather than `failure()` and `success()`, which report the report
   job's own status and are green under `always()` — a drill against a published tag found
   the filing step skipped on the run it exists for.

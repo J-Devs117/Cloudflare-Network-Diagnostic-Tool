@@ -235,7 +235,8 @@ jobs:
     # stage on a published tag. A dispatch can ask for a canned failure instead — the
     # `simulate_failure` drill in the Linux job below — and this reporter asks the same
     # input before it claims a verification failed, so a drilled issue says on its first
-    # line that no release was read and the next run without the input closes it.
+    # line that no release was read, and a later passing run can close a drill issue that
+    # is still open.
     if: always()
     outputs:
       tag_key: ${{ steps.tag_key.outputs.tag_key }}
@@ -284,7 +285,7 @@ jobs:
           # neither claim below is ever reached by one.
           if [ "${{ inputs.simulate_failure }}" = 'true' ]; then
             drilled='true'
-            opening=$(printf 'Verifying %s was drilled on run %s by workflow_dispatch (simulate_failure). No release was verified, so nothing is known to be wrong with it: this issue exists to exercise these steps, and the next run without the input closes it.' "$RELEASE_TAG" "$run_url")
+            opening=$(printf 'Verifying %s was drilled on run %s by workflow_dispatch (simulate_failure). No release was verified, so nothing is known to be wrong with it: this issue exists to exercise these steps, and a later passing run can close it.' "$RELEASE_TAG" "$run_url")
           else
             drilled='false'
             # `gh workflow run` asks for the run and learns nothing, so the issue has to say
@@ -389,7 +390,7 @@ jobs:
             printf '%s\n\n' "$opening"
             printf '%s\n' "$detail" | sed 's/^/    /'
             if [ "$drilled" = 'true' ]; then
-              printf '\nThis run asked for the drill by setting simulate_failure, so there is nothing to fix. The next run without it closes this issue.\n'
+              printf '\nThis run asked for the drill by setting simulate_failure, so there is nothing to fix. A later passing run can close this issue.\n'
             else
               printf '\nReplace the assets on the release so the served archive matches its checksum — or delete the release and publish the tag again — then verify it with gh workflow run verify-release.yml -f tag=%s: the verifier is checked out from the default branch, so a fixed one applies to a release already published. The release is at %s and a verification that passes closes this issue.\n' "$RELEASE_TAG" "${{ github.server_url }}/${{ github.repository }}/releases/tag/$RELEASE_TAG"
             fi

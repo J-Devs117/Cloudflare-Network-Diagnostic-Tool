@@ -347,13 +347,16 @@ it too, by `check_verify_report`. Every step that closes an issue also leaves it
 a newer run has written on it: it reads the newest run id the issue's body and comments
 name, since a run id only grows, and closes only when that run is not newer than itself, so
 a pass that finishes after a newer revision reported a failure cannot take that report away.
-Every failure report ends with a line `<!-- failure-report: <run url> -->`, and every close
-comment ends with a line `<!-- resolution: <run url> -->`. The read keeps failure markers
-and resolution markers apart, and a closer reopens only when the newest failure is newer
-than its own run and newer than the newest resolution. A newer pass therefore supersedes an
-older failure, and an ordinary passing comment changes nothing. Reports from older workflow
-revisions carry no marker: the read also accepts a first line that starts an audit report or
-`Verifying`, and the opening lines of key-drift and verify-release failure comments. It
+Every scheduled audit's failure report ends with a line
+`<!-- failure-report: <run url> attempt=<n> at=<epoch> -->`, and every close comment ends
+with a line `<!-- resolution: <run url> -->`. The observation time is captured at the start
+of the audit step as `OBSERVED_AT` and carried in the failure marker. The read keeps
+failure markers and resolution markers apart, and a closer reopens only when the newest
+failure is newer than its own run and newer than the newest resolution. A newer pass
+therefore supersedes an older failure, and an ordinary passing comment changes nothing.
+Reports from older workflow revisions carry no marker: the read also accepts a first line
+that starts an audit report or `Verifying`, and the opening lines of key-drift and
+verify-release failure comments. It
 ignores indented diagnostics. `ISSUE_REPORT_MARKER`, `ISSUE_RESOLUTION_MARKER` and
 `ISSUE_LEGACY_*` pin these reads. The `comments` lookup keeps only the three app logins,
 so a participant comment can neither keep nor reopen an issue. `ISSUE_LAST_RUN`,
@@ -367,24 +370,48 @@ the guard would close on it. All five `SCHEDULED_AUDITS` entries declare them wi
 script can close an issue, `main-health-audit.yml`'s four included: its pass closer reads
 `$body` and `$comments`, and the three steps that compose a body of their own read it
 through `issue_body` and `issue_comments`, so the read never overwrites the body they file.
+Pin, ruleset and verify-release audit reporters, and main-health's deadline and pull-request
+steps, also compare observation times before run ids: the open body's newest `at=` is read
+as `body_at` and checked against `observed_at`, with a tie broken by `run_id`, and an
+untimed legacy body falls back to its `run_id`. A rerun of an older run id with a fresh
+observation can therefore update the issue while an older observation cannot replace a
+newer report. `ISSUE_OBSERVED_AT`, `ISSUE_RUN_MARKER` and `ISSUE_BODY_AT` pin that metadata.
 Each close in the five audits named in `REOPENING_AUDITS` is followed by the same read again
 and a reopen when a newer failure supersedes the resolution: the read and the close are two
 calls, and a report that lands between them would otherwise close with the issue and stay
-unread. The post-close read runs through `read_after_close`, which tries `read_runs` up to
-three times and, if every try fails, reopens the issue, comments that the next pass can
-read it, and exits nonzero; `read_runs` returns failure when the body or comments request
-fails, so a failed read is not read as an empty history. `ISSUE_READ_AFTER_CLOSE` and
-`ISSUE_READ_AFTER_CLOSE_LINES` pin that call, the retry helper and those failure returns.
+unread. Every closer records its resolution independently of the close: it posts
+`gh issue comment "$number" --body "$close_comment"` before `gh issue close "$number"`, so
+a newer passing run still records its resolution when another run already closed the issue,
+and it keeps the pre-close guard and post-close reread. The post-close read runs through
+`read_after_close`, which tries `read_runs` up to three times and, if every try fails,
+reopens the issue, comments that the next pass can read it, and returns nonzero; `read_runs`
+returns failure when the body or comments request fails, so a failed read is not read as an
+empty history. Each closer records that failure in `close_failed`, continues with every
+independent cleanup, and exits nonzero after the last one. `ISSUE_CLOSE_FAILED_INIT`,
+`ISSUE_READ_AFTER_CLOSE_CALL`, `ISSUE_CLOSE_FAILED_TEST`, `ISSUE_READ_AFTER_CLOSE` and
+`ISSUE_READ_AFTER_CLOSE_LINES` pin that init, call, final test, retry helper and failure
+returns.
 `Tools/check-workflows.py` also holds each scheduled audit's failure reporter to
 reconciling after its body edit or marker comment: `reconcile_issue "$number"` reads the
 issue state, and when a pass closed it, reads failure and resolution history in a
 statement whose failure stops the step and reopens only when no newer resolution
-supersedes every failure report. After reopening it reads that history again and closes
-the issue back when a newer pass recorded its resolution in between; after that close it
-reads again and reopens with a comment when a newer failure appeared or the read fails.
+supersedes every failure report. It calls `gh issue reopen "$1"` first and posts the
+explanation in a separate `gh issue comment "$1" --body ...`; a rejected comment after a
+successful reopen returns nonzero while the issue stays open. After reopening it reads
+that history again and closes the issue back when a newer pass recorded its resolution in
+between; after that close it reads again and reopens when a newer failure appeared. The
+branch where all three post-close rereads fail reopens, attempts the explanation comment,
+and returns nonzero.
 `verify-release.yml` records reports and resolutions without changing state, and its
 per-tag serialized `reconcile` job owns the close and reopen. `ISSUE_RECONCILE_CALL` and
 `ISSUE_RECONCILE_LINES` pin the scheduled audits' call and the helper.
+Scheduled reporters and closers compare only `github.run_id`, not `github.run_attempt`.
+GitHub keeps `github.run_id` unchanged on reruns, so a failed rerun of the same run id
+cannot be distinguished from an earlier resolution: if run 100 is closing an issue based on
+run 200's passing attempt and run 200's failed rerun reports while the issue is still open,
+the rerun leaves it open and run 100's reread sees failure 200 and resolution 200 and leaves
+the issue closed. `verify-release.yml` records and compares attempts; the scheduled audits
+do not.
 The reporter also names `GH_REPO: ${{ github.repository }}` in
 its own env: a failed checkout leaves `gh` no `origin` to infer the repository from, and that
 reporter is the step such a run reaches, so without it the body is written and nothing is
@@ -1317,14 +1344,17 @@ that pass's earliest start is after every failure's latest finish, and otherwise
 the closed issue holding the newest failure or keeps it open, so neither a pass delayed
 after downloading older assets nor a failure delayed during its download can reorder the
 two. Legacy markers without a time order by run id and then run attempt with time zero;
-a marker with only `at=` uses that time as its start and is compared before run ids, so
+an untimed legacy failure assigned time zero is superseded by a timed resolution even when
+the failure's download finished later, and a later reconcile leaves that failure closed. A
+marker with only `at=` uses that time as its start and is compared before run ids, so
 run id and attempt decide only when both markers have no time. When no failed job recorded
 a timestamp the failure falls back to the report time, even if the other job did; a pass
 falls back only when neither job recorded one. Because reporters append comments outside
-that per-tag queue, reconcile rereads each open issue immediately before closing it and
-keeps it open when a failure appeared that the resolution does not establish as older. A
+that per-tag queue, reconcile rereads every open issue before its close loop and keeps an
+issue open when a failure appeared that the resolution does not establish as older. A
 failure appended after that reread and before the close can still land on a closed thread;
-a later successful reconcile reopens it. A pass that finds no issue records no resolution,
+a later successful reconcile reopens the issue holding the latest failure only if no
+recorded pass supersedes it. A pass that finds no issue records no resolution,
 so a delayed older failure can create an issue that stays open until a newer pass records
 one. The read counts failure reports
 marked `<!-- failure-report: <run url> attempt=<n> from=<epoch> at=<epoch> -->` and
@@ -1338,19 +1368,18 @@ concurrency group stays per run so verification and report runs are never replac
 they wait. The same read-and-reopen rule holds every audit named in `REOPENING_AUDITS` —
 `pin-audit.yml`, `ruleset-audit.yml`, `main-health-audit.yml`,
 `verify-release-audit.yml` and `key-drift-audit.yml` — because the race is the same one:
-each close there is followed by the read again and the reopen. The ruleset and
-verify-release audits serialize their audit job per effective issue title with
-`cancel-in-progress: false`, because their body guard reads the issue body before it
-edits it and GitHub has no conditional edit. Their concurrency groups also separate real
-audits from drills using the drill inputs, so a drill cannot replace a pending real audit.
-Pin and main-health serialize their audit job with `cancel-in-progress: false` and
-`queue: max`: one job writes several real and drill titles, so one group covers the job
-and `queue: max` retains up to 100 pending runs instead of letting a later run replace
-one. `verify-release.yml` uses the per-tag serialized `reconcile` job described above
-instead, so a stale read cannot outlive a completed resolution. When a passing
-verification finds no open issue, its record step writes the resolution comment on the
-newest closed issue with the same title, so a delayed failure sees that pass and stays
-closed.
+each close there is followed by the read again and the reopen. The pin, ruleset,
+verify-release and main-health audits serialize their audit job with a shared group,
+`cancel-in-progress: false` and `queue: max`: their body guard reads the issue body before
+it edits it and GitHub has no conditional edit, so overlapping runs cannot both read the
+same body and let the older edit replace the newer findings. One group covers real and
+drill titles in all four audits, so a drill cannot replace a pending real audit, and
+`queue: max` retains up to 100 pending runs instead of letting a later run replace the
+single pending slot. `verify-release.yml` uses the per-tag serialized `reconcile` job
+described above instead, so a stale read cannot outlive a completed resolution. When a
+passing verification finds no open issue, its record step writes the resolution comment
+on the newest closed issue with the same title, so a delayed failure sees that pass and
+stays closed.
 `Tools/check-workflows.py` fails a `verify-release.yml` that drops the reporter, the
 `always()` job or its two guards, either verification job name from direct `needs`,
 `issues: write`, the title, the tag, a token or repository, pipefail, either asset, the
@@ -1362,7 +1391,7 @@ fallback after the complete interval selection block, the complete marker format
 their arguments, the interval supersede rule in reconcile with resolutions ranked by
 download start and failures by finish, the pass recorder, the closed-issue resolution,
 the per-tag reconcile job, its success-only guard, its concurrency group,
-`cancel-in-progress: false` or `queue: max`, its winning-record updates including the
+`cancel-in-progress: false` and `queue: max`, its winning-record updates including the
 failure's issue and state, its reread before closing an open issue, or its fail-closed
 history reads and conditional close and reopen branches, and `Tools/test_check_workflows.py`
 pins each part.
@@ -1380,10 +1409,13 @@ to catch — so a dispatch can ask for a canned failure instead: `simulate_failu
 boolean that defaults to false and that a `release: published` event cannot set at all.
 The drill fails the Linux job with one `FAIL: ` line before anything is downloaded, and the
 reporter asks that input before it prints the wording a real failure uses, so a drilled
-issue says on its first line that no release was verified rather than accusing one, and
-the next run without the input closes it. That close applies to the tagged title only. A
-report filed before the title carried the tag uses `Verify release: a published release
-failed verification` with no tag, and the closer no longer searches for it. To resolve one
+issue says on its first line that no release was verified rather than accusing one. A
+later passing run can close a drill issue that is still open; a drill's issue can also be
+created and closed in the same run when a closed issue already carries a qualifying
+resolution, so maintainers should check the run log and closed issues as well as open
+ones. That close applies to the tagged title only. A report filed before the title
+carried the tag uses `Verify release: a published release failed verification` with no
+tag, and the closer no longer searches for it. To resolve one
 of those older reports after a release passes:
 
 1. Run `verify-release.yml` for the tag and confirm both `verify` and `verify-windows`

@@ -177,12 +177,15 @@ def body_refresh(path):
         + "\n"
         f"findings=$(sed -n 's/^    //p' {path})\n"
         "run_id=${{ github.run_id }}\n"
+        "  " + check_workflows.ISSUE_OBSERVED_AT + "\n"
+        "  " + check_workflows.ISSUE_RUN_MARKER + "\n"
         'if [ -z "$number" ]; then\n'
         f'  gh issue create --title "$AUDIT_ISSUE" --body-file {path}\n'
         "else\n"
         "  " + check_workflows.ISSUE_BODY_READ + "\n"
         "  " + check_workflows.ISSUE_OPEN_BODY + "\n"
         "  " + check_workflows.ISSUE_BODY_RUN + "\n"
+        "  " + check_workflows.ISSUE_BODY_AT + "\n"
         "  " + check_workflows.ISSUE_BODY_OLDER_GUARD + "\n"
         "    printf 'a newer run already wrote this issue, so this body stays as it is\\n'\n"
         "  else\n"
@@ -2451,6 +2454,42 @@ class VerifyReportRule(unittest.TestCase):
             "does not pass github.run_attempt, `$started_at` and `$observed_at` to its marker",
         )
 
+    def test_a_download_step_with_a_blank_or_comment_line_inside_a_continuation_fails(self):
+        for added in ("", "  # a comment inside the download command"):
+            with self.subTest(line=added):
+                check_workflows.problems.clear()
+                data = self.workflow()
+                download = next(
+                    step
+                    for step in data["jobs"]["verify"]["steps"]
+                    if step.get("name") == "Download the published assets"
+                )
+                lines = download["run"].splitlines()
+                at = next(
+                    i
+                    for i, line in enumerate(lines)
+                    if line.strip().startswith("gh release download")
+                )
+                lines.insert(at + 1, added)
+                download["run"] = "\n".join(lines)
+                self.assert_fails(
+                    data, "does not preserve the download's failing exit status"
+                )
+
+    def test_a_second_failure_marker_writer_outside_its_branch_fails(self):
+        guard = "fi\nif [ -n \"$number\" ]; then"
+        script = self.filing().replace(
+            guard,
+            "fi\n  "
+            + check_workflows.RELEASE_FAILURE_MARKER_LINE
+            + "\nif [ -n \"$number\" ]; then",
+            1,
+        )
+        self.assertNotEqual(script, self.filing())
+        self.assert_fails(
+            self.workflow(filing=script), "each marker must have exactly one writer"
+        )
+
     def test_a_marker_without_the_download_start_fails(self):
         for step, args in (
             ("filing", check_workflows.RELEASE_FAILURE_MARKER_ARGS),
@@ -3582,11 +3621,13 @@ class ScheduledAuditRule:
             + check_workflows.ISSUE_READ_RUNS
             + '\n  gh issue close "$number" --comment "A drill\'s issue is closed by a later '
             'passing run."\n  '
-            + check_workflows.ISSUE_READ_AFTER_CLOSE
+            + check_workflows.ISSUE_READ_AFTER_CLOSE_CALL
             + "\n  "
             + check_workflows.ISSUE_NEWER_REPORT
             + '\n    gh issue reopen "$number"\n  fi\n'
-            "fi"
+            "fi\n"
+            + check_workflows.ISSUE_CLOSE_FAILED_TEST
+            + "\n  exit 1\nfi"
         )
 
     def closer(self, run=None, token=None, pipefail=True):
@@ -3599,6 +3640,8 @@ class ScheduledAuditRule:
             "run": run
             or ("set -o pipefail\n" if pipefail else "")
             + read_runs_helper()
+            + check_workflows.ISSUE_CLOSE_FAILED_INIT
+            + "\n"
             + check_workflows.ISSUE_RUN_ID
             + "\n"
             + LOOKUP
@@ -3609,13 +3652,15 @@ class ScheduledAuditRule:
             "  else\n"
             '    gh issue close "$number" --comment "$AUDIT_ISSUE"\n'
             "    "
-            + check_workflows.ISSUE_READ_AFTER_CLOSE
+            + check_workflows.ISSUE_READ_AFTER_CLOSE_CALL
             + "\n    "
             + check_workflows.ISSUE_NEWER_REPORT
             + '\n      gh issue reopen "$number"\n'
             "    fi\n"
             "  fi\n"
-            "fi",
+            "fi\n"
+            + check_workflows.ISSUE_CLOSE_FAILED_TEST
+            + "\n  exit 1\nfi",
         }
         if token is not False:
             step["env"] = {"GH_TOKEN": token or "${{ secrets.GITHUB_TOKEN }}"}
@@ -4046,6 +4091,45 @@ class ScheduledAuditRule:
             "also runs `gh issue comment`",
         )
 
+    def test_a_report_that_never_reads_when_the_open_body_was_observed_fails(self):
+        run = "\n".join(
+            line
+            for line in self.reporter()["run"].splitlines()
+            if check_workflows.ISSUE_BODY_AT not in line
+        )
+        self.assert_fails(
+            self.workflow(env=self.token(), reporter=self.reporter(run=run)),
+            "never reads when the open body's report was observed",
+        )
+
+    def test_a_report_that_never_observes_the_time_it_judged_fails(self):
+        run = "\n".join(
+            line
+            for line in self.reporter()["run"].splitlines()
+            if check_workflows.ISSUE_OBSERVED_AT not in line
+        )
+        self.assert_fails(
+            self.workflow(env=self.token(), reporter=self.reporter(run=run)),
+            "never records when it observed what it judged",
+        )
+
+    def test_a_report_that_builds_its_marker_before_marking_the_observation_fails(self):
+        lines = self.reporter()["run"].splitlines()
+        at = next(
+            i for i, line in enumerate(lines) if line.strip() == check_workflows.ISSUE_RUN_MARKER
+        )
+        removed = lines.pop(at)
+        observed = next(
+            i
+            for i, line in enumerate(lines)
+            if line.strip() == check_workflows.ISSUE_OBSERVED_AT
+        )
+        lines.insert(observed, removed)
+        self.assert_fails(
+            self.workflow(env=self.token(), reporter=self.reporter(run="\n".join(lines))),
+            "does not set its observation time and run marker before it compares",
+        )
+
     def test_a_report_that_never_reads_the_open_body_marker_fails(self):
         run = "\n".join(
             line
@@ -4395,6 +4479,8 @@ class ScheduledAuditRule:
         """
         return (
             read_runs_helper()
+            + check_workflows.ISSUE_CLOSE_FAILED_INIT
+            + "\n"
             + check_workflows.ISSUE_RUN_ID
             + "\n"
             + check_workflows.ISSUE_READ_RUNS
@@ -4404,11 +4490,13 @@ class ScheduledAuditRule:
             + "else\n"
             + close
             + "\n  "
-            + check_workflows.ISSUE_READ_AFTER_CLOSE
+            + check_workflows.ISSUE_READ_AFTER_CLOSE_CALL
             + "\n  "
             + check_workflows.ISSUE_NEWER_REPORT
             + '\n    gh issue reopen "$number"\n  fi'
-            + "\nfi"
+            + "\nfi\n"
+            + check_workflows.ISSUE_CLOSE_FAILED_TEST
+            + "\n  exit 1\nfi"
         )
 
     def test_a_closer_with_no_lookup_at_all_fails(self):
@@ -4907,7 +4995,9 @@ class ReporterReconcileBehavior(unittest.TestCase):
             f"https://github.com/example/repo/actions/runs/{run_id} -->"
         )
 
-    def run_reconcile(self, comments, state="CLOSED", fail_after_close=None):
+    def run_reconcile(
+        self, comments, state="CLOSED", fail_after_close=None, fail_at=None, fail_comment=False
+    ):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
             comments_dir = root / "comments"
@@ -4938,13 +5028,16 @@ gh() {
             [ -f "$COUNTER" ] && count=$(cat "$COUNTER")
             count=$((count + 1))
             printf '%s' "$count" > "$COUNTER"
+            if [ -n "${FAIL_AT:-}" ] && [ "$count" -eq "$FAIL_AT" ]; then return 9; fi
             if [ -n "${FAIL_AFTER_CLOSE:-}" ] && [ "$count" -ge "$FAIL_AFTER_CLOSE" ]; then return 9; fi
             file="$COMMENTS_DIR/$count.txt"
             [ -f "$file" ] || file="$COMMENTS_DIR/last.txt"
             cat "$file" ;;
         'issue reopen')
-            printf 'reopen: %s\n' "$3" >> "$LOG"
-            if [ -n "${4:-}" ]; then printf 'comment: %s\n' "$5" >> "$LOG"; fi ;;
+            printf 'reopen: %s\n' "$3" >> "$LOG" ;;
+        'issue comment')
+            if [ -n "${FAIL_COMMENT:-}" ]; then return 1; fi
+            printf 'comment: %s\n' "$5" >> "$LOG" ;;
         'issue close')
             printf 'close: %s\n' "$3" >> "$LOG" ;;
         *) printf 'unexpected gh call: %s\n' "$*" >&2; return 8 ;;
@@ -4971,6 +5064,8 @@ gh() {
                 "COUNTER": str(counter),
                 "LOG": str(log),
                 "FAIL_AFTER_CLOSE": "" if fail_after_close is None else str(fail_after_close),
+                "FAIL_AT": "" if fail_at is None else str(fail_at),
+                "FAIL_COMMENT": "1" if fail_comment else "",
             }
             bash = shutil.which("bash")
             if bash is None:
@@ -5023,7 +5118,7 @@ gh() {
             [self.report("100"), self.resolution("200")],
         ]
         result, log = self.run_reconcile(comments, fail_after_close=3)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(
             log,
             "reopen: 42\nclose: 42\nreopen: 42\n"
@@ -5031,6 +5126,28 @@ gh() {
             "read this issue after closing it, so it is open again until the next pass "
             "can read it.\n",
         )
+
+    def test_a_rejected_comment_still_leaves_the_issue_open(self):
+        comments = [
+            [self.report("100")],
+            [self.report("100"), self.resolution("200")],
+            [self.report("100"), self.resolution("200"), self.report("300")],
+        ]
+        result, log = self.run_reconcile(comments, fail_comment=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(log, "reopen: 42\nclose: 42\nreopen: 42\n")
+        self.assertNotIn("comment: ", log)
+
+    def test_a_transient_reread_failure_does_not_reopen_again(self):
+        comments = [
+            [self.report("100")],
+            [self.report("100"), self.resolution("200")],
+            [self.report("100"), self.resolution("200"), self.report("300")],
+            [self.report("100"), self.resolution("200")],
+        ]
+        result, log = self.run_reconcile(comments, fail_at=3)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(log, "reopen: 42\nclose: 42\n")
 
 
 class KeyAuditNewestReportRule(unittest.TestCase):
@@ -5126,6 +5243,7 @@ class KeyAuditNewestReportRule(unittest.TestCase):
         run = ""
         if read:
             run += read_runs_helper()
+            run += check_workflows.ISSUE_CLOSE_FAILED_INIT + "\n"
         run += LOOKUP + '\nif [ -n "$number" ]; then\n'
         if call:
             run += "  " + check_workflows.ISSUE_READ_RUNS + "\n"
@@ -5136,9 +5254,11 @@ class KeyAuditNewestReportRule(unittest.TestCase):
                 + check_workflows.ISSUE_NEWER_REPORT
                 + "\n    printf 'stays open\\n'\n  else\n"
                 '    gh issue close "$number" --comment "$AUDIT_ISSUE"\n'
-                "    " + check_workflows.ISSUE_READ_AFTER_CLOSE + "\n"
+                "    " + check_workflows.ISSUE_READ_AFTER_CLOSE_CALL + "\n"
                 "    " + check_workflows.ISSUE_NEWER_REPORT + "\n"
-                '      gh issue reopen "$number"\n    fi\n  fi\nfi'
+                '      gh issue reopen "$number"\n    fi\n  fi\nfi\n'
+                + check_workflows.ISSUE_CLOSE_FAILED_TEST
+                + "\n  exit 1\nfi"
             )
         else:
             run += '  gh issue close "$number" --comment "$AUDIT_ISSUE"\nfi'
@@ -5552,6 +5672,9 @@ gh() {
             printf '%s: %s\n' "$2" "$3"
             if [ "$2" = create ]; then
                 printf 'title: %s\n' "$4"
+                if [ -n "${CAPTURE_DIR:-}" ] && [ "$5" = "--body-file" ]; then
+                    cp "$6" "$CAPTURE_DIR/create-body.txt"
+                fi
             fi
             if [ "$2" = reopen ] && [ -n "${LATE_COMMENT_PAGES:-}" ]; then
                 COMMENT_PAGES=$LATE_COMMENT_PAGES
@@ -5618,6 +5741,7 @@ gh() {
         issue_map=None,
         comment_map=None,
         reread_pages=(),
+        simulate_failure="false",
     ):
         name = {
             "report": "File the failure against the tag",
@@ -5629,7 +5753,7 @@ gh() {
             "github.run_attempt": self.ATTEMPT if attempt is None else attempt,
             "github.server_url": "https://github.com",
             "github.repository": "example/repo",
-            "inputs.simulate_failure": "false",
+            "inputs.simulate_failure": simulate_failure,
             "needs.verify.result": "failure",
             "needs.verify-windows.result": "success",
         }
@@ -5688,6 +5812,10 @@ gh() {
             commented = pathlib.Path(directory, "comment-body.txt")
             result.comment_body = (
                 commented.read_text(encoding="utf-8") if commented.exists() else ""
+            )
+            created = pathlib.Path(directory, "create-body.txt")
+            result.create_body = (
+                created.read_text(encoding="utf-8") if created.exists() else ""
             )
             return result
 
@@ -5759,6 +5887,28 @@ gh() {
                     self.issue(login=login),
                 ]
                 self.assertEqual(self.output("report", issues=issues), "comment: 42\n")
+
+    def test_a_drill_submits_only_the_drill_marker_and_reconcile_ignores_it(self):
+        result = self.execute(
+            "report",
+            issues=[],
+            simulate_failure="true",
+            verify_started_at="50",
+            verify_observed_at="60",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("create: --title", result.stdout)
+        self.assertIn(
+            "<!-- failure-report-drill: https://github.com/example/repo/actions/runs/100 "
+            "attempt=1 from=50 at=60 -->",
+            result.create_body,
+        )
+        self.assertNotIn("<!-- failure-report:", result.create_body)
+        reconciled = self.execute(
+            "reconcile", issues=[self.issue()], body=result.create_body
+        )
+        self.assertEqual(reconciled.returncode, 0, reconciled.stderr)
+        self.assertIn("has no newer failure or resolution", reconciled.stdout)
 
     def test_rejected_author_is_diagnosed_before_filing(self):
         for author in ("example-github-actions", None):
@@ -6733,6 +6883,8 @@ class RulesetReporter(ScheduledAuditRule):
             "            sh " + self.BODY + " \\",
             "              --log " + spec["log"] + " \\",
             '              --run-url "$run_url" \\',
+            '              --attempt "${{ github.run_attempt }}" \\',
+            '              --observed-at "$observed_at" \\',
         ]
         for drill in self.drills():
             lines.append("              " + self.flag_text(drill["input"]) + " \\")
@@ -8495,7 +8647,10 @@ class DeadlineDrillRule(unittest.TestCase):
     def test_a_drill_issue_never_closed_fails(self):
         data = self.shipped()
         step = self.escalator(data)
-        step["run"] = step["run"][: step["run"].index("# A drill's issue is closed")]
+        run = step["run"]
+        cut = run.index("# A drill's issue is closed")
+        tail = run[run.rindex(check_workflows.ISSUE_CLOSE_FAILED_TEST) :]
+        step["run"] = run[:cut].rstrip("\n") + "\n" + tail
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("chooses DEADLINE_DRILL_ISSUE once", problems[0])
@@ -8511,7 +8666,10 @@ class DeadlineDrillRule(unittest.TestCase):
             if line.lstrip().startswith("close_comment=$(printf")
             and "A drill's issue is closed by the next successful run" in line
         )
-        del lines[at + 1]
+        close_at = next(
+            i for i in range(at + 1, len(lines)) if lines[i].strip() == check_workflows.ISSUE_CLOSE
+        )
+        del lines[close_at]
         step["run"] = "\n".join(lines)
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
@@ -9026,7 +9184,8 @@ class CommentAuditDrillIssueRule:
         step = self.closer(data)
         run = step["run"]
         cut = run.rindex('AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"')
-        step["run"] = run[:cut].rstrip("\n")
+        tail = run[run.rindex(check_workflows.ISSUE_CLOSE_FAILED_TEST) :]
+        step["run"] = run[:cut].rstrip("\n") + "\n" + tail
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("never chooses", problems[0])
@@ -9036,12 +9195,21 @@ class CommentAuditDrillIssueRule:
         step = self.closer(data)
         run = step["run"]
         cut = run.index("# A drill's issue is closed")
-        cleanup = run[cut:]
+        tail_at = run.rindex(check_workflows.ISSUE_CLOSE_FAILED_TEST)
+        cleanup = run[cut:tail_at]
+        tail = run[tail_at:]
         head = run[:cut]
         anchor = head.index(LOOKUP)
         start = head.rindex("\n", 0, anchor) + 1
         step["run"] = (
-            head[:start] + cleanup.rstrip("\n") + "\n" + head[start:].rstrip("\n")
+            check_workflows.ISSUE_CLOSE_FAILED_INIT
+            + "\n"
+            + head[:start]
+            + cleanup.rstrip("\n")
+            + "\n"
+            + head[start:].rstrip("\n")
+            + "\n"
+            + tail
         )
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)

@@ -108,6 +108,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          echo "OBSERVED_AT=$(date +%s)" >> "$GITHUB_ENV"
           set -o pipefail
           python Tools/check-pins.py 2>&1 | tee pin-audit.log
 
@@ -131,6 +132,8 @@ jobs:
           # one. The limit is far past any list this repository is likely to hold.
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           run_id=${{ github.run_id }}
+          observed_at=${OBSERVED_AT:-$(date +%s)}
+          run_marker="<!-- failure-report: $run_url attempt=${{ github.run_attempt }} at=$observed_at -->"
           reconcile_issue() {
             read_reconcile_runs() {
               body=$(gh issue view "$1" --json body --jq '.body') || return 1
@@ -156,9 +159,12 @@ jobs:
                     if read_reconcile_runs "$1"; then read_after_close_ok='true'; break; fi
                   done
                   if [ -z "$read_after_close_ok" ]; then
-                    gh issue reopen "$1" --comment "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it."
+                    gh issue reopen "$1" || return 1
+                    gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it." || return 1
+                    return 1
                   elif [ -n "$reported" ] && [ "$reported" -gt "$run_id" ] && { [ -z "$resolved" ] || [ "$reported" -gt "$resolved" ]; }; then
-                    gh issue reopen "$1" --comment "Run $reported reported on this issue while this pass was closing it, so it is open again."
+                    gh issue reopen "$1" || return 1
+                    gh issue comment "$1" --body "Run $reported reported on this issue while this pass was closing it, so it is open again." || return 1
                   else
                     printf 'run %s already resolved issue #%s after this failure started, so it stays closed\n' "$resolved" "$1"
                   fi
@@ -219,7 +225,7 @@ jobs:
             printf '%s\n' "$detail" | sed 's/^/    /'
             printf '\n%s\n' "$closing"
             # The closer counts only text inside this marker as a failure report.
-            printf '<!-- failure-report: %s -->\n' "$run_url"
+            printf '%s\n' "$run_marker"
           } > pin-audit-issue.md
           # A drill is not a fault, and this step is the one a fault reaches: a drilled run
           # looks the drill's issue up instead, so it never replaces the body a real finding
@@ -243,16 +249,17 @@ jobs:
             issue_body=$(gh issue view "$number" --json body --jq '.body')
             open=$(printf '%s\n' "$issue_body" | sed -n 's/^    //p')
             body_run=$(printf '%s\n' "$issue_body" | awk 'NR == 1 || /^<!-- failure-report: [^>]*-->$/ { print }' | grep -o 'actions/runs/[0-9]*' | awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)
-            if [ -n "$body_run" ] && [ "$body_run" -gt "$run_id" ]; then
+            body_at=$(printf '%s\n' "$issue_body" | awk '/^<!-- failure-report: [^>]*-->$/ { print }' | grep -o ' at=[0-9]*' | awk -F= 'length($2) <= 18 && $2 !~ /^0/ {print $2}' | sort -n | tail -1 || true)
+            if { [ -n "$body_at" ] && [ "$body_at" -gt "$observed_at" ]; } || { [ -n "$body_at" ] && [ "$body_at" -eq "$observed_at" ] && [ -n "$body_run" ] && [ "$body_run" -gt "$run_id" ]; } || { [ -z "$body_at" ] && [ -n "$body_run" ] && [ "$body_run" -gt "$run_id" ]; }; then
               printf 'run %s already wrote a newer report on issue #%s, so this run leaves its body alone\n' "$body_run" "$number"
             else
               if [ "$open" != "$findings" ]; then
                 gh issue edit "$number" --body-file pin-audit-issue.md
                 reconcile_issue "$number"
-              elif ! printf '%s\n' "$issue_body" | grep -qxF "<!-- failure-report: $run_url -->"; then
+              elif ! printf '%s\n' "$issue_body" | grep -qxF "$run_marker"; then
                 # Record a repeated finding as a marker comment, not a body rewrite: an
                 # older run must not replace newer findings while refreshing its marker.
-                gh issue comment "$number" --body "<!-- failure-report: $run_url -->"
+                gh issue comment "$number" --body "$run_marker"
                 reconcile_issue "$number"
               fi
             fi
@@ -302,6 +309,7 @@ jobs:
             gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it."
             return 1
           }
+          close_failed=''
           if [ -n "$number" ]; then
             read_runs "$number"
             if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ] && { [ -z "$resolved" ] || [ "$reported" -gt "$resolved" ]; }; then
@@ -310,8 +318,9 @@ jobs:
               # A report can land between the read above and this close, so read again after
               # it and reopen the issue when a newer id is there.
               close_comment=$(printf '%s\n\n<!-- resolution: %s -->' "The pin audit passes again as of run $run_url, so every pin still matches its release. The next failure opens this again." "$run_url")
-              gh issue close "$number" --comment "$close_comment"
-              read_after_close "$number"
+              gh issue comment "$number" --body "$close_comment"
+              gh issue close "$number"
+              read_after_close "$number" || close_failed=1
               if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ] && { [ -z "$resolved" ] || [ "$reported" -gt "$resolved" ]; }; then
                 gh issue reopen "$number"
                 gh issue comment "$number" --body "Run $reported reported on this issue while this pass was closing it, so it is open again."
@@ -330,12 +339,16 @@ jobs:
               printf 'run %s reported on the drill issue #%s after this pass started, so it stays open\n' "$reported" "$number"
             else
               close_comment=$(printf '%s\n\n<!-- resolution: %s -->' "A drill's issue is closed by a later passing run: the pin audit passed on run $run_url, and the drill that filed this asked for a failure rather than finding one." "$run_url")
-              gh issue close "$number" --comment "$close_comment"
-              read_after_close "$number"
+              gh issue comment "$number" --body "$close_comment"
+              gh issue close "$number"
+              read_after_close "$number" || close_failed=1
               if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ] && { [ -z "$resolved" ] || [ "$reported" -gt "$resolved" ]; }; then
                 gh issue reopen "$number"
                 gh issue comment "$number" --body "Run $reported reported on this issue while this pass was closing it, so it is open again."
               fi
             fi
+          fi
+          if [ -n "$close_failed" ]; then
+            exit 1
           fi
 

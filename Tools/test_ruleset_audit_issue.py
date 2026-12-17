@@ -69,6 +69,10 @@ class IssueBodyRule(unittest.TestCase):
             str(self.log),
             "--run-url",
             URL,
+            "--attempt",
+            "1",
+            "--observed-at",
+            "1700000000",
             "--trigger",
             trigger,
         ]
@@ -97,7 +101,9 @@ class IssueBodyRule(unittest.TestCase):
         self.assertTrue(run.stdout.endswith("\n"))
         # Only text inside this marker counts as a failure report for the closer, so a
         # passing run's close comment cannot keep or reopen the issue.
-        self.assertIn(f"<!-- failure-report: {URL} -->", run.stdout)
+        self.assertIn(
+            f"<!-- failure-report: {URL} attempt=1 at=1700000000 -->", run.stdout
+        )
         # A drilled body opens with two: the sentence saying the failure was asked for, and
         # the branch's own wording under it.
         self.assertGreaterEqual(len(self.paragraphs(run)), 3, run.stdout)
