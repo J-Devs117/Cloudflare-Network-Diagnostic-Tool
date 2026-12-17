@@ -24,7 +24,6 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SECRET = "GITHUB_DISPATCH_TOKEN"
 OTHER = "GITHUB_RELEASE_TOKEN"
 DOC_NAME = "docs/Workers-Builds.md"
 
@@ -38,6 +37,9 @@ def load(name, filename):
 
 
 secret = load("check_worker_secret", "check-worker-secret.py")
+# The name the fixtures below are built around is the one the Worker's code reads, so a
+# rename in `src/index.js` moves it here too and no copy is left to edit by hand.
+SECRET = secret.binding_name(secret.CODE.read_text(encoding="utf-8"))
 
 CODE = (
     "async function dispatch(env) {\n"
