@@ -12,7 +12,7 @@ protection of user systems.
 
 If you discover a security issue, **DO NOT** open a public GitHub Issue.
 
-Instead, please report it privately using [GitHub's private vulnerability reporting](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0/security/advisories/new).
+Instead, please report it privately using [GitHub's private vulnerability reporting](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/security/advisories/new).
 
 Please include:
 

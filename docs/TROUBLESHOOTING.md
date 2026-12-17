@@ -159,7 +159,7 @@ servers before filing a bug.
 
 ## Getting help
 
-1. Search [existing issues](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0/issues).
+1. Search [existing issues](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/issues).
 2. Review [Architecture](./Architecture.md) and [Modules](./Modules.md).
 3. Open an issue with the request frame, the response (or stderr) and your
    runtime versions.
