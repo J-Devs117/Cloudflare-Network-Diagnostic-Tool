@@ -9,8 +9,8 @@ Worker no longer reads. The rule is therefore pinned here, case by case: the tre
 is, a name changed in the prose, in a command and in the quoted error line, the name
 dropped from that quote, a throw that names no secret, two throws of which only one does,
 a README with no quote at all, a credential-shaped name that is not this secret, a
-`secret put` command naming a suffixless or lowercase name or no name at all, and a
-runbook note whose copy is stale, one of its two copies stale, or missing.
+`secret put` command naming a suffixless, lowercase, quoted or continued name or no name
+at all, and a runbook note whose copy is stale, one of its two copies stale, or missing.
 
 `main` is held to its printed line and its status as well, because `Tools/run-tests.py`
 reads only the status: a check that reported nothing and a check that found nothing have to
@@ -171,12 +171,67 @@ class AgreementTest(unittest.TestCase):
         text = README + "`npx wrangler secret put` asks for the value on stdin.\n"
         self.assertEqual(checker.check(CODE, text), [])
 
+    def test_a_quoted_secret_put_argument_is_compared(self):
+        for quoted in ('"DISPATCH_CREDENTIAL"', "'DISPATCH_CREDENTIAL'"):
+            stale = README.replace("put " + BINDING_NAME, "put " + quoted)
+            findings = checker.check(CODE, stale)
+            self.assertEqual(len(findings), 1)
+            self.assertIn(f"{checker.README_NAME}:4", findings[0])
+            self.assertIn("DISPATCH_CREDENTIAL", findings[0])
+
+    def test_a_quoted_right_argument_passes(self):
+        for quoted in ('"' + BINDING_NAME + '"', "'" + BINDING_NAME + "'"):
+            text = README.replace("put " + BINDING_NAME, "put " + quoted)
+            self.assertEqual(checker.check(CODE, text), [])
+
+    def test_a_continued_secret_put_command_passes(self):
+        text = README.replace(
+            "npx wrangler secret put " + BINDING_NAME,
+            "npx wrangler secret put \\\n  " + BINDING_NAME,
+        )
+        self.assertEqual(checker.check(CODE, text), [])
+
+    def test_a_continued_secret_put_command_with_a_wrong_name_is_a_finding(self):
+        stale = README.replace(
+            "npx wrangler secret put " + BINDING_NAME,
+            "npx wrangler secret put \\\n  DISPATCH_CREDENTIAL",
+        )
+        findings = checker.check(CODE, stale)
+        self.assertEqual(len(findings), 1)
+        self.assertIn(f"{checker.README_NAME}:4", findings[0])
+        self.assertIn("DISPATCH_CREDENTIAL", findings[0])
+
+    def test_a_continued_quoted_wrong_argument_is_a_finding(self):
+        stale = README.replace(
+            "npx wrangler secret put " + BINDING_NAME,
+            'npx wrangler secret put \\\n  "DISPATCH_CREDENTIAL"',
+        )
+        findings = checker.check(CODE, stale)
+        self.assertEqual(len(findings), 1)
+        self.assertIn(f"{checker.README_NAME}:4", findings[0])
+        self.assertIn("DISPATCH_CREDENTIAL", findings[0])
+
     def test_a_stale_secret_put_command_in_a_doc_is_a_finding(self):
         doc = DOC + "Run `npx wrangler secret put DISPATCH_CREDENTIAL` to fix it.\n"
         findings = checker.check(CODE, README, [(DOC_NAME, doc)])
         self.assertEqual(len(findings), 1)
         self.assertIn(f"{DOC_NAME}:4", findings[0])
         self.assertIn("DISPATCH_CREDENTIAL", findings[0])
+
+    def test_a_quoted_continued_secret_put_command_in_a_doc_is_compared(self):
+        doc = DOC + (
+            "Run `npx wrangler secret put \\\n  \"DISPATCH_CREDENTIAL\"` to fix it.\n"
+        )
+        findings = checker.check(CODE, README, [(DOC_NAME, doc)])
+        self.assertEqual(len(findings), 1)
+        self.assertIn(f"{DOC_NAME}:4", findings[0])
+        self.assertIn("DISPATCH_CREDENTIAL", findings[0])
+
+    def test_a_continued_quoted_right_argument_in_a_doc_passes(self):
+        doc = DOC + (
+            "Run `npx wrangler secret put \\\n  \"" + BINDING_NAME + "\"` to fix it.\n"
+        )
+        self.assertEqual(checker.check(CODE, README, [(DOC_NAME, doc)]), [])
 
     def test_two_stale_copies_are_two_findings_in_line_order(self):
         stale = README.replace(BINDING_NAME, STALE_NAME)

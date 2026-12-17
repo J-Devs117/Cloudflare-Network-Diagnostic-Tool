@@ -12,8 +12,9 @@ The README gives this name in several places: the token step, the dashboard step
 commands, the `secret list` line, and the error line a reader is told to search the logs
 for. Every one is held to `env.<name>`, because a reader who sets the name the prose gives
 must set the name the code reads. Each name a `wrangler secret put` command passes is held
-to the same binding whatever its spelling or suffix, so a command that writes another name
-is a finding even when that name is not credential-shaped. The error line is derived from
+to the same binding whatever its spelling or suffix, quoted or not, and even when a
+backslash continues the command onto the next line. A command that writes another name is
+a finding even when that name is not credential-shaped. The error line is derived from
 the code's own `throw`, not written here: its first clause is the sentence a log row
 carries, and the README has to quote that sentence, so a reworded throw fails here rather
 than leaving a reader searching for a line nothing prints.
@@ -70,9 +71,13 @@ THROWN = re.compile(
 # A name shaped like a GitHub credential, which is the shape this secret's name has. A
 # name like `CLOUDFLARE_ACCOUNT_ID` is not one, so it is not compared.
 CREDENTIAL = re.compile(r"\b[A-Z][A-Z0-9_]*_(?:TOKEN|SECRET|KEY)\b")
-# A name passed to `wrangler secret put`, read whatever its spelling or suffix: a command
-# naming another entry writes a secret the Worker does not read.
-PUT_NAME = re.compile(r"""\bwrangler\s+secret\s+put\s+(?P<name>[^\s`"'<>),;.:]+)""")
+# A name passed to `wrangler secret put`, read whatever its spelling or suffix, quoted
+# with either mark or not: a command naming another entry writes a secret the Worker does
+# not read.
+PUT_NAME = re.compile(
+    r"""\bwrangler\s+secret\s+put\s+"""
+    r"""(?P<name>"[^"\n]*"|'[^'\n]*'|[^\s`"'<>),;.:]+)"""
+)
 
 
 def binding_name(code_text):
@@ -101,7 +106,33 @@ def names_on(line):
 
 def put_names(line):
     """Every name one line passes to `wrangler secret put`, deduped."""
-    return set(found.group("name") for found in PUT_NAME.finditer(line))
+    names = set()
+    for found in PUT_NAME.finditer(line):
+        name = found.group("name")
+        if len(name) >= 2 and name[0] == name[-1] and name[0] in "\"'":
+            name = name[1:-1]
+        names.add(name)
+    return names
+
+
+def logical_lines(lines):
+    """Join backslash continuation lines, keeping each command's first line number."""
+    joined = []
+    parts = []
+    start = None
+    for index, line in lines:
+        if start is None:
+            start = index
+        if line.endswith("\\"):
+            parts.append(line[:-1])
+            continue
+        parts.append(line)
+        joined.append((start, "".join(parts)))
+        parts = []
+        start = None
+    if start is not None:
+        joined.append((start, "".join(parts)))
+    return joined
 
 
 def paragraphs(text):
@@ -138,7 +169,8 @@ def check(code_text, readme_text, docs=()):
     clause = message.split(":", 1)[0].strip()
     tail = clause[len(binding):].strip() if clause.startswith(binding) else ""
     findings = []
-    for index, line in enumerate(readme_text.splitlines(), 1):
+    numbered = list(enumerate(readme_text.splitlines(), 1))
+    for index, line in logical_lines(numbered):
         observed = names_on(line) | put_names(line)
         wrong = sorted(name for name in observed if name != binding)
         if wrong:
@@ -166,7 +198,7 @@ def check(code_text, readme_text, docs=()):
         for lines in paragraphs(doc_text):
             if not any(WORKER in line for _, line in lines):
                 continue
-            for index, line in lines:
+            for index, line in logical_lines(lines):
                 observed = names_on(line) | put_names(line)
                 if binding in observed:
                     named = True
