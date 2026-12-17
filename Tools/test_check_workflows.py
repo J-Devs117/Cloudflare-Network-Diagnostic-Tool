@@ -77,10 +77,10 @@ requires from `ci.yml`: a `paths`,
 required job renamed or removed, a job that gained an `if:` and a renamed job in
 `core-checks.yml` each fail, while the five jobs and their two legs pass, and the daily
 schedule on `ci.yml` that judges a tip nothing else touches: a dropped cron and a cron that
-does not fire every day each fail, while the shipped one passes, and `codeql.yml`'s weekly
+does not fire every day each fail, while the shipped one passes, and `codeql.yml`'s
 schedule, which the audit watch can only report once it has fired: a dropped cron, one due
-monthly and one restricted to a single month each fail, while the shipped weekly cron and a
-daily one pass.
+monthly and one restricted to a single month each fail, while the shipped daily cron and a
+weekly one pass.
 and the hand-only repair that starts a stale audit: a `schedule` or `push` trigger fails
 because it would dispatch without being asked, a missing `actions: write` or a command
 without its flag fails because a hand dispatch would then repair nothing, and the write
@@ -7663,7 +7663,7 @@ class TipSchedule(unittest.TestCase):
 
 
 class WeeklyScanSchedule(unittest.TestCase):
-    """`.github/workflows/codeql.yml` must keep the weekly cron the audit watch ages."""
+    """`.github/workflows/codeql.yml` must keep a cron of at least weekly for the audit watch."""
 
     def setUp(self):
         check_workflows.problems.clear()
@@ -7727,7 +7727,7 @@ class WeeklyScanSchedule(unittest.TestCase):
         self.assertEqual(self.failures(data), [])
 
     def test_a_daily_cron_passes(self):
-        # More often than weekly is what the eight-day bound tolerates.
+        # A daily cron fires more often than weekly, so it satisfies the rule.
         data = self.workflow()
         data["on"]["schedule"] = [{"cron": "37 21 * * *"}]
         self.assertEqual(self.failures(data), [])

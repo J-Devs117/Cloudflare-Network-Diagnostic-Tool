@@ -619,12 +619,13 @@ proves that copy runs and not that the audit still runs — from inside `ci.yml`
 job — a check required on `main`, so the next pull request reports it — and fails when that
 run is older than a day and a half (`--max-age-hours`, exclusive: a run exactly that old
 still passes), when the audit has never succeeded, or when no `*-audit.yml` is found to watch
-at all. It also ages `codeql.yml`'s weekly `schedule` against the longest slot its own cron
-allows plus a day — eight days for the shipped Friday cron, two if the file were edited to a
-daily one — whatever its run concluded: that cron is not the workflow's only run — every push
-and pull request scans — but it is the only one that re-reads unchanged code against CodeQL's
-current queries, and a red weekly scan opens no issue. That watch reads a workflow's cron,
-its bound and its start point from the file, so a removed `schedule` fails its judged run too
+at all. It also ages `codeql.yml`'s newest successful run, whatever trigger created it,
+against the longest slot its own cron allows plus a day — two days for the shipped daily
+cron, eight if the file carried a weekly one — because that schedule is not the workflow's
+only run — every push and pull request scans — but it is the only one that re-reads
+unchanged code against CodeQL's current queries, and a red scan opens no issue. That watch
+reads a workflow's cron, its bound and its start point from the file, so a removed `schedule`
+fails its judged run too
 — one `ci.yml` run later, though, and not on the edit. So `Tools/check-workflows.py` is what
 holds the schedule in place, on the pull request itself: it fails a `codeql.yml` whose
 `schedule` was dropped or whose cron is due less often than weekly, because a dropped one
@@ -793,7 +794,7 @@ concluded while it waited is dispatched again, as main-health was after finishin
 seconds during the drill, and `cancel-in-progress` is false so no press is stopped with
 part of the five audits dispatched.
 
-The press starts the other schedules too. `codeql.yml`'s weekly scan and every workflow the
+The press starts the other schedules too. `codeql.yml`'s scan and every workflow the
 tree schedules that is not an audit — `macos.yml` and `security-scan.yml` today — are judged
 by the newest run their own `schedule` created against the bound that cron allows, the same
 bound the watchdog ages them with, and one past it is started on the press's ref when the

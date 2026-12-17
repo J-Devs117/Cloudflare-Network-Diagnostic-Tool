@@ -47,8 +47,8 @@ on:
     branches: [ main ]
   # 05:19 UTC daily, off the hour: GitHub starts scheduled runs late under load, and this
   # minute is clear of the daily crons the other files already hold — 05:13, 05:17 and
-  # 05:23 at this hour, 06:27 and 06:43 in the next one, 07:26 after them. The two that
-  # run weekly hold 21:37 on a Friday and 02:00 on a Sunday.
+  # 05:23 at this hour, 06:27 and 06:43 in the next one, 07:26 after them, and 21:37.
+  # `security-scan.yml` holds 02:00 on a Sunday.
   schedule:
     - cron: '19 5 * * *'
   workflow_dispatch:

@@ -19,8 +19,8 @@ on:
   # fork's own branch, and `branches: ["main"]` would skip it without a word.
   pull_request:
   schedule:
-    - cron: '37 21 * * 5'
-  # A hand dispatch starts the scan the weekly cron would. That is how
+    - cron: '37 21 * * *'
+  # A hand dispatch starts the scan the daily cron would. That is how
   # `Tools/check-audit-runs.py --dispatch-stale` delivers this workflow's work while the
   # cron is silent: no request can create a `schedule` run, so a press can only start the
   # workflow and the line it repairs still reports the cron until it fires again. The

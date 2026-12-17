@@ -69,7 +69,7 @@ started keeps skipping most of its slots, which is what GitHub documents — a `
 best effort, has no upper bound on its delay, and a dropped occurrence leaves no row at
 all. Either way the first run the cron creates is judged like any other.
 
-The weekly `codeql.yml` scan is watched for a different reason, one step further out. Its
+The `codeql.yml` scan is watched for a different reason, one step further out. Its
 `schedule` is not the only run that judges `main`: every push and pull request scans the
 change, and a hand dispatch scans it too, so a cron GitHub stops creating runs for leaves
 nothing unjudged. What it leaves is the tree unscanned against CodeQL's current queries and
@@ -81,11 +81,11 @@ advisory data as the run a cron starts, so a dispatch is a repair here, while a 
 failed is not a success and does not clear the line. What that gives up is the proof that
 the cron itself fires, since a successful push run is fresh too; the press below still reads
 the newest run the `schedule` created, whatever it concluded, and starts the workflow when
-that is past the bound, so the cron's own question is reported there. The bound is read from the cron in `codeql.yml` rather than written beside it: the
-shipped `37 21 * * 5` is a week, so the bound is eight days, and an edit that made that cron
-daily would move the bound to two days with it. That is the difference between a watch that
-follows the schedule and one that certifies a cadence nobody checked. `--max-age-hours`
-does not move it, since that flag is the audits' daily threshold.
+that is past the bound, so the cron's own question is reported there. The bound is read from
+the cron in `codeql.yml` rather than written beside it: the shipped daily cron has a one-day
+slot, so its bound is two days, and a weekly cron's would be eight. That is the difference
+between a watch that follows the schedule and one that certifies a cadence nobody checked.
+`--max-age-hours` does not move it, since that flag is the audits' daily threshold.
 
 Which workflows are watched is read from the tree, from the `schedule:` trigger itself
 rather than from a list here: every workflow that carries one is judged, and `macos.yml`
@@ -210,7 +210,7 @@ wrong. A stale date is something the API said; no answer is not.
 this makes seventeen — the tip of `main`, then per audit its newest success, the count of
 the runs `schedule` created and its run at the tip, filtered by that tip's sha rather than
 listed and scanned so a page of newer runs cannot hide it, plus one for the nightly, one
-for the weekly scan's newest success and one for each other scheduled workflow (`macos.yml`
+for the CodeQL scan's newest success and one for each other scheduled workflow (`macos.yml`
 and `security-scan.yml` today) — on each of the two `Validate` legs, plus one more when a
 failure is being confirmed, one when that confirmation cannot read the success history it
 would excuse the audit with, one per audit the file lookup says `main` does not carry, and
@@ -277,7 +277,7 @@ dispatch something by hand and work out which file that means.
 A red line from `macos.yml`, `security-scan.yml` or `codeql.yml` was that same report with
 no repair behind it: this mode started the five audits and nothing else, so a schedule one
 of those lines reported could only be cleared from the Actions tab. So the press judges
-those too — `codeql.yml`'s weekly scan and every other workflow the tree schedules, which is
+those too — `codeql.yml`'s scan and every other workflow the tree schedules, which is
 `other_scheduled()` rather than a list, so a cron that lands tomorrow is here without a name
 being added — each by the question its own line asks: the newest run its `schedule` created,
 whatever it concluded, against the longest slot its cron allows plus a day. One the file
@@ -380,11 +380,12 @@ NIGHTLY_SINCE = (
 # entry here fails rather than waits: an absence nothing can age is a schedule watched by
 # nothing.
 SCHEDULE_SINCE = {
-    # The commit whose CodeQL workflow carried this cron from its first commit.
+    # The daily cron the CodeQL workflow carries now. The commit that lands this cron dates
+    # it, so the entry names the cron alone until the merge exists to name.
     "codeql.yml": (
-        "2026-11-22T08:43:44Z",
-        "37 21 * * 5",
-        "ceb48bd56b11aa793ec6c900cb02d4eb1c056f24",
+        None,
+        "37 21 * * *",
+        None,
     ),
     # The commit that moved the macOS checks out of the release gate onto a schedule.
     "macos.yml": (
@@ -400,7 +401,7 @@ SCHEDULE_SINCE = {
         "4706cc090acd06c594929750b560a6d89d98182d",
     ),
 }
-# The weekly CodeQL scan. Its `schedule` is not the only run of that workflow — every push,
+# The CodeQL scan. Its `schedule` is not the only run of that workflow — every push,
 # pull request and hand dispatch runs it — but it is the only one that re-reads unchanged
 # code against CodeQL's current queries and advisory data, and a red one opens no issue, so a
 # tree that has gone unscanned is reported nowhere else. The run aged is that workflow's
@@ -410,8 +411,8 @@ SCHEDULE_SINCE = {
 # least weekly.
 CODEQL_WORKFLOW = "codeql.yml"
 # How much later than its own cron a delivered slot may be before the run is called
-# missing: a day. Measured here, a slot arrives hours late at best — the weekly scan's two
-# runs came 5h53m and 5h25m after their Friday — and a whole dropped slot of a daily cron
+# missing: a day. Measured here, a slot arrives hours late at best — the scan's two runs
+# came 5h53m and 5h25m after their slot — and a whole dropped slot of a daily cron
 # costs a day, so this still fails one the dispatcher skipped outright. It is deliberately
 # not `MAX_AGE_HOURS`, which is the audits' own threshold and a flag a press may lower.
 SCHEDULE_SLACK_HOURS = 24.0
@@ -689,7 +690,7 @@ def other_scheduled(scheduled):
     """The scheduled workflows with no watch of their own, in name order.
 
     `scheduled` is what `scheduled_workflows()` read. The audits are judged by their last
-    success, `ci.yml` by its nightly run and `codeql.yml` by its weekly scan, so what is
+    success, `ci.yml` by its nightly run and `codeql.yml` by its scan, so what is
     left is everything else: one line each, aged against its own cron.
     """
     named = set(audits())
@@ -742,7 +743,7 @@ def newest_run(body):
     """The run the API answered as its newest, or None when it carries none.
 
     Every caller asks for one run — `status=success` for an audit's last success,
-    `event=schedule` for a cron's own fire, on the nightly or the weekly scan — so the first
+    `event=schedule` for a cron's own fire, on the nightly or the CodeQL scan — so the first
     entry is the one to read. `total_count` is not trusted on its own: a body that says 0
     while carrying a run would otherwise read as a workflow that has never run.
     """
@@ -1238,7 +1239,7 @@ def repair_clause(name):
 
 
 def scan_repair_clause(name):
-    """What a reader of the weekly scan's line can do about it, given the tree.
+    """What a reader of the scan's line can do about it, given the tree.
 
     Unlike `repair_clause`, a dispatch is a repair here: the line is aged from the
     workflow's newest success of any trigger, and a dispatch that succeeds re-reads the
@@ -1653,7 +1654,7 @@ def scheduled_note(name, body, problem):
 
 
 def scan_record_note(name, body, problem, now):
-    """The record line for the weekly scan: what its own cron did, aged.
+    """The record line for the CodeQL scan: what its own cron did, aged.
 
     A record, not a judgment. The scan's line is aged from its newest success of any
     trigger, so a dispatch that succeeds clears it; without this line a cron that has
@@ -2319,7 +2320,7 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             )
             say(f"dispatched {name} on {args.ref}: it {note}{started}")
 
-    # The schedules the audits' lines do not cover: `codeql.yml`'s weekly scan and every
+    # The schedules the audits' lines do not cover: `codeql.yml`'s scan and every
     # other workflow the tree schedules. A red line from one of them named only the Actions
     # tab, because this mode started an audit and nothing else. Each is judged by the
     # question its own line asks — the newest run its `schedule` created, whatever it
@@ -2532,7 +2533,7 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
                 nightly_clause = f"the nightly {NIGHTLY_WORKFLOW} has stopped firing"
                 print(f"FAIL: {nightly_line}", file=sys.stderr)
 
-    # A step out again: the weekly scan. Its cron is not the only run of that workflow, so
+    # A step out again: the CodeQL scan. Its cron is not the only run of that workflow, so
     # this is not about a tip going unjudged — it is the only run that re-reads unchanged
     # code, and nothing else would report it stopping. The run aged is the workflow's newest
     # success of any trigger, so a dispatch that read the same code against the same queries
@@ -2547,7 +2548,7 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
     weekly_bound, unreadable = schedule_bound(scheduled.get(CODEQL_WORKFLOW) or [])
     if not args.dispatch_stale and weekly_bound is None:
         missed += 1
-        codeql_clause = f"the weekly {CODEQL_WORKFLOW} scan cannot be aged"
+        codeql_clause = f"the {CODEQL_WORKFLOW} scan cannot be aged"
         print(
             f"FAIL: .github/workflows/{CODEQL_WORKFLOW} "
             + (
@@ -2555,7 +2556,7 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
                 if unreadable
                 else "carries no `schedule:` cron this can read"
             )
-            + ", so the weekly scan it starts is watched by nothing; "
+            + ", so the scan it starts is watched by nothing; "
             "`Tools/check-workflows.py` holds that schedule in place",
             file=sys.stderr,
         )
@@ -2576,10 +2577,10 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
                 "api.github.com returned something this cannot read (not a JSON object)"
             )
         if codeql_trouble:
-            codeql_clause = f"nothing is known about the weekly {CODEQL_WORKFLOW} scan"
+            codeql_clause = f"nothing is known about the {CODEQL_WORKFLOW} scan"
             print(
                 f"unknown {CODEQL_WORKFLOW}: {codeql_trouble}, so nothing is known "
-                "about its weekly scan"
+                "about its scan"
             )
         else:
             codeql_since, codeql_due = schedule_start(
@@ -2594,18 +2595,18 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
                 codeql_due,
             )
             if codeql == "fresh":
-                codeql_clause = f"the weekly {CODEQL_WORKFLOW} scan is fresh"
+                codeql_clause = f"the {CODEQL_WORKFLOW} scan is fresh"
                 print(f"ok {codeql_line}")
             elif codeql == "missed":
                 missed += 1
-                codeql_clause = f"the weekly {CODEQL_WORKFLOW} scan is stale"
+                codeql_clause = f"the {CODEQL_WORKFLOW} scan is stale"
                 print(f"FAIL: {codeql_line}", file=sys.stderr)
             elif codeql == "unknown":
-                codeql_clause = f"nothing is known about the weekly {CODEQL_WORKFLOW} scan"
+                codeql_clause = f"nothing is known about the {CODEQL_WORKFLOW} scan"
                 print(f"unknown {codeql_line}")
             elif codeql == "waiting":
                 codeql_clause = (
-                    f"the weekly {CODEQL_WORKFLOW} scan has no successful run here"
+                    f"the {CODEQL_WORKFLOW} scan has no successful run here"
                 )
                 print(f"waiting {codeql_line}")
             else:
@@ -2615,10 +2616,10 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
                 # nothing.
                 missed += 1
                 codeql_clause = (
-                    f"the weekly {CODEQL_WORKFLOW} scan has no successful run since its "
+                    f"the {CODEQL_WORKFLOW} scan has no successful run since its "
                     "schedule reached main"
                     if codeql == "overdue"
-                    else f"the weekly {CODEQL_WORKFLOW} scan has no start point to age"
+                    else f"the {CODEQL_WORKFLOW} scan has no start point to age"
                 )
                 print(f"FAIL: {codeql_line}", file=sys.stderr)
 

@@ -185,7 +185,7 @@ every count in it is a count there, and counts what it left stale apart from wha
 already holding, so a held audit does not read as nothing stale; starting a run is
 `actions: write`, which is why it is a workflow of its own and the required `Validate` job
 keeps `actions: read`. The same press starts the schedules the audits' lines do not cover —
-`codeql.yml`'s weekly scan and every workflow the tree schedules, `macos.yml` and
+`codeql.yml`'s scan and every workflow the tree schedules, `macos.yml` and
 `security-scan.yml` today — where the workflow carries a `workflow_dispatch`, and says on the
 line that a started run is not a `schedule` run, so the cron's question is still open and the
 line repeats until it fires again. The dispatch takes a `max_age_hours` input, defaulting to
