@@ -5056,7 +5056,7 @@ class Rollback(unittest.TestCase):
             "total_count": 2,
             "workflow_runs": [other, self.review()["workflow_runs"][0]],
         }
-        status, out, err = run_main(
+        status, out, _ = run_main(
             request=replies(
                 healthy(
                     **{

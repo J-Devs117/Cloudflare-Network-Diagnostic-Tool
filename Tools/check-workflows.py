@@ -6040,28 +6040,46 @@ def check_alert_register(label, data):
         )
 
 
-def check_checkmarx_scan(label, data):
-    """A missing Checkmarx secret must leave the `build` check skipped, not passing.
+def checkmarx_condition(value):
+    """Normalize a workflow condition for comparison with its expected text."""
+    text = str(value or "").strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2].strip()
+    return " ".join(text.split())
 
-    The three secrets are mapped to booleans in `preflight` because neither a job `if:`
-    nor a step `if:` can read `secrets`. `preflight` publishes `ready`, true only when
-    all three are set, and `build` waits on that job and runs only when `ready` is true.
-    A single job that skips its scan steps still reports green, which is the failure this
-    rule exists for. `build` must not be a required check: GitHub can count a skipped
-    job as passing, so requiring it would let a skipped scan satisfy it. The scan job
-    must not hold security-events write; a separate `upload` job receives the report as
-    an artifact and uploads it after a successful or failed scan.
-    """
+
+def checkmarx_needs(job):
+    """The list of jobs a workflow job needs, or an empty list."""
+    needs = job.get("needs")
+    if isinstance(needs, str):
+        return [needs]
+    if isinstance(needs, (list, tuple)):
+        return [str(item) for item in needs]
+    return []
+
+
+def checkmarx_security_events(job):
+    """The job's security-events permission in lower case, or an empty string."""
+    permissions = job.get("permissions")
+    if not isinstance(permissions, dict):
+        return ""
+    return str(permissions.get("security-events") or "").strip().lower()
+
+
+def checkmarx_jobs(label, data):
+    """The preflight, build and upload jobs, or None when any is missing."""
     if data is None:
-        return fail(
-            f"{label} is missing; the Checkmarx scan and its build check are gone"
-        )
-
-    before = len(problems)
+        fail(f"{label} is missing; the Checkmarx scan and its build check are gone")
+        return None
     jobs = data.get("jobs")
     if not isinstance(jobs, dict) or not jobs:
-        return fail(f"{label} has no jobs mapping, so the scan's gate cannot be read")
+        fail(f"{label} has no jobs mapping, so the scan's gate cannot be read")
+        return None
+    return checkmarx_required_jobs(label, jobs)
 
+
+def checkmarx_required_jobs(label, jobs):
+    """Check that the three Checkmarx jobs exist and are mappings."""
     preflight = jobs.get(CHECKMARX_PREFLIGHT)
     build = jobs.get(CHECKMARX_BUILD)
     upload = jobs.get(CHECKMARX_UPLOAD)
@@ -6076,86 +6094,65 @@ def check_checkmarx_scan(label, data):
         fail(
             f"{label} has no {CHECKMARX_UPLOAD!r} job, so scan results are never uploaded"
         )
-    if not all(isinstance(job, dict) for job in (preflight, build, upload)):
-        return
+    return (
+        (preflight, build, upload)
+        if all(isinstance(job, dict) for job in (preflight, build, upload))
+        else None
+    )
 
-    def normalized_condition(value):
-        text = str(value or "").strip()
-        if text.startswith("${{") and text.endswith("}}"):
-            text = text[3:-2].strip()
-        return " ".join(text.split())
 
-    needs = build.get("needs")
-    if isinstance(needs, str):
-        waiting = [needs]
-    elif isinstance(needs, (list, tuple)):
-        waiting = [str(item) for item in needs]
-    else:
-        waiting = []
-    if CHECKMARX_PREFLIGHT not in waiting:
+def checkmarx_build_gate(label, build):
+    """Check the build job's dependency, readiness gate and permissions."""
+    if CHECKMARX_PREFLIGHT not in checkmarx_needs(build):
         fail(
             f"{label}: job {CHECKMARX_BUILD!r} does not need "
             f"{CHECKMARX_PREFLIGHT!r}, so it can run while the scan is skipped"
         )
-
-    gate = normalized_condition(build.get("if"))
     expected_gate = (
         f"needs.{CHECKMARX_PREFLIGHT}.outputs.{CHECKMARX_READY} == 'true'"
     )
+    gate = checkmarx_condition(build.get("if"))
     if gate != expected_gate:
         fail(
             f"{label}: job {CHECKMARX_BUILD!r} has if: {gate!r} instead of "
             f"{expected_gate!r}, so a skipped scan can still report a passing build"
         )
-
-    build_permissions = build.get("permissions")
-    if not isinstance(build_permissions, dict):
+    if not isinstance(build.get("permissions"), dict):
         fail(
             f"{label}: job {CHECKMARX_BUILD!r} does not set its own permissions, so "
             "its effective permissions cannot be held to contents read without "
             "security-events write"
         )
-    elif (
-        str(build_permissions.get("security-events") or "").strip().lower()
-        == "write"
-    ):
+    elif checkmarx_security_events(build) == "write":
         fail(
             f"{label}: job {CHECKMARX_BUILD!r} holds security-events: write; the scan "
             f"job must not hold that permission, only {CHECKMARX_UPLOAD!r} may"
         )
 
-    upload_needs = upload.get("needs")
-    if isinstance(upload_needs, str):
-        upload_waiting = [upload_needs]
-    elif isinstance(upload_needs, (list, tuple)):
-        upload_waiting = [str(item) for item in upload_needs]
-    else:
-        upload_waiting = []
-    if CHECKMARX_BUILD not in upload_waiting:
+
+def checkmarx_upload_gate(label, upload):
+    """Check the upload job's dependency, gate and security-events permission."""
+    if CHECKMARX_BUILD not in checkmarx_needs(upload):
         fail(
             f"{label}: job {CHECKMARX_UPLOAD!r} does not need {CHECKMARX_BUILD!r}, "
             "so it can upload before the scan saves a report"
         )
-
-    upload_gate = normalized_condition(upload.get("if"))
+    upload_gate = checkmarx_condition(upload.get("if"))
     if upload_gate != CHECKMARX_UPLOAD_JOB_IF:
         fail(
             f"{label}: job {CHECKMARX_UPLOAD!r} has if: {upload_gate!r} instead of "
             f"{CHECKMARX_UPLOAD_JOB_IF!r}, so a failed scan's report may not be "
             "uploaded or a skipped scan may still run the upload"
         )
-
-    upload_permissions = upload.get("permissions")
-    if (
-        not isinstance(upload_permissions, dict)
-        or str(upload_permissions.get("security-events") or "").strip().lower()
-        != "write"
-    ):
+    if checkmarx_security_events(upload) != "write":
         fail(
             f"{label}: job {CHECKMARX_UPLOAD!r} does not hold security-events: write, "
             "so upload-sarif cannot upload the report"
         )
 
+
+def checkmarx_preflight_env(label, preflight):
+    """Check that preflight maps each secret to an emptiness flag."""
     env = preflight.get("env") if isinstance(preflight.get("env"), dict) else {}
     for secret in CHECKMARX_SECRETS:
         flag = secret + "_SET"
@@ -6168,26 +6165,25 @@ def check_checkmarx_scan(label, data):
                 "reported as false"
             )
 
+
+def checkmarx_ready_step(label, preflight):
+    """The step that produces the ready output, or None when it cannot be read."""
     outputs = preflight.get("outputs")
     ready = outputs.get(CHECKMARX_READY) if isinstance(outputs, dict) else None
-    ready_text = str(ready or "").strip()
-    output = CHECKMARX_OUTPUT.match(ready_text)
+    output = CHECKMARX_OUTPUT.match(str(ready or "").strip())
     if output is None:
         fail(
             f"{label}: {CHECKMARX_PREFLIGHT!r} has no output {CHECKMARX_READY!r} "
             "from a step, so the build job has nothing to gate on"
         )
-        return
-
+        return None
     step_id = output.group(1)
-    steps = [
-        step for step in preflight.get("steps") or [] if isinstance(step, dict)
-    ]
     check = next(
         (
             step
-            for step in steps
-            if str(step.get("id") or "").strip() == step_id
+            for step in preflight.get("steps") or []
+            if isinstance(step, dict)
+            and str(step.get("id") or "").strip() == step_id
         ),
         None,
     )
@@ -6196,8 +6192,12 @@ def check_checkmarx_scan(label, data):
             f"{label}: output {CHECKMARX_READY!r} reads step {step_id!r}, which "
             f"{CHECKMARX_PREFLIGHT!r} does not define"
         )
-        return
+        return None
+    return check
 
+
+def checkmarx_step_env(label, check):
+    """Check that the readiness step does not override a secret flag."""
     step_env = check.get("env") if isinstance(check.get("env"), dict) else {}
     for secret in CHECKMARX_SECRETS:
         flag = secret + "_SET"
@@ -6207,10 +6207,48 @@ def check_checkmarx_scan(label, data):
                 f"{flag!r} in its own env"
             )
 
-    # Verify the entire readiness script as a small shell grammar. Only the
-    # conjunction, its branch delimiters and direct writes are executable here.
-    # Diagnostics live in a separate step, so shell data, assignments and nested
-    # commands cannot be mistaken for part of the readiness proof.
+
+def checkmarx_script_branches(label, tail):
+    """Split the script after the conjunction into its checked branches."""
+    then_body, otherwise, remaining = tail.partition("\nelse\n")
+    # Preserve an empty else branch so a missing false write is reported as such.
+    else_body, closed, after = ("\n" + remaining).partition("\nfi")
+    if not otherwise or not closed or (after and not after.startswith("\n")):
+        fail(
+            f"{label}: the step producing {CHECKMARX_READY!r} does not have a "
+            "readable if/else block after the conjunction"
+        )
+        return None
+    return then_body, else_body, after
+
+
+def checkmarx_script_writes(label, then_body, else_body):
+    """Check that each branch holds only its direct ready write."""
+    for body, value, branch in (
+        (then_body, "true", "successful conjunction branch"),
+        (else_body, "false", "else branch"),
+    ):
+        lines = body.strip("\n")
+        if not lines or any(
+            (match := CHECKMARX_READY_WRITE.fullmatch(line)) is None
+            or match.group(1) != value
+            for line in lines.split("\n")
+        ):
+            fail(
+                f"{label}: the step producing {CHECKMARX_READY!r} never writes "
+                f"ready={value} to $GITHUB_OUTPUT in the {branch} as a direct write"
+            )
+            return False
+    return True
+
+
+def checkmarx_ready_script(label, check):
+    """Verify the entire readiness script as a small shell grammar.
+
+    Only the conjunction, its branch delimiters and direct writes are executable here.
+    Diagnostics live in a separate step, so shell data, assignments and nested commands
+    cannot be mistaken for part of the readiness proof.
+    """
     script = "\n".join(
         line
         for raw in str(check.get("run") or "").split("\n")
@@ -6222,69 +6260,75 @@ def check_checkmarx_scan(label, data):
             f"{label}: the step producing {CHECKMARX_READY!r} does not require all "
             "three secret flags at the start of its script"
         )
-    else:
-        then_body, otherwise, rest = script[condition.end():].partition("\nelse\n")
-        # Preserve an empty else branch so a missing false write is reported as such.
-        else_body, closed, after = ("\n" + rest).partition("\nfi")
-        if not otherwise or not closed or (after and not after.startswith("\n")):
-            fail(
-                f"{label}: the step producing {CHECKMARX_READY!r} does not have a "
-                "readable if/else block after the conjunction"
-            )
-        else:
-            for body, value, branch in (
-                (then_body, "true", "successful conjunction branch"),
-                (else_body, "false", "else branch"),
-            ):
-                if not body.strip("\n") or any(
-                    (match := CHECKMARX_READY_WRITE.fullmatch(line)) is None
-                    or match.group(1) != value
-                    for line in body.strip("\n").split("\n")
-                ):
-                    fail(
-                        f"{label}: the step producing {CHECKMARX_READY!r} never writes "
-                        f"ready={value} to $GITHUB_OUTPUT in the {branch} as a direct write"
-                    )
-                    break
-            else:
-                if after:
-                    fail(
-                        f"{label}: the step producing {CHECKMARX_READY!r} writes ready "
-                        "outside its checked if/else branches or runs other shell commands"
-                    )
+        return
+    branches = checkmarx_script_branches(label, script[condition.end():])
+    if branches is None:
+        return
+    then_body, else_body, after = branches
+    if not checkmarx_script_writes(label, then_body, else_body):
+        return
+    if after:
+        fail(
+            f"{label}: the step producing {CHECKMARX_READY!r} writes ready "
+            "outside its checked if/else branches or runs other shell commands"
+        )
 
-    def allowed_step_condition(step, allowed):
-        if "if" not in step:
-            return True
-        value = str(step.get("if") or "").strip()
-        if value.startswith("${{") and value.endswith("}}"):
-            value = value[3:-2].strip()
-        return " ".join(value.split()) in allowed
 
-    def uses_action(step, prefix):
-        return str(step.get("uses") or "").strip().startswith(prefix)
+def checkmarx_preflight_rules(label, preflight):
+    """Check preflight's secret flags, ready output, step and script."""
+    checkmarx_preflight_env(label, preflight)
+    check = checkmarx_ready_step(label, preflight)
+    if check is None:
+        return
+    checkmarx_step_env(label, check)
+    checkmarx_ready_script(label, check)
 
-    build_steps = [
-        step for step in build.get("steps") or [] if isinstance(step, dict)
-    ]
+
+def checkmarx_unconditional(step):
+    """Whether a step has no if condition, so it always runs."""
+    return "if" not in step
+
+
+def step_uses_action(step, prefix):
+    """Whether a step's uses value starts with the given action prefix."""
+    return str(step.get("uses") or "").strip().startswith(prefix)
+
+
+def checkmarx_saves_artifact(step):
+    """Whether an artifact step saves the SARIF report and fails when it is missing."""
+    settings = step.get("with")
+    if not isinstance(settings, dict):
+        return False
+    if str(settings.get("name") or "").strip() != CHECKMARX_ARTIFACT:
+        return False
+    path = str(settings.get("path") or "").strip()
+    missing = str(settings.get("if-no-files-found") or "").strip()
+    return path == "cx_result.sarif" and missing == "error"
+
+
+def checkmarx_scan_step(label, build_steps):
+    """Check that the build job runs an unconditional Checkmarx scan step."""
     scan_steps = [
         step
         for step in build_steps
-        if uses_action(step, "checkmarx/ast-github-action@")
+        if step_uses_action(step, "checkmarx/ast-github-action@")
     ]
     if not scan_steps:
         fail(
             f"{label}: job {CHECKMARX_BUILD!r} has no checkmarx/ast-github-action "
             "step, so the gated job runs without scanning"
         )
-    elif not any(allowed_step_condition(step, ()) for step in scan_steps):
+    elif not any(checkmarx_unconditional(step) for step in scan_steps):
         fail(
             f"{label}: the Checkmarx scan step in job {CHECKMARX_BUILD!r} is "
             "conditional, so it can be skipped while the build check passes"
         )
 
+
+def checkmarx_build_uploads(label, build_steps):
+    """Check that the scan job does not upload SARIF itself."""
     if any(
-        uses_action(step, "github/codeql-action/upload-sarif@")
+        step_uses_action(step, "github/codeql-action/upload-sarif@")
         for step in build_steps
     ):
         fail(
@@ -6293,10 +6337,13 @@ def check_checkmarx_scan(label, data):
             f"separate {CHECKMARX_UPLOAD!r} job"
         )
 
+
+def checkmarx_artifact_step(label, build_steps):
+    """Check the SARIF artifact step's condition, name, path and missing-report rule."""
     artifact_steps = [
         step
         for step in build_steps
-        if uses_action(step, "actions/upload-artifact@")
+        if step_uses_action(step, "actions/upload-artifact@")
     ]
     if not artifact_steps:
         fail(
@@ -6308,7 +6355,7 @@ def check_checkmarx_scan(label, data):
             step
             for step in artifact_steps
             if "if" in step
-            and normalized_condition(step.get("if")) == CHECKMARX_ARTIFACT_IF
+            and checkmarx_condition(step.get("if")) == CHECKMARX_ARTIFACT_IF
         ]
         if not allowed_artifacts:
             fail(
@@ -6317,12 +6364,7 @@ def check_checkmarx_scan(label, data):
                 "failed scan is lost"
             )
         elif not any(
-            isinstance(step.get("with"), dict)
-            and str(step["with"].get("name") or "").strip()
-            == CHECKMARX_ARTIFACT
-            and str(step["with"].get("path") or "").strip() == "cx_result.sarif"
-            and str(step["with"].get("if-no-files-found") or "").strip() == "error"
-            for step in allowed_artifacts
+            checkmarx_saves_artifact(step) for step in allowed_artifacts
         ):
             fail(
                 f"{label}: the SARIF artifact step in job {CHECKMARX_BUILD!r} must "
@@ -6330,13 +6372,23 @@ def check_checkmarx_scan(label, data):
                 "the report is missing"
             )
 
-    upload_steps = [
-        step for step in upload.get("steps") or [] if isinstance(step, dict)
+
+def checkmarx_build_step_rules(label, build):
+    """Check the build job's steps."""
+    build_steps = [
+        step for step in build.get("steps") or [] if isinstance(step, dict)
     ]
+    checkmarx_scan_step(label, build_steps)
+    checkmarx_build_uploads(label, build_steps)
+    checkmarx_artifact_step(label, build_steps)
+
+
+def checkmarx_download_step(label, upload_steps):
+    """Check the upload job downloads the SARIF artifact."""
     download_steps = [
         step
         for step in upload_steps
-        if uses_action(step, "actions/download-artifact@")
+        if step_uses_action(step, "actions/download-artifact@")
     ]
     if not download_steps:
         fail(
@@ -6353,10 +6405,13 @@ def check_checkmarx_scan(label, data):
             f"{CHECKMARX_ARTIFACT!r} artifact"
         )
 
+
+def checkmarx_upload_sarif_step(label, upload_steps):
+    """Check the upload job runs an unconditional SARIF upload step."""
     upload_sarif_steps = [
         step
         for step in upload_steps
-        if uses_action(step, "github/codeql-action/upload-sarif@")
+        if step_uses_action(step, "github/codeql-action/upload-sarif@")
     ]
     if not upload_sarif_steps:
         fail(
@@ -6365,18 +6420,49 @@ def check_checkmarx_scan(label, data):
             "uploaded"
         )
     elif not any(
-        allowed_step_condition(step, ()) for step in upload_sarif_steps
+        checkmarx_unconditional(step) for step in upload_sarif_steps
     ):
         fail(
             f"{label}: the SARIF upload step in job {CHECKMARX_UPLOAD!r} is "
             "conditional, so it can be skipped while the upload check passes"
         )
 
-    if len(problems) == before:
-        print(
-            f"ok {label}: a missing scan secret skips the build check instead of "
-            "passing it, and only the upload job holds security-events write"
-        )
+
+def checkmarx_upload_step_rules(label, upload):
+    """Check the upload job's download and upload steps."""
+    upload_steps = [
+        step for step in upload.get("steps") or [] if isinstance(step, dict)
+    ]
+    checkmarx_download_step(label, upload_steps)
+    checkmarx_upload_sarif_step(label, upload_steps)
+
+
+def check_checkmarx_scan(label, data):
+    """A missing Checkmarx secret must leave the `build` check skipped, not passing.
+
+    The three secrets are mapped to booleans in `preflight` because neither a job `if:`
+    nor a step `if:` can read `secrets`. `preflight` publishes `ready`, true only when
+    all three are set, and `build` waits on that job and runs only when `ready` is true.
+    A single job that skips its scan steps still reports green, which is the failure this
+    rule exists for. `build` must not be a required check: GitHub can count a skipped
+    job as passing, so requiring it would let a skipped scan satisfy it. The scan job
+    must not hold security-events write; a separate `upload` job receives the report as
+    an artifact and uploads it after a successful or failed scan.
+    """
+    before = len(problems)
+    found = checkmarx_jobs(label, data)
+    if found is not None:
+        preflight, build, upload = found
+        checkmarx_build_gate(label, build)
+        checkmarx_upload_gate(label, upload)
+        checkmarx_preflight_rules(label, preflight)
+        checkmarx_build_step_rules(label, build)
+        checkmarx_upload_step_rules(label, upload)
+        if len(problems) == before:
+            print(
+                f"ok {label}: a missing scan secret skips the build check instead of "
+                "passing it, and only the upload job holds security-events write"
+            )
 
 
 def check_base_ref(loaded):

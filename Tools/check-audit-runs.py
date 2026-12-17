@@ -444,13 +444,16 @@ PIN_CHECK_STEP = "Audit every pin against its release"
 # the expression in the displayed step name, so the jobs API records the base the run
 # checked out; the run object's nested pull-request refs follow the current PR instead.
 PIN_BASE_PREFIX = "Pin review base "
-PIN_BASE_STEP = re.compile(r"Pin review base ([0-9a-f]{40}) for PR ([1-9][0-9]*)")
+PIN_BASE_STEP = re.compile(r"Pin review base ([0-9a-f]{40}) for PR ([1-9]\d*)")
 # How many times the rollback lookup reads an active Pin review run and how long between
 # reads. Validate can reach the lookup before Pin review finishes; twelve reads cover
 # about a minute, bounded so a review that never finishes still refuses the exception.
 PIN_REVIEW_TRIES = 12
 PIN_REVIEW_PAUSE = 5.0
 PIN_REVIEW_ACTIVE = ("queued", "in_progress", "waiting", "requested", "pending")
+# Per-run outcomes that are not an accept or refuse decision.
+PIN_REVIEW_SKIP = "skip"
+PIN_REVIEW_WAIT = "wait"
 # How much later than its own cron a delivered slot may be before the run is called
 # missing: a day. Measured here, a slot arrives hours late at best — the weekly scan's two
 # runs came 5h53m and 5h25m after their Friday — and a whole dropped slot of a daily cron
@@ -1665,22 +1668,43 @@ def pin_check_ran(body):
     is proof that the pins were checked, so anything short of that proof refuses it.
     """
     jobs = body.get("jobs") if isinstance(body, dict) else None
-    if not isinstance(jobs, list):
+    if not isinstance(jobs, list) or not all(
+        isinstance(job, dict) for job in jobs
+    ):
         return False
+    steps = [
+        step
+        for job in jobs
+        if isinstance(job.get("steps"), list)
+        for step in job["steps"]
+    ]
+    if not all(isinstance(step, dict) for step in steps):
+        return False
+    return any(
+        step.get("name") == PIN_CHECK_STEP
+        and step.get("conclusion") == "success"
+        for step in steps
+    )
+
+
+def pin_review_step_names(body):
+    """Every step name in the jobs listing, or None when any part is malformed."""
+    jobs = body.get("jobs") if isinstance(body, dict) else None
+    if not isinstance(jobs, list) or not all(isinstance(job, dict) for job in jobs):
+        return None
+    names = []
     for job in jobs:
-        if not isinstance(job, dict):
-            return False
         steps = job.get("steps")
         if not isinstance(steps, list):
             continue
-        for step in steps:
-            if (
-                isinstance(step, dict)
-                and step.get("name") == PIN_CHECK_STEP
-                and step.get("conclusion") == "success"
-            ):
-                return True
-    return False
+        if not all(isinstance(step, dict) for step in steps):
+            return None
+        names.extend(
+            name
+            for step in steps
+            if isinstance((name := step.get("name")), str)
+        )
+    return names
 
 
 def pin_review_identity(body):
@@ -1689,29 +1713,18 @@ def pin_review_identity(body):
     The run's pull_requests list can be empty for forks, and its nested refs do not
     record the base the workflow checked out.
     """
-    jobs = body.get("jobs") if isinstance(body, dict) else None
-    if not isinstance(jobs, list):
+    names = pin_review_step_names(body)
+    if names is None:
         return None
     markers = set()
-    for job in jobs:
-        if not isinstance(job, dict):
-            return None
-        steps = job.get("steps")
-        if not isinstance(steps, list):
+    for name in names:
+        if not name.startswith(PIN_BASE_PREFIX):
             continue
-        for step in steps:
-            if not isinstance(step, dict):
-                return None
-            name = step.get("name")
-            if not isinstance(name, str) or not name.startswith(PIN_BASE_PREFIX):
-                continue
-            match = PIN_BASE_STEP.fullmatch(name)
-            if match is None:
-                return None
-            markers.add(match.groups())
-    if len(markers) != 1:
-        return None
-    return markers.pop()
+        match = PIN_BASE_STEP.fullmatch(name)
+        if match is None:
+            return None
+        markers.add(match.groups())
+    return markers.pop() if len(markers) == 1 else None
 
 
 def any_runs_url(repo, workflow, ref):
@@ -1807,27 +1820,27 @@ def scan_record_note(name, body, problem, now):
     )
 
 
-def base_is_current(repo, base, token=None, request=None):
+def base_is_current(repo, base, read):
     """Whether the saved pull request base is still the tip of `main`.
 
     `PR_BASE_SHA` comes from the event that started the run. If `main` moved after that
     event, a Pin review of the saved base no longer covers the tree the merge will make.
     """
-    body, problem = (request or ask)(commits_url(repo), token)
+    body, problem = read(commits_url(repo))
     if problem is not None:
         return False
     tip = tip_of(body)
     return tip is not None and tip["sha"] == base
 
 
-def file_blob_sha(repo, path, ref, token=None, request=None):
+def file_blob_sha(repo, path, ref, read):
     """The blob sha GitHub records for one repository file at a ref, or None if unreadable.
 
     The contents API's `sha` is the Git blob hash: equal hashes at two commits mean the
     same file bytes, without decoding the base64 content. A missing file or an unreadable
     answer is None, which refuses trust rather than assuming the file is unchanged.
     """
-    body, problem = (request or ask)(file_contents_url(repo, path, ref), token)
+    body, problem = read(file_contents_url(repo, path, ref))
     if problem is not None or not isinstance(body, dict):
         return None
     if body.get("type") != "file":
@@ -1836,7 +1849,7 @@ def file_blob_sha(repo, path, ref, token=None, request=None):
     return sha if isinstance(sha, str) and sha else None
 
 
-def pin_review_unchanged(repo, base, head, token=None, request=None):
+def pin_review_unchanged(repo, base, head, read):
     """Whether the Pin review workflow and its checker match at base and head.
 
     A pull request that modifies `pin-review.yml` runs its own copy of the workflow, and
@@ -1846,10 +1859,10 @@ def pin_review_unchanged(repo, base, head, token=None, request=None):
     exception; any difference or unreadable answer refuses it.
     """
     for path in PIN_REVIEW_TRUSTED:
-        base_sha = file_blob_sha(repo, path, base, token, request)
+        base_sha = file_blob_sha(repo, path, base, read)
         if base_sha is None:
             return False
-        head_sha = file_blob_sha(repo, path, head, token, request)
+        head_sha = file_blob_sha(repo, path, head, read)
         if head_sha is None or head_sha != base_sha:
             return False
     return True
@@ -1876,9 +1889,12 @@ def ask(url, token=None):
         return None, f"api.github.com returned something this cannot read ({error})"
 
 
-def pin_review_checked(
-    repo, head, base, number, token=None, request=None, pause=None
-):
+def lookup_with(request, token):
+    """A request callable that uses the given request function and token."""
+    return lambda url: (request or ask)(url, token)
+
+
+def pin_review_checked(repo, pull, read, pause=None):
     """Whether Pin review completed its pin check and passed on a head and current base.
 
     The review reports green on every pull request and skips its pin check unless the
@@ -1894,49 +1910,101 @@ def pin_review_checked(
     successful pin check on this head and base, a changed Pin review workflow or checker
     script, or a base that is no longer the tip of `main`, refuses the rollback exception.
     """
+    head, base, number = pull
     if not isinstance(base, str) or not base or not number:
         return False
-    if not pin_review_unchanged(repo, base, head, token, request):
+    if not pin_review_unchanged(repo, base, head, read):
         return False
+    return pin_review_wait(repo, pull, read, pause)
+
+
+def pin_review_wait(repo, pull, read, pause):
+    """Read the pull request's Pin review runs up to the retry bound."""
+    head = pull[0]
     for attempt in range(PIN_REVIEW_TRIES):
-        body, problem = (request or ask)(review_runs_url(repo, head), token)
+        body, problem = read(review_runs_url(repo, head))
         if problem is not None:
             return False
-        runs = body.get("workflow_runs") if isinstance(body, dict) else None
-        if not isinstance(runs, list):
-            return False
-        for run in runs:
-            if not isinstance(run, dict):
-                return False
-            if run.get("head_sha") != head:
-                continue
-            run_id = run.get("id")
-            if not isinstance(run_id, int) or isinstance(run_id, bool):
-                return False
-            jobs, problem = (request or ask)(review_jobs_url(repo, run_id), token)
-            if problem is not None:
-                return False
-            identity = pin_review_identity(jobs)
-            if identity is not None and identity[1] != str(number):
-                continue
-            if run.get("status") in PIN_REVIEW_ACTIVE:
-                # A queued review may not have published its marker yet. Wait
-                # rather than passing over a potentially newer run for this PR.
-                break
-            if identity is None:
-                return False
-            return (
-                identity[0] == base
-                and run.get("status") == "completed"
-                and run.get("conclusion") == "success"
-                and pin_check_ran(jobs)
-                and base_is_current(repo, base, token, request)
-            )
-        else:
-            return False
+        outcome = pin_review_runs(repo, pull, body, read)
+        if outcome is not None:
+            return outcome
         if attempt + 1 < PIN_REVIEW_TRIES:
             (pause or time.sleep)(PIN_REVIEW_PAUSE)
     return False
+
+
+def pin_review_runs(repo, pull, body, read):
+    """Decide from one runs listing: True, False, or None to wait."""
+    runs = body.get("workflow_runs") if isinstance(body, dict) else None
+    if not isinstance(runs, list):
+        return False
+    return pin_review_listed(repo, pull, runs, read)
+
+
+def pin_review_listed(repo, pull, runs, read):
+    """Read listed runs until one refuses, accepts, or waits."""
+    for run in runs:
+        outcome = pin_review_run(repo, pull, run, read)
+        if outcome == PIN_REVIEW_WAIT:
+            return None
+        if outcome != PIN_REVIEW_SKIP:
+            return outcome
+    return False
+
+
+def pin_review_run(repo, pull, run, read):
+    """'skip', 'wait', True, or False for one listed Pin review run."""
+    if not isinstance(run, dict):
+        outcome = False
+    elif run.get("head_sha") != pull[0]:
+        outcome = PIN_REVIEW_SKIP
+    else:
+        outcome = pin_review_matching_run(repo, pull, run, read)
+    return outcome
+
+
+def pin_review_matching_run(repo, pull, run, read):
+    """Read the run's jobs and decide its outcome for this pull request."""
+    number = pull[2]
+    jobs, identity, readable = read_review_jobs(repo, run, read)
+    if not readable:
+        outcome = False
+    elif identity is not None and identity[1] != str(number):
+        outcome = PIN_REVIEW_SKIP
+    elif run.get("status") in PIN_REVIEW_ACTIVE:
+        # A queued review may not have published its marker yet. Wait
+        # rather than passing over a potentially newer run for this PR.
+        outcome = PIN_REVIEW_WAIT
+    elif identity is None:
+        outcome = False
+    else:
+        outcome = pin_review_passed(repo, pull[1], (identity, run, jobs), read)
+    return outcome
+
+
+def pin_review_passed(repo, base, found, read):
+    """Whether one completed review proves the pin check passed on this base."""
+    identity, run, jobs = found
+    if (
+        identity[0] != base
+        or run.get("status") != "completed"
+        or run.get("conclusion") != "success"
+    ):
+        return False
+    if not pin_check_ran(jobs):
+        return False
+    return base_is_current(repo, base, read)
+
+
+def read_review_jobs(repo, run, read):
+    """The jobs, identity marker, and readability of one Pin review run."""
+    run_id = run.get("id")
+    if not isinstance(run_id, int) or isinstance(run_id, bool):
+        return None, None, False
+    jobs, problem = read(review_jobs_url(repo, run_id))
+    if problem is not None:
+        return None, None, False
+    return jobs, pin_review_identity(jobs), True
 
 
 def open_runs_url(repo, workflow, ref):
@@ -2243,6 +2311,24 @@ def press_step_summary(lines, bound, ref):
     return True
 
 
+def pull_request_ref():
+    """The head, base and number GitHub gives a pull request run, or None."""
+    if os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
+        return None
+    values = tuple(
+        os.environ.get(key)
+        for key in ("PR_HEAD_SHA", "PR_BASE_SHA", "PR_NUMBER")
+    )
+    return values if all(values) else None
+
+
+def rollback_candidate(name, state, body, args):
+    """Whether this run can excuse a stale Pin audit with a Pin review."""
+    if args.dispatch_stale or name != PIN_AUDIT or state is not False:
+        return False
+    return newest_success(body) is not None
+
+
 def main(argv=None, request=None, send=None, now=None, pause=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -2483,21 +2569,15 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             # Pin audit on the repaired `main`. A review that skipped the pin check or ran
             # against an earlier base proves nothing, and a review still in flight is
             # awaited for a bounded time before it is refused.
+            event = pull_request_ref()
             if (
-                state is False
-                and name == PIN_AUDIT
-                and newest_success(body) is not None
-                and not args.dispatch_stale
-                and os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
-                and os.environ.get("PR_HEAD_SHA")
-                and os.environ.get("PR_BASE_SHA")
-                and os.environ.get("PR_NUMBER")
+                rollback_candidate(name, state, body, args)
+                and event is not None
             ):
-                head = os.environ["PR_HEAD_SHA"]
-                base = os.environ["PR_BASE_SHA"]
-                number = os.environ["PR_NUMBER"]
+                head, base, number = event
+                lookup = lookup_with(request, token)
                 if pin_review_checked(
-                    args.repo, head, base, number, token, request, pause
+                    args.repo, (head, base, number), lookup, pause
                 ):
                     stale_message = message
                     message = (
