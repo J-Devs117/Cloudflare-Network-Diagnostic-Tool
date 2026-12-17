@@ -988,9 +988,10 @@ the body on every newer failure, even when the findings match: the body names th
 wrote it, and the closer reads that run id, so skipping the edit would leave an older run
 id in the body and let a delayed passing run close the issue over a newer failure.
 `Tools/check-workflows.py` names the form in each audit's `SCHEDULED_AUDITS` entry, holds
-each reporter to it and fails the other one, and rejects a reporter that compares its
-findings or the open body to skip an update, so none drifts into the other's way of
-writing without a test saying so.
+each reporter to it and fails the other one, and rejects the specific comparison text
+fragments pinned as `ISSUE_FINDINGS_LINE` and `ISSUE_BODY_DIFFERS`, though an equivalent
+comparison written another way is not detected; none should drift into the other's way
+of writing without a test saying so.
 `Tools/test_check_main_health.py` pins the audit itself offline.
 
 `.github/workflows/pin-review.yml` runs the same audit on a pull request that changes a

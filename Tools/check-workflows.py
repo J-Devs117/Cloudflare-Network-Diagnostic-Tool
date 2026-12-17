@@ -640,6 +640,11 @@ VERIFY_ASSET_RECHECK = "served_assets_unchanged"
 VERIFY_RECHECK_REPORT = "recheck_served_assets_for_report"
 VERIFY_FAILURE_ORDER = "failure_order_is_current"
 VERIFY_RECLASSIFY = "refresh_current_failures"
+VERIFY_RECLASSIFY_COMMAND = r"^[ \t]*refresh_current_failures[ \t]*$"
+VERIFY_REFRESH_PASSES_COMMAND = r"^[ \t]*refresh_covering_passes[ \t]*$"
+VERIFY_OPEN_ALERT = "lookup_open_alert"
+VERIFY_TRANSFER_PASSES = "transfer_alert_passes"
+VERIFY_RESTORE_PENDING = "restore_pending_alert"
 VERIFY_PENDING_NUMBER = "pending_reconcile_number"
 VERIFY_RECORD_PENDING = "record_pending_reconcile"
 VERIFY_CLEAR_PENDING = "clear_pending_reconcile"
@@ -3469,7 +3474,7 @@ def check_verify_report(label, data):
             "a later failure for the same tag is filed nowhere"
         )
     comment_at = script.find("gh issue comment")
-    state_at = script.find(VERIFY_ISSUE_STATE)
+    state_at = script.find(VERIFY_ISSUE_STATE, comment_at)
     if state_at < 0 or state_at < comment_at:
         return fail(
             f"{label}: the step that files the issue does not reread the issue state "
@@ -3498,7 +3503,6 @@ def check_verify_report(label, data):
         (VERIFY_REPLACE_GUARD, "does not check the pass again before creating an issue"),
         ('result_marker failure linux "$linux_failure" "$linux_failure_assets" "$run_id"', "does not record the Linux failure order and asset identity"),
         ('result_marker failure windows "$windows_failure" "$windows_failure_assets" "$run_id"', "does not record the Windows failure order and asset identity"),
-        (VERIFY_RECLASSIFY, "does not recompute failure currency from the refreshed covering passes"),
         (VERIFY_RECHECK_REPORT, "does not report an inconclusive asset recheck"),
         ('result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS"', "does not include the Linux pass marker in a failure report"),
         ('result_marker pass windows "$VERIFY_WINDOWS_ORDER" "$VERIFY_WINDOWS_ASSETS"', "does not include the Windows pass marker in a failure report"),
@@ -3531,15 +3535,25 @@ def check_verify_report(label, data):
             f"{label}: the failure step must record passes, reconcile superseded "
             "alerts, and skip superseded reports"
         )
+    if 'gh issue comment "$number" --body "$pass_marker"' not in suppressed:
+        return fail(
+            f"{label}: the failure step does not save a mixed run's pass to the "
+            "open alert when the verification history cannot store it"
+        )
+    initial = script[:guard_at] if guard_at >= 0 else script
+    reclassify_at = command_at(initial, VERIFY_RECLASSIFY_COMMAND)
+    if reclassify_at < 0:
+        return fail(
+            f"{label}: the step that files the issue does not recompute failure "
+            "currency from the refreshed covering passes"
+        )
     if not 0 <= recheck_at < guard_at:
         return fail(
             f"{label}: the failure step must re-check served assets before deciding "
             "whether a failure is current"
         )
     if not (
-        0 <= script.find("refresh_covering_passes")
-        < script.find(VERIFY_RECLASSIFY)
-        < guard_at
+        0 <= command_at(initial, VERIFY_REFRESH_PASSES_COMMAND) < reclassify_at
     ):
         return fail(
             f"{label}: the failure step does not compare each failed platform's asset "
@@ -3552,22 +3566,39 @@ def check_verify_report(label, data):
             "the suppression path and both creation paths"
         )
     creates = command_count(script, "gh issue create")
-    if creates != 2 or any(
-        command_count(branch_body(path, VERIFY_REPLACE_GUARD) or "", "gh issue create") != 1
-        or not (
-            0 <= path.find("read_passes")
-            < path.find(VERIFY_RECHECK_REPORT)
-            < path.find("refresh_covering_passes")
-            < path.find(VERIFY_RECLASSIFY)
-            < path.find(VERIFY_REPLACE_GUARD)
-        )
-        for path in (closed_branch, branch_else_body(script, 'if [ -n "$number" ]; then') or "")
-    ):
-        return fail(
-            f"{label}: the step that files the issue runs `gh issue create` outside the "
-            "branch that checks for a newer passing result after recomputing failure "
-            "currency from refreshed passes in one of the two creation paths"
-        )
+    creation_paths = (
+        closed_branch,
+        branch_else_body(script, 'if [ -n "$number" ]; then') or "",
+    )
+    for path in creation_paths:
+        replace_guard = branch_body(path, VERIFY_REPLACE_GUARD) or ""
+        path_reclassify_at = command_at(path, VERIFY_RECLASSIFY_COMMAND)
+        if (
+            creates != 2
+            or command_count(replace_guard, "gh issue create") != 1
+            or path_reclassify_at < 0
+            or not (
+                0 <= path.find("read_passes")
+                < path.find(VERIFY_RECHECK_REPORT)
+                < path.find("refresh_covering_passes")
+                < path_reclassify_at
+                < path.find(VERIFY_REPLACE_GUARD)
+            )
+            or not (
+                0
+                <= path.find(VERIFY_RECHECK_REPORT)
+                < path.find("linux_failure=$linux_failure_raw")
+                < path.find("windows_failure=$windows_failure_raw")
+                < path.find("refresh_covering_passes")
+            )
+            or "rebuild_failure_marker" not in replace_guard
+        ):
+            return fail(
+                f"{label}: the step that files the issue runs `gh issue create` outside "
+                "the branch that checks for a newer passing result after recomputing "
+                "failure currency from refreshed passes and rebuilding the report in "
+                "one of the two creation paths"
+            )
 
     if not closers:
         return fail(
@@ -3652,6 +3683,9 @@ def check_verify_report(label, data):
         (VERIFY_RECHECK_REPORT + "() {", "has no reporter for an inconclusive asset recheck"),
         (VERIFY_FAILURE_ORDER + "() {", "has no per-failure currency check"),
         (VERIFY_RECLASSIFY + "() {", "has no refreshed failure-currency helper"),
+        (VERIFY_TRANSFER_PASSES + "() {", "has no fallback-pass transfer helper"),
+        (VERIFY_OPEN_ALERT + "() {", "has no open-alert lookup helper"),
+        (VERIFY_RESTORE_PENDING + "() {", "has no pending-alert restore helper"),
         ("latest_matching_pass_run", "does not read the run id of a matching pass"),
         (VERIFY_PENDING_NUMBER + "() {", "has no pending-reconciliation lookup"),
         (VERIFY_RECORD_PENDING + "() {", "does not record an alert as pending reconciliation"),
@@ -3718,6 +3752,11 @@ def check_verify_report(label, data):
             "missing-identity branch before it records a pass, so it can leave or close "
             "an alert without knowing what is served"
         )
+    if VERIFY_RESTORE_PENDING not in guard_body:
+        return fail(
+            f"{label}: the closer does not restore a pending alert before exiting over "
+            "a failed download"
+        )
     if (
         'result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS"' not in closed
         or 'result_marker pass windows "$VERIFY_WINDOWS_ORDER" "$VERIFY_WINDOWS_ASSETS"' not in closed
@@ -3735,12 +3774,17 @@ def check_verify_report(label, data):
     if VERIFY_READ_FAILURE not in before or VERIFY_NEWER_FAILURE not in before:
         return fail(f"{label}: the shared alert reconciliation does not compare a newer failure before closing")
     if not (
-        0 <= before.find(VERIFY_PENDING_NUMBER) < before.find("gh issue list")
+        0 <= before.find(VERIFY_PENDING_NUMBER) < before.find(VERIFY_OPEN_ALERT)
         and VERIFY_RECORD_PENDING in before
     ):
         return fail(
             f"{label}: the shared alert reconciliation does not resume a recorded pending "
             "alert or record the alert as pending before closing it"
+        )
+    if VERIFY_TRANSFER_PASSES not in before:
+        return fail(
+            f"{label}: the shared alert reconciliation does not transfer fallback pass "
+            "markers into the journal before closing an alert"
         )
     if VERIFY_CLEAR_PENDING not in after:
         return fail(
@@ -3771,11 +3815,21 @@ def check_verify_report(label, data):
             f"{label}: the shared alert reconciliation does not reopen inside both the "
             "newer-failure branch and the CLOSED branch"
         )
+    if VERIFY_OPEN_ALERT not in inner:
+        return fail(
+            f"{label}: the shared alert reconciliation does not check for an open "
+            "successor before reopening a closed alert"
+        )
     changed = branch_body(after, VERIFY_ASSETS_CHANGED) or ""
     if VERIFY_ISSUE_STATE not in changed or VERIFY_CLOSED not in changed or "gh issue reopen" not in changed:
         return fail(
             f"{label}: the shared alert reconciliation does not reopen inside the CLOSED "
             "branch when the served assets change after the close"
+        )
+    if VERIFY_OPEN_ALERT not in changed:
+        return fail(
+            f"{label}: the shared alert reconciliation does not check for an open "
+            "successor before restoring a closed alert after a changed asset read"
         )
 
     # The drill is what makes the two steps above reachable on GitHub at all, since the
@@ -6369,14 +6423,28 @@ past 65,536 characters is refused with a 422 that files nothing.
             if entry["job"] not in {job_name for job_name, _ in scoped}:
                 scoped.append((entry["job"], "the job that writes or closes an issue"))
         shared_group = None
+        top_level = data.get("concurrency")
+        top_group = top_level.get("group") if isinstance(top_level, dict) else top_level
         for job_name, role in scoped:
             scoped_job = jobs.get(job_name)
             if not isinstance(scoped_job, dict):
                 serial = None
             elif "concurrency" in scoped_job:
                 serial = scoped_job.get("concurrency")
+                job_group = serial.get("group") if isinstance(serial, dict) else serial
+                if (
+                    isinstance(job_group, str)
+                    and isinstance(top_group, str)
+                    and job_group.strip().casefold() == top_group.strip().casefold()
+                ):
+                    fail(
+                        f"{label}: {role} declares job concurrency group {job_group!r} "
+                        f"matching the workflow's {top_group!r}, so the job shares the "
+                        "workflow's group and can block or cancel its own run"
+                    )
+                    break
             else:
-                serial = data.get("concurrency")
+                serial = top_level
             group = serial.get("group") if isinstance(serial, dict) else None
             if (
                 not isinstance(group, str)

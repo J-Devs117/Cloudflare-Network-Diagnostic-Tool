@@ -246,7 +246,8 @@ DISPATCH_ISSUE='Audit issue'
           if [ -f close-comment ]; then
             cat close-comment
             printf '\n%s\n' "$POST_COMMENTS"
-          fi ;;
+          fi
+          if [ -f issue-comments ]; then cat issue-comments; fi ;;
         *) return 2 ;;
       esac ;;
     'api repos/owner/repo/issues')
@@ -284,6 +285,11 @@ DISPATCH_ISSUE='Audit issue'
         if [ "$take" = yes ]; then cp "$arg" comment-body; break; fi
         if [ "$arg" = '--body-file' ]; then take=yes; fi
       done
+      prev=''
+      for arg in "$@"; do
+        if [ "$prev" = '--body' ]; then printf '%s\n' "$arg" >> issue-comments; fi
+        prev="$arg"
+      done
       if [ -n "$PASS_ON_COMMENT" ]; then
         printf '%s\n' "$PASS_ON_COMMENT" > journal
         if [ "$3" = 5 ]; then printf 'CLOSED\n' > successor-state; else printf 'CLOSED\n' > alert-state; fi
@@ -313,6 +319,16 @@ DISPATCH_ISSUE='Audit issue'
       if [ "$RECHECK_DOWNLOAD_FAIL" = yes ]; then
         case "$dir" in *recheck*) printf 'recheck download failed\n' >&2; return 1 ;; esac
       fi
+      if [ "$FINAL_RECHECK_DOWNLOAD_FAIL" = yes ]; then
+        case "$dir" in
+          *recheck*)
+            count=0
+            if [ -f recheck-count ]; then count=$(cat recheck-count); fi
+            count=$((count + 1))
+            printf '%s\n' "$count" > recheck-count
+            if [ "$count" -ge 2 ]; then printf 'final recheck download failed\n' >&2; return 1; fi ;;
+        esac
+      fi
       source_archive="$RELEASE_ARCHIVE"
       source_sums="$RELEASE_SUMS"
       case "$dir" in
@@ -335,7 +351,8 @@ DISPATCH_ISSUE='Audit issue'
                    linux_assets=None, windows_assets=None,
                    release_archive=ARCHIVE, release_sums=SUMS,
                    recheck_archive="", recheck_sums="", download_fail=False,
-                   recheck_download_fail=False, fail_journal_patch=False,
+                   recheck_download_fail=False, final_recheck_download_fail=False,
+                   fail_journal_patch=False,
                    history_read_error=False, run_id="100",
                    successor_issue="", successor_body="", successor_comments="",
                    successor_state=""):
@@ -373,6 +390,7 @@ DISPATCH_ISSUE='Audit issue'
                 "RECHECK_ARCHIVE": recheck_archive, "RECHECK_SUMS": recheck_sums,
                 "RELEASE_DOWNLOAD_FAIL": "yes" if download_fail else "",
                 "RECHECK_DOWNLOAD_FAIL": "yes" if recheck_download_fail else "",
+                "FINAL_RECHECK_DOWNLOAD_FAIL": "yes" if final_recheck_download_fail else "",
                 "HISTORY_READ_ERROR": "yes" if history_read_error else "",
                 "SUCCESSOR_ISSUE": successor_issue,
                 "SUCCESSOR_BODY": successor_body,
@@ -791,6 +809,135 @@ DISPATCH_ISSUE='Audit issue'
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("closed #2", result.stdout)
             self.assertNotIn("commented #2", result.stdout)
+            journal_text = (pathlib.Path(directory) / "journal").read_text(encoding="utf-8")
+            self.assertIn(marker("pass", "windows", 120, 90, assets), journal_text)
+            delayed = report(
+                directory, "failure", linux="140", windows="116",
+                linux_result="success", windows_result="failure", run_id="92",
+            )
+            self.assertEqual(delayed.returncode, 0, delayed.stderr)
+            self.assertNotIn("created alert", delayed.stdout)
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = pathlib.Path(directory) / "journal"
+            journal.write_text(
+                "Latest successful release verification on each platform.\n\n",
+                encoding="utf-8",
+            )
+            (pathlib.Path(directory) / "journal-state").write_text("CLOSED\n", encoding="utf-8")
+            alert_body = "\n".join([
+                marker("pass", "linux", 120, 90, assets),
+                marker("failure", "windows", 100, 90, assets),
+            ])
+            saved = report(
+                directory, "failure", linux="110", windows="130",
+                linux_result="failure", windows_result="success",
+                body=alert_body, fail_journal_patch=True, run_id="91",
+            )
+            self.assertEqual(saved.returncode, 0, saved.stderr)
+            self.assertIn("closed #2", saved.stdout)
+            posted = (pathlib.Path(directory) / "issue-comments").read_text(encoding="utf-8")
+            self.assertIn(marker("pass", "windows", 130, 91, assets), posted)
+            journal_text = journal.read_text(encoding="utf-8")
+            self.assertIn(marker("pass", "windows", 130, 91, assets), journal_text)
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = pathlib.Path(directory) / "journal"
+            journal.write_text(
+                "Latest successful release verification on each platform.\n\n"
+                + marker("pass", "linux", 120, assets=assets) + "\n",
+                encoding="utf-8",
+            )
+            (pathlib.Path(directory) / "journal-state").write_text("CLOSED\n", encoding="utf-8")
+            result = report(
+                directory, "failure", linux="100", windows="400",
+                linux_result="failure", windows_result="failure", alert=False,
+                final_recheck_download_fail=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("created alert", result.stdout)
+            created = (pathlib.Path(directory) / "created-body").read_text(encoding="utf-8")
+            self.assertIn(marker("failure", "linux", 100, 100, assets), created)
+            self.assertIn(marker("failure", "windows", 400, 100, assets), created)
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = pathlib.Path(directory) / "journal"
+            journal.write_text(
+                "Latest successful release verification on each platform.\n\n"
+                + marker("pass", "linux", 120, assets=assets) + "\n",
+                encoding="utf-8",
+            )
+            (pathlib.Path(directory) / "journal-state").write_text("CLOSED\n", encoding="utf-8")
+            result = report(
+                directory, "failure", linux="100", windows="400",
+                linux_result="failure", windows_result="failure",
+                pass_on_comment=marker("pass", "linux", 120, 91, assets),
+                final_recheck_download_fail=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("created alert", result.stdout)
+            created = (pathlib.Path(directory) / "created-body").read_text(encoding="utf-8")
+            self.assertIn(marker("failure", "linux", 100, 100, assets), created)
+            self.assertIn(marker("failure", "windows", 400, 100, assets), created)
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = pathlib.Path(directory) / "journal"
+            pending = "<!-- verify-release pending-reconcile tag=v1.2.3 issue=2 run=90 -->"
+            journal.write_text(
+                "Latest successful release verification on each platform.\n\n"
+                + marker("pass", "linux", 200, 90, assets) + "\n" + pending + "\n",
+                encoding="utf-8",
+            )
+            (pathlib.Path(directory) / "journal-state").write_text("CLOSED\n", encoding="utf-8")
+            (pathlib.Path(directory) / "alert-state").write_text("CLOSED\n", encoding="utf-8")
+            result = report(
+                directory, "pass", linux="300", windows="400",
+                body=marker("failure", "linux", 100, 80, assets), download_fail=True,
+            )
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("reopened #2", result.stdout)
+            self.assertNotIn("pending-reconcile", journal.read_text(encoding="utf-8"))
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = pathlib.Path(directory) / "journal"
+            pending = "<!-- verify-release pending-reconcile tag=v1.2.3 issue=2 run=90 -->"
+            journal.write_text(
+                "Latest successful release verification on each platform.\n\n"
+                + marker("pass", "linux", 200, 90, assets) + "\n" + pending + "\n",
+                encoding="utf-8",
+            )
+            (pathlib.Path(directory) / "journal-state").write_text("CLOSED\n", encoding="utf-8")
+            (pathlib.Path(directory) / "alert-state").write_text("CLOSED\n", encoding="utf-8")
+            result = report(
+                directory, "pass", linux="300", windows="400",
+                body=marker("failure", "linux", 100, 80, assets), download_fail=True,
+                successor_issue="5", successor_state="OPEN",
+                successor_body=marker("failure", "windows", 250, 80, assets),
+            )
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertNotIn("reopened #2", result.stdout)
+            self.assertIn("Open alert #5 already covers", result.stdout)
+
+        with tempfile.TemporaryDirectory() as directory:
+            journal = pathlib.Path(directory) / "journal"
+            pending = "<!-- verify-release pending-reconcile tag=v1.2.3 issue=2 run=90 -->"
+            journal.write_text(
+                "Latest successful release verification on each platform.\n\n"
+                + marker("pass", "linux", 200, 90, assets) + "\n" + pending + "\n",
+                encoding="utf-8",
+            )
+            (pathlib.Path(directory) / "journal-state").write_text("CLOSED\n", encoding="utf-8")
+            (pathlib.Path(directory) / "alert-state").write_text("CLOSED\n", encoding="utf-8")
+            result = report(
+                directory, "pass", linux="300", windows="400",
+                body=marker("failure", "linux", 100, 80, assets),
+                recheck_download_fail=True,
+                successor_issue="5", successor_state="OPEN",
+                successor_body=marker("failure", "windows", 500, 80, assets),
+            )
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertNotIn("reopened #2", result.stdout)
+            self.assertIn("Open alert #5 already covers", result.stdout)
 
         with tempfile.TemporaryDirectory() as directory:
             journal = pathlib.Path(directory) / "journal"
@@ -2567,6 +2714,9 @@ class VerifyReportRule(unittest.TestCase):
                 "fi",
                 check_workflows.VERIFY_FAILURE_PASS_GUARD,
                 "  printf 'covered\\n'",
+                "  if [ -n \"$pass_marker\" ] && [ \"$history_unknown\" = true ]; then",
+                '    gh issue comment "$number" --body "$pass_marker"',
+                "  fi",
                 "  " + check_workflows.VERIFY_RECONCILE,
                 "  exit 0",
                 "fi",
@@ -2595,18 +2745,24 @@ class VerifyReportRule(unittest.TestCase):
                 "    " + check_workflows.VERIFY_CLOSED,
                 "      read_passes",
                 "      " + check_workflows.VERIFY_RECHECK_REPORT + " || true",
+                "      linux_failure=$linux_failure_raw",
+                "      windows_failure=$windows_failure_raw",
                 "      refresh_covering_passes",
                 "      " + check_workflows.VERIFY_RECLASSIFY,
                 "      " + check_workflows.VERIFY_REPLACE_GUARD,
+                "        rebuild_failure_marker",
                 '        gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md',
                 "      fi",
                 "    fi",
                 "else",
                 "  read_passes",
                 "  " + check_workflows.VERIFY_RECHECK_REPORT + " || true",
+                "  linux_failure=$linux_failure_raw",
+                "  windows_failure=$windows_failure_raw",
                 "  refresh_covering_passes",
                 "  " + check_workflows.VERIFY_RECLASSIFY,
                 "  " + check_workflows.VERIFY_REPLACE_GUARD,
+                "    rebuild_failure_marker",
                 '    gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md',
                 "  fi",
                 "fi",
@@ -2627,6 +2783,7 @@ class VerifyReportRule(unittest.TestCase):
                 "  --pattern mcp-installer-pack.tar.gz --pattern SHA256SUMS --dir dist/report",
                 check_workflows.VERIFY_ASSET_ID,
                 check_workflows.VERIFY_SERVED_ID_REQUIRED,
+                "  " + check_workflows.VERIFY_RESTORE_PENDING,
                 "  printf '::error::could not download both release assets: %s\\n' \"$download\" >&2",
                 "  exit 1",
                 "fi",
@@ -2641,6 +2798,16 @@ class VerifyReportRule(unittest.TestCase):
 
     def state(self):
         return "\n".join((
+            check_workflows.VERIFY_ISSUE_TITLE,
+            check_workflows.VERIFY_OPEN_ALERT + "() {",
+            "  " + check_workflows.VERIFY_ISSUE_LOOKUP,
+            "}",
+            check_workflows.VERIFY_TRANSFER_PASSES + "() {",
+            "  :",
+            "}",
+            check_workflows.VERIFY_RESTORE_PENDING + "() {",
+            "  :",
+            "}",
             check_workflows.VERIFY_BODY_READ,
             check_workflows.VERIFY_COMMENTS_READ,
             "latest_order failure linux",
@@ -2684,13 +2851,15 @@ class VerifyReportRule(unittest.TestCase):
             "}",
             "reconcile_alert() {",
             "  pending_number=$(" + check_workflows.VERIFY_PENDING_NUMBER + ")",
-            check_workflows.VERIFY_ISSUE_TITLE,
-            check_workflows.VERIFY_ISSUE_LOOKUP,
+            "  if [ -n \"$processed\" ]; then",
+            "    number=$(lookup_open_alert)",
+            "  fi",
             '  if [ -n "$number" ]; then',
             "    " + check_workflows.VERIFY_READ_FAILURE,
             "    " + check_workflows.VERIFY_NEWER_FAILURE,
             "      printf 'stays open\n'",
             "    else",
+            "      " + check_workflows.VERIFY_TRANSFER_PASSES,
             "      " + check_workflows.VERIFY_RECORD_PENDING + ' "$number"',
             '      gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again. $marker"',
             "      read_passes",
@@ -2699,11 +2868,13 @@ class VerifyReportRule(unittest.TestCase):
             "      " + check_workflows.VERIFY_NEWER_FAILURE,
             "        " + check_workflows.VERIFY_ISSUE_STATE,
             "        " + check_workflows.VERIFY_CLOSED,
+            "          successor=$(lookup_open_alert)",
             '          gh issue reopen "$number" --comment "newer failure"',
             "        fi",
             "      " + check_workflows.VERIFY_ASSETS_CHANGED,
             "        " + check_workflows.VERIFY_ISSUE_STATE,
             "        " + check_workflows.VERIFY_CLOSED,
+            "          successor=$(lookup_open_alert)",
             '          gh issue reopen "$number" --comment "served assets changed"',
             "        fi",
             "      fi",
@@ -2974,6 +3145,28 @@ class VerifyReportRule(unittest.TestCase):
     def test_a_creation_path_without_refreshed_failure_currency_fails(self):
         script = self.filing().replace(
             "\n      " + check_workflows.VERIFY_RECLASSIFY + "\n", "\n", 1
+        )
+        self.assert_fails(
+            self.workflow(filing=script),
+            "outside the branch that checks for a newer passing result",
+        )
+
+    def test_a_commented_initial_reclassification_fails(self):
+        script = self.filing().replace(
+            "\n" + check_workflows.VERIFY_RECLASSIFY + "\n",
+            "\n# " + check_workflows.VERIFY_RECLASSIFY + "\n",
+            1,
+        )
+        self.assert_fails(
+            self.workflow(filing=script),
+            "does not recompute failure currency from the refreshed covering passes",
+        )
+
+    def test_a_commented_creation_reclassification_fails(self):
+        script = self.filing().replace(
+            "\n      " + check_workflows.VERIFY_RECLASSIFY + "\n",
+            "\n      # " + check_workflows.VERIFY_RECLASSIFY + "\n",
+            1,
         )
         self.assert_fails(
             self.workflow(filing=script),
@@ -4972,6 +5165,22 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
         data = self.workflow(env=self.token())
         data["jobs"]["audit"]["concurrency"].pop("queue")
         self.assert_fails(data, "no `queue: max`")
+
+    def test_a_job_group_matching_the_workflow_group_fails(self):
+        data = self.workflow(env=self.token())
+        data["concurrency"] = {
+            "group": "PIN-AUDIT-ISSUE",
+            "cancel-in-progress": False,
+        }
+        self.assert_fails(data, "matching the workflow's")
+
+    def test_a_job_group_different_from_the_workflow_group_passes(self):
+        data = self.workflow(env=self.token())
+        data["concurrency"] = {
+            "group": "workflow-group",
+            "cancel-in-progress": False,
+        }
+        self.assertEqual(self.failures(data), [])
 
     def test_a_closer_in_another_job_without_the_shared_concurrency_fails(self):
         data = self.workflow(env=self.token())
