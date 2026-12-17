@@ -13,7 +13,8 @@ those are tracked in [ROADMAP.md](./ROADMAP.md).
 
 - Node.js 18+ **or** Python 3.8+ (either runtime is enough)
 - On Windows, a runtime with a valid Authenticode signature (the PowerShell installers
-  skip a candidate whose signature Windows does not report as valid)
+  skip a candidate whose signature Windows does not report as valid, and resolve a
+  `py.exe` candidate to the signed interpreter it launches)
 - An MCP-capable client, or `stdio` plus JSON-RPC
 
 Neither server uses third-party packages, so no `npm install` or `pip install` is

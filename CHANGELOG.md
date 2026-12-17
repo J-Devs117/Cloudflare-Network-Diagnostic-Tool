@@ -201,6 +201,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- The 2026-12-14 Workers Builds reading now names `ec457cd1` as the first `main`
+  commit with neither check row and describes `dc044bc4` as a PR #419 head, not a
+  `main` push, so the runbook no longer claims a main-commit test that never ran.
 - `installers/cli.js status` and `start` read the same config entry, so `start` runs
   the server status checked, including Python-owned installs written by a PowerShell
   installer, passes a config `env` entry to that server, and status rejects a
@@ -214,17 +217,22 @@ entries have been removed. The first version in this repository is `1.0.0`.
   replies, so an intact older pack can still be verified.
   `Tools/check-installers.ps1` skips the old-Node refusal in that mode too.
   The PowerShell installers check a `PATH` candidate's Authenticode signature before
-  probing it and say so in their refusal messages and docs, and the macOS `installers`
+  probing it, resolve a `py.exe` candidate through `sys.executable` to the interpreter
+  it launches, check that interpreter's signature too and write its path to the configs,
+  and say so in their refusal messages and docs, and the macOS `installers`
   checkout sets `persist-credentials: false`.
 - `export_results` with `format: json` now renders numbers in Python the way Node's
   `JSON.stringify` does: `1.0` is `1`, `1e16` is `10000000000000000`, and nested values
   use the same rendering. Object keys use JavaScript property order and a number outside
   the double range becomes `null`, as `JSON.stringify` writes it; previously Python wrote
   `1.0`, `1e+16` and a huge integer with all its digits, and kept insertion order for
-  integer-like keys. Both JSON formatters are iterative, so deeply nested JSON and CSV
-  exports no longer return `-32602`. `Tools/check-conformance.py` pins the numbers,
-  ordering, overflow and deep-nesting cases with `check_json_numbers`, `check_json_deep`
-  and `check_csv_deep`, and
+  integer-like keys. Both JSON formatters are iterative, so the accepted deep JSON and
+  CSV exports no longer return `-32602`, and both servers cap the formatted output at
+  1 MiB of UTF-8 bytes: a larger export returns `-32602` with
+  `export output exceeded 1 MiB limit` before the full document is built and serialised
+  twice. `Tools/check-conformance.py` pins the numbers, ordering, overflow,
+  deep-nesting and output-limit cases with `check_json_numbers`, `check_json_deep`,
+  `check_csv_deep` and `check_json_limit`, and
   `Tools/test_parity.py` includes floats, index keys and a huge integer in its export
   corpus. Docs updated in `docs/Modules.md`, `docs/TROUBLESHOOTING.md`, `docs/ROADMAP.md`
   and `docs/Export.md`.

@@ -29,6 +29,11 @@ MAX_RAW_CHARS = 4096
 MAX_REQUEST_LINE = 1 << 20
 # One message, and the same string in server/index.js, for a line past that cap.
 REQUEST_LINE_MESSAGE = "request line exceeded 1 MiB limit"
+# The formatted export document, in UTF-8 bytes, capped in both servers. Pretty
+# printing a deep or wide value can be many times its input size, and the response
+# carries the document twice, so an oversized export is refused before it is built.
+MAX_EXPORT_BYTES = 1 << 20
+EXPORT_LIMIT_MESSAGE = "export output exceeded 1 MiB limit"
 # Depth either server will parse. Past it a body is answered as raw text instead, so a
 # deeply nested document cannot exhaust the parser's stack (both servers cap it, so the
 # same body gets the same answer).
@@ -726,35 +731,46 @@ def js_json(value):
     return "".join(parts)
 
 
-def js_pretty_json(value, level=0):
+def js_pretty_json(value, level=0, limit=MAX_EXPORT_BYTES):
     """Pretty JSON with two-space indentation, as `JSON.stringify(value, null, 2)` writes it.
 
     `json.dumps` writes a float as `1.0` where `JSON.stringify` writes `1`, and `1e+16`
     where it writes `10000000000000000`. Building the document from `js_string` and
     `js_number` gives `format: json` the same number and string text as the Node server.
     The walk uses an explicit stack so a document nested as deeply as `json.loads`
-    accepts cannot exhaust the Python call stack.
+    accepts cannot exhaust the Python call stack. Output is counted in UTF-8 bytes and
+    `ValueError` is raised once it passes `limit`, so a deep or wide value cannot
+    allocate an unbounded document.
     """
     step = "  "
     parts = []
+    size = 0
+
+    def append(text):
+        nonlocal size
+        size += len(text) if text.isascii() else len(text.encode("utf-8"))
+        if limit is not None and size > limit:
+            raise ValueError(EXPORT_LIMIT_MESSAGE)
+        parts.append(text)
+
     stack = [("value", value, level)]
     while stack:
         kind, payload, depth = stack.pop()
         if kind == "text":
-            parts.append(payload)
+            append(payload)
         elif payload is None:
-            parts.append("null")
+            append("null")
         elif payload is True:
-            parts.append("true")
+            append("true")
         elif payload is False:
-            parts.append("false")
+            append("false")
         elif isinstance(payload, str):
-            parts.append('"' + js_string(payload) + '"')
+            append('"' + js_string(payload) + '"')
         elif isinstance(payload, (int, float)):
-            parts.append(js_number(payload))
+            append(js_number(payload))
         elif isinstance(payload, list):
             if not payload:
-                parts.append("[]")
+                append("[]")
                 continue
             indent = step * (depth + 1)
             stack.append(("text", "\n" + step * depth + "]", 0))
@@ -762,10 +778,10 @@ def js_pretty_json(value, level=0):
                 prefix = ("," if index else "") + "\n" + indent
                 stack.append(("value", payload[index], depth + 1))
                 stack.append(("text", prefix, 0))
-            parts.append("[")
+            append("[")
         elif isinstance(payload, dict):
             if not payload:
-                parts.append("{}")
+                append("{}")
                 continue
             indent = step * (depth + 1)
             items = list(js_items(payload))
@@ -775,7 +791,7 @@ def js_pretty_json(value, level=0):
                 prefix = ("," if index else "") + "\n" + indent + '"' + js_string(key) + '": '
                 stack.append(("value", item, depth + 1))
                 stack.append(("text", prefix, 0))
-            parts.append("{")
+            append("{")
         else:
             raise TypeError(f"cannot render {type(payload).__name__} as JSON")
     return "".join(parts)
@@ -1086,6 +1102,8 @@ class DiagnosticServer:
                 cell = csv_text(value) if isinstance(value, str) else js_json(value)
                 rows.append(f"{csv_cell(csv_text(key))},{csv_cell(cell)}")
             content = "\n".join(rows)
+        if len(content.encode("utf-8")) > MAX_EXPORT_BYTES:
+            raise ValueError(EXPORT_LIMIT_MESSAGE)
         return {"tool": "export_results", "format": format, "status": "ok", "content": content, "timestamp": now()}
 
     def list_tools(self):

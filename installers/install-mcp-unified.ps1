@@ -32,14 +32,22 @@ function Find-Python {
     # `python.exe` on a stock Windows PATH is often the Microsoft Store alias, which prints a
     # notice and exits non-zero instead of running Python. Take the first python.exe or
     # py.exe with a valid Authenticode signature that really runs Python 3.8 or newer, the
-    # version the server needs.
+    # version the server needs. A py.exe launcher can resolve a different interpreter from
+    # the one probed, so resolve sys.executable, check its signature too, and return the
+    # interpreter path that goes into the configs.
     $ErrorActionPreference = "Continue"
     foreach ($name in @("python.exe", "py.exe")) {
         foreach ($candidate in @(Get-Command $name -All -ErrorAction SilentlyContinue)) {
             if (-not (Test-TrustedExecutable $candidate.Source)) { continue }
             try {
                 & $candidate.Source -c "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)" 2>$null | Out-Null
-                if ($LASTEXITCODE -eq 0) { return $candidate }
+                if ($LASTEXITCODE -ne 0) { continue }
+                $resolved = (& $candidate.Source -c "import sys; print(sys.executable)" 2>$null | Out-String).Trim()
+                if ($LASTEXITCODE -ne 0 -or -not $resolved) { continue }
+                if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) { continue }
+                if (-not (Test-TrustedExecutable $resolved)) { continue }
+                & $resolved -c "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)" 2>$null | Out-Null
+                if ($LASTEXITCODE -eq 0) { return [System.IO.Path]::GetFullPath($resolved) }
             } catch {
                 continue
             }
@@ -89,7 +97,7 @@ if ($python) {
     New-Item -ItemType Directory -Path $pythonDir -Force | Out-Null
     $pythonDestination = Join-Path $pythonDir "index.py"
     Copy-Item -LiteralPath $pythonSource -Destination $pythonDestination -Force
-    $pythonCommand = $python.Source
+    $pythonCommand = $python
     $serverConfig = @{
         name = "Cloudflare Network Diagnostic Tool"
         version = $version

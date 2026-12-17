@@ -1595,16 +1595,17 @@ question.
 
 ## Reading, 2026-12-14: the last commit with both rows and the first with none
 
-Read at 13:42Z and 13:52Z on 2026-12-14, on the ten newest commits of `main`, to
-find where the two rows stop. The stop is a clean cut, not a fade: four commits carry
-neither row and six carry both, and no commit in the sample carries only one.
+Read at 13:42Z and 13:52Z on 2026-12-14, on the ten newest commits reachable from
+`main`, to find where the two rows stop. The stop is a clean cut, not a fade: four
+commits carry neither row and six carry both, and no commit in the sample carries
+only one.
 
 | Commit | Pushed | Check runs | `Workers Builds` rows |
 | --- | --- | --- | --- |
 | `3f59ddcf`, merge of #419 | 14 Dec 12:16:03Z | 23 | none |
 | `25887bd1`, the branch update that let #419 merge | 14 Dec 12:12:30Z | 19 | none |
-| `ec457cd1`, merge of #407 | 14 Dec 11:46:09Z | 20 | none |
-| `dc044bc4`, **first with none** | 14 Dec 10:19:19Z | 18 | none |
+| `ec457cd1`, merge of #407, **first with none** | 14 Dec 11:46:09Z | 20 | none |
+| `dc044bc4`, PR #419 head before merge | 14 Dec 10:19:19Z | 18 | none |
 | `181f9f1a`, **last with both** | 12 Dec 16:05:22Z | 77 | both |
 | `31263f1a` | 12 Dec 14:55:55Z | 21 | both |
 | `1e4b552e`, merge of #401 | 12 Dec 14:15:35Z | 21 | both |
@@ -1612,12 +1613,13 @@ neither row and six carry both, and no commit in the sample carries only one.
 | `1255323c`, merge of #398 | 12 Dec 12:21:52Z | 22 | both |
 | `d54371bb`, merge of #399 | 12 Dec 11:50:01Z | 21 | both |
 
-**`181f9f1a` is the last `main` commit that carries both rows, and `dc044bc4` is the
-first that carries neither.** No commit falls between them: a read with
-`since=2026-12-12T15:00:00Z` and `until=2026-12-14T10:19:20Z` against `main` returns
-exactly these two, so the gap of one day and eighteen hours holds no push to test.
-The change therefore happened inside that gap, and no commit exists that would narrow
-it further.
+**`181f9f1a` is the last `main` commit in the sample that carries both rows, and
+`ec457cd1` is the first `main` commit that carries neither.** `ec457cd1` is the next
+first-parent commit on `main` after `181f9f1a`, so the gap of one day and nineteen
+hours holds no other `main` push to test. `dc044bc4` was the head of PR #419 before
+it merged, not a `main` push: it sits in the sample because it is reachable from
+`main`, and its 18 check runs are pull-request runs. The change therefore happened
+inside that gap, and no `main` commit exists that would narrow it further.
 
 The two rows on `181f9f1a` started at 16:06:16Z, fifty-four seconds after the push, and
 both are `completed` with conclusion `failure`, so neither is a late arrival. That
@@ -1625,8 +1627,9 @@ commit holds 77 check runs, far more than the 18 to 23 the 14 December commits h
 which is what a commit looks like after its workflows have been re-run many times; the
 extra rows do not change what the two `Workers Builds` rows say.
 
-`dc044bc4` was the head of PR #419 when the pull request opened, so the first clean
-commit read clean on the pull request as well as on `main`. The merge commit
+`dc044bc4` was the head of PR #419 when the pull request opened, so its 18 check runs
+are pull-request runs, not a `main` push; they show the same absence on the pull
+request. The merge commit
 `3f59ddcf` was read five times between 12:27Z and 13:52Z on 14 December: it held 19
 rows at 12:27Z and 23 at 13:51Z, the four extra being the three `Analyze` rows and
 `Dispatch the audits that are stale`, and none of the five reads found a

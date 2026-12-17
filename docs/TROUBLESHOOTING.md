@@ -115,8 +115,9 @@ A tool that completes but fails returns a normal result with
 
 - `results` must be a JSON object — arrays produce `-32602`.
 - `format` must be `json` or `csv`.
-- Very large inputs produce a very large single response frame; there is no output
-  size limit.
+- The formatted output is capped at 1 MiB (1,048,576 UTF-8 bytes) in both servers; a
+  larger export returns `-32602` with `export output exceeded 1 MiB limit`. Nothing is
+  written to disk.
 
 ## Logging
 

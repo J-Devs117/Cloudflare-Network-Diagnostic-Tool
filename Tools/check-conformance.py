@@ -172,15 +172,16 @@ JSON_NUMBERS_EXPECTED = """{
 }"""
 JSON_DEEP_ID = 55
 CSV_DEEP_ID = 56
+JSON_LIMIT_ID = 57
 JSON_DEEP_DEPTH = 400
 # The compact CSV cell is checked end to end at 600 levels: a depth the old recursive
 # compact writer failed on every supported Python, while both servers accept it now.
 CSV_DEEP_DEPTH = 600
 
 
-def nested_arrays(depth):
+def nested_arrays(depth, leaf=0):
     """A value inside `depth` nested single-item arrays."""
-    value = 0
+    value = leaf
     for _ in range(depth):
         value = [value]
     return value
@@ -188,6 +189,12 @@ def nested_arrays(depth):
 
 JSON_DEEP_RESULTS = {"k": nested_arrays(JSON_DEEP_DEPTH)}
 CSV_DEEP_RESULTS = {"k": nested_arrays(CSV_DEEP_DEPTH)}
+# A small input whose pretty-printed form passes the shared 1 MiB output cap: the
+# document is checked to be refused with the same error on both servers.
+JSON_LIMIT_DEPTH = 100
+JSON_LIMIT_WIDTH = 6000
+JSON_LIMIT_MESSAGE = "export output exceeded 1 MiB limit"
+JSON_LIMIT_RESULTS = {"k": nested_arrays(JSON_LIMIT_DEPTH, [1] * JSON_LIMIT_WIDTH)}
 DOH_REDIRECT_ID = 31
 DOH_UPGRADE_ID = 45
 DOH_IDENTITY_ID = 46
@@ -470,6 +477,8 @@ REQUESTS = [
     # A deeply nested results object must still export instead of escaping as -32602.
     {"jsonrpc": "2.0", "id": JSON_DEEP_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "json", "results": JSON_DEEP_RESULTS}}},
     {"jsonrpc": "2.0", "id": CSV_DEEP_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "csv", "results": CSV_DEEP_RESULTS}}},
+    # The formatted output cap: the input is small, but pretty JSON would be over 1 MiB.
+    {"jsonrpc": "2.0", "id": JSON_LIMIT_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "json", "results": JSON_LIMIT_RESULTS}}},
     # Served by the loopback fixture in main(); the port is filled in by payload().
     {"jsonrpc": "2.0", "id": 26, "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": f"http://127.0.0.1:{DOH_PORT_PLACEHOLDER}/doh/{DOH_CAP}"}}},
     {"jsonrpc": "2.0", "id": 27, "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": f"http://127.0.0.1:{DOH_PORT_PLACEHOLDER}/doh/{DOH_CAP + 1}"}}},
@@ -1066,6 +1075,17 @@ def check_json_deep(label, normalized):
         fail(f"{label}: a {JSON_DEEP_DEPTH}-deep export returned {detail}, expected the indented document")
 
 
+def check_json_limit(label, normalized):
+    """An export past the shared 1 MiB output cap must return the same -32602 error."""
+    response = next((item for item in normalized if item.get("id") == JSON_LIMIT_ID), None)
+    error = (response or {}).get("error") or {}
+    if error.get("code") != -32602 or error.get("message") != JSON_LIMIT_MESSAGE:
+        fail(
+            f"{label}: an export past the output cap returned {json.dumps(response)[:220]}, "
+            f"expected -32602 {JSON_LIMIT_MESSAGE!r}"
+        )
+
+
 def check_csv_deep(label, normalized):
     """A deeply nested CSV cell must still export instead of raising RecursionError."""
     response = next((item for item in normalized if item.get("id") == CSV_DEEP_ID), None)
@@ -1148,6 +1168,7 @@ def run_server(command, workdir, label, doh_fixture):
     check_csv_numbers(label, normalized)
     check_json_numbers(label, normalized)
     check_json_deep(label, normalized)
+    check_json_limit(label, normalized)
     check_csv_deep(label, normalized)
     check_csv_formula(label, normalized)
     return normalized

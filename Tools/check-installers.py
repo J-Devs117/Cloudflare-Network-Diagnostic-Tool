@@ -323,7 +323,21 @@ def check_windows_candidates_are_trusted(name, functions):
         probe_at = block.find("& $candidate.Source")
         if trust_at < 0 or probe_at < 0 or trust_at > probe_at:
             return fail(f"{name}: {function} can run a PATH candidate before checking trust")
-    print(f"ok {name}: it checks a candidate's signature before probing it")
+        if function == "Find-Python":
+            resolved_at = block.find("sys.executable")
+            check_at = block.find("Test-TrustedExecutable $resolved")
+            probe_resolved_at = block.find("& $resolved")
+            return_at = block.find("return [System.IO.Path]::GetFullPath($resolved)")
+            if (
+                resolved_at < 0
+                or check_at < resolved_at
+                or probe_resolved_at < check_at
+                or return_at < probe_resolved_at
+            ):
+                return fail(
+                    f"{name}: {function} does not check the signature of the interpreter a py.exe candidate resolves"
+                )
+    print(f"ok {name}: it checks candidate and resolved Python signatures before probing")
 
 
 def check_cli_node_floor_is_probed(name):

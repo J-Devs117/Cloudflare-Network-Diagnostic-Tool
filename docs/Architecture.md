@@ -78,7 +78,10 @@ On Windows, `node installers/cli.js status` also accepts the Python server entri
 PowerShell installers write in `%APPDATA%\Cloudflare-MCP\config`, and `start` launches
 the entry the configs select. The PowerShell installers check a `PATH` candidate's
 Authenticode signature before running its version probe, so an unsigned runtime is
-skipped.
+skipped. When the selected candidate is the `py.exe` launcher, the installer resolves
+`sys.executable`, checks that interpreter's Authenticode signature too, and writes the
+resolved interpreter path to the configs, so the client does not start a different
+interpreter through the launcher later.
 
 The Node server needs no dependencies; the unified installers write a
 `{"type": "module"}` manifest beside `index.js` and never invoke `npm`.

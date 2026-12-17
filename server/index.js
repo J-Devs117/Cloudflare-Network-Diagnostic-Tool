@@ -21,6 +21,11 @@ const MAX_RAW_CHARS = 4096;
 const MAX_REQUEST_LINE = 1 << 20;
 // One message, and the same string in server/index.py, for a line past that cap.
 const REQUEST_LINE_MESSAGE = 'request line exceeded 1 MiB limit';
+// The formatted export document, in UTF-8 bytes, capped in both servers. Pretty
+// printing a deep or wide value can be many times its input size, and the response
+// carries the document twice, so an oversized export is refused before it is built.
+const MAX_EXPORT_BYTES = 1 << 20;
+const EXPORT_LIMIT_MESSAGE = 'export output exceeded 1 MiB limit';
 // Depth either server will parse. Past it a body is answered as raw text instead, so a
 // deeply nested document cannot exhaust the parser's stack (both servers cap it, so the
 // same body gets the same answer).
@@ -53,6 +58,65 @@ const DNS_NO_ANSWER = 'domain does not resolve';
 // (CWE-1236); both servers prefix the same apostrophe so the documents stay identical.
 const FORMULA_PREFIXES = ['=', '+', '-', '@', '\t', '\r'];
 const csvText = (text) => (FORMULA_PREFIXES.some((prefix) => text.startsWith(prefix)) ? `'${text}` : text);
+
+// Pretty JSON with two-space indentation, as `JSON.stringify(value, null, 2)` writes it,
+// built with an explicit stack and a UTF-8 byte cap so a deep or wide value cannot
+// allocate an unbounded document before the response serialises it twice.
+function boundedPrettyJson(value, limit = MAX_EXPORT_BYTES) {
+  const parts = [];
+  let size = 0;
+  const append = (text) => {
+    size += Buffer.byteLength(text, 'utf8');
+    if (size > limit) throw new Error(EXPORT_LIMIT_MESSAGE);
+    parts.push(text);
+  };
+  const step = '  ';
+  const stack = [{ type: 'value', value, depth: 0 }];
+  while (stack.length) {
+    const item = stack.pop();
+    if (item.type === 'text') {
+      append(item.text);
+      continue;
+    }
+    const { value: current, depth } = item;
+    if (current === null) append('null');
+    else if (current === true) append('true');
+    else if (current === false) append('false');
+    else if (typeof current === 'string' || typeof current === 'number') append(JSON.stringify(current));
+    else if (Array.isArray(current)) {
+      if (current.length === 0) {
+        append('[]');
+        continue;
+      }
+      const indent = step.repeat(depth + 1);
+      stack.push({ type: 'text', text: `\n${step.repeat(depth)}]` });
+      for (let index = current.length - 1; index >= 0; index -= 1) {
+        const prefix = `${index ? ',' : ''}\n${indent}`;
+        stack.push({ type: 'value', value: current[index], depth: depth + 1 });
+        stack.push({ type: 'text', text: prefix });
+      }
+      append('[');
+    } else if (typeof current === 'object') {
+      const keys = Object.keys(current);
+      if (keys.length === 0) {
+        append('{}');
+        continue;
+      }
+      const indent = step.repeat(depth + 1);
+      stack.push({ type: 'text', text: `\n${step.repeat(depth)}}` });
+      for (let index = keys.length - 1; index >= 0; index -= 1) {
+        const key = keys[index];
+        const prefix = `${index ? ',' : ''}\n${indent}${JSON.stringify(key)}: `;
+        stack.push({ type: 'value', value: current[key], depth: depth + 1 });
+        stack.push({ type: 'text', text: prefix });
+      }
+      append('{');
+    } else {
+      append('null');
+    }
+  }
+  return parts.join('');
+}
 
 // Where a caller-supplied URL must not lead: loopback, RFC1918/ULA private, link-local,
 // "this network", CGNAT, IPv4-mapped and NAT64 addresses. Listed explicitly, and mirrored
@@ -479,7 +543,7 @@ class DiagnosticServer {
     if (typeof results !== 'object' || Array.isArray(results)) throw new TypeError('results must be an object');
     let content;
     if (format === 'json') {
-      content = JSON.stringify(results, null, 2);
+      content = boundedPrettyJson(results);
     } else {
       // A string is guarded against a formula shape and every other value is compact
       // JSON, matching the Python server. A nested string sits inside JSON text in its
@@ -490,6 +554,7 @@ class DiagnosticServer {
       };
       content = ['name,value', ...Object.entries(results).map(([key, value]) => `${cell(key)},${cell(value)}`)].join('\n');
     }
+    if (Buffer.byteLength(content, 'utf8') > MAX_EXPORT_BYTES) throw new Error(EXPORT_LIMIT_MESSAGE);
     return { tool: 'export_results', format, status: 'ok', content, timestamp: timestamp() };
   }
 
