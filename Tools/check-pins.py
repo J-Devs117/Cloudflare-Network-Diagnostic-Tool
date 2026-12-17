@@ -156,6 +156,77 @@ def commit_of_ref(ref, fetch_tag_object):
     return tag["object"]["sha"]
 
 
+def release_comment_problem(comment, example, required=True):
+    """Why a pin comment is not a release tag, or None when it is valid."""
+    if not comment and required:
+        return "no release comment; expected `# vX.Y.Z` after the pin"
+    if comment and not RELEASE.match(comment):
+        return f"comment {comment!r} is not a release tag such as {example}"
+    return None
+
+
+def image_reference(image):
+    """The registry reference for a docker image pin: its tag or its digest."""
+    return image.group("tag") or f"sha256:{image.group('digest')}"
+
+
+def image_digest_result(served, image, reference):
+    """Return (ok, message) after the registry answered an image pin lookup."""
+    pinned = f"sha256:{image.group('digest')}"
+    if served != pinned:
+        return (
+            False,
+            f"registry serves {served or 'no digest'} for {reference}, not {pinned}",
+        )
+    return True, f"image digest resolves ({reference})"
+
+
+def image_pin_result(image, comment, resolve_image):
+    """Return (ok, message) for a docker image pin."""
+    problem = release_comment_problem(comment, "v1.7.12", required=False)
+    if problem:
+        return False, problem
+    reference = image_reference(image)
+    try:
+        served = resolve_image(image.group("image"), reference)
+    except LookupError as error:
+        return False, f"cannot reach {image.group('image')}:{reference}: {error}"
+    return image_digest_result(served, image, reference)
+
+
+def action_tag_result(action, comment, resolved):
+    """Return (ok, message) after the tag lookup for an action pin."""
+    if resolved != action.group("sha"):
+        return False, (
+            f"pinned {action.group('sha')}, but {comment} in "
+            f"{repo_of(action.group('action'))} is {resolved}"
+        )
+    return True, f"{comment} resolves to the pinned commit"
+
+
+def action_pin_result(action, comment, resolve_tag):
+    """Return (ok, message) for an action pin."""
+    problem = release_comment_problem(comment, "v4.4.0 or 2.3.48")
+    if problem:
+        return False, problem
+    try:
+        resolved = resolve_tag(action.group("action"), comment)
+    except LookupError as error:
+        return False, f"cannot confirm {comment}: {error}"
+    return action_tag_result(action, comment, resolved)
+
+
+def remote_pin_result(target, comment, resolve_tag, resolve_image):
+    """Return (ok, message) for a non-local pin target."""
+    image = IMAGE.match(target)
+    if image:
+        return image_pin_result(image, comment, resolve_image)
+    action = ACTION.match(target)
+    if not action:
+        return False, "not owner/repo[/subpath]@<40-hex SHA> or a docker image digest"
+    return action_pin_result(action, comment, resolve_tag)
+
+
 def check_pin(pin, resolve_tag, resolve_image):
     """Return (ok, message); ok is None for a local workflow, which has nothing to pin."""
     target, comment = pin.target, pin.comment
@@ -163,37 +234,7 @@ def check_pin(pin, resolve_tag, resolve_image):
     if target.startswith("./"):
         return None, "local workflow, nothing to pin"
 
-    image = IMAGE.match(target)
-    if image:
-        if comment and not RELEASE.match(comment):
-            return False, f"comment {comment!r} is not a release tag such as v1.7.12"
-        reference = image.group("tag") or f"sha256:{image.group('digest')}"
-        try:
-            served = resolve_image(image.group("image"), reference)
-        except LookupError as error:
-            return False, f"cannot reach {image.group('image')}:{reference}: {error}"
-        pinned = f"sha256:{image.group('digest')}"
-        if served != pinned:
-            return False, f"registry serves {served or 'no digest'} for {reference}, not {pinned}"
-        return True, f"image digest resolves ({reference})"
-
-    action = ACTION.match(target)
-    if not action:
-        return False, "not owner/repo[/subpath]@<40-hex SHA> or a docker image digest"
-    if not comment:
-        return False, "no release comment; expected `# vX.Y.Z` after the pin"
-    if not RELEASE.match(comment):
-        return False, f"comment {comment!r} is not a release tag such as v4.4.0 or 2.3.48"
-    try:
-        resolved = resolve_tag(action.group("action"), comment)
-    except LookupError as error:
-        return False, f"cannot confirm {comment}: {error}"
-    if resolved != action.group("sha"):
-        return False, (
-            f"pinned {action.group('sha')}, but {comment} in "
-            f"{repo_of(action.group('action'))} is {resolved}"
-        )
-    return True, f"{comment} resolves to the pinned commit"
+    return remote_pin_result(target, comment, resolve_tag, resolve_image)
 
 
 def with_retries(action, attempts=ATTEMPTS, delay=RETRY_DELAY, sleep=None):
