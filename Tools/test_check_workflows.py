@@ -2022,6 +2022,30 @@ class VerifyReportRule(unittest.TestCase):
             "reads the issue's comments with a call that does not page them",
         )
 
+    def test_a_closer_that_reads_other_authors_comments_fails(self):
+        # The issue lookup checks the issue author, but any participant can comment on
+        # the issue. Reading every comment lets their run link steer the close.
+        script = self.closing().replace(
+            check_workflows.ISSUE_COMMENTS,
+            check_workflows.ISSUE_COMMENTS_UNFILTERED,
+        )
+        self.assert_fails(
+            self.workflow(closing=script),
+            "reads comments from accounts other than `github-actions[bot]`",
+        )
+
+    def test_a_closer_that_compares_runs_as_limited_integers_fails(self):
+        # A huge numeric reference makes `[ -gt ]` fail inside the condition and fall
+        # through to the close branch, taking a genuine newer report away.
+        script = self.closing().replace(
+            check_workflows.ISSUE_NEWER_REPORT,
+            'if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then',
+        )
+        self.assert_fails(
+            self.workflow(closing=script),
+            "closes the issue without comparing that run with this one",
+        )
+
     def test_a_closer_without_the_comparison_fails(self):
         script = self.closing().replace(
             check_workflows.ISSUE_NEWER_REPORT, "if true; then"
@@ -2642,7 +2666,9 @@ class ScheduledAuditRule:
             + "\n"
             + LOOKUP
             + '\nif [ -n "$number" ]; then\n'
-            '  if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then\n'
+            + '  '
+            + check_workflows.ISSUE_NEWER_REPORT
+            + '\n'
             '    printf \'a newer run reported, so the issue stays open\\n\'\n'
             "  else\n"
             '    gh issue close "$number" --comment "$AUDIT_ISSUE"\n'
@@ -3228,7 +3254,8 @@ class ScheduledAuditRule:
             + "\n"
             + check_workflows.ISSUE_RUN_ID
             + "\n"
-            + 'if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then\n'
+            + check_workflows.ISSUE_NEWER_REPORT
+            + "\n"
             + '  printf \'a newer run reported, so the issue stays open\\n\'\n'
             + "else\n"
             + close
@@ -3703,6 +3730,34 @@ class KeyAuditNewestReportRule(unittest.TestCase):
         problems = self.problems_for(self.closer(run))
         self.assertTrue(
             any("does not page them" in problem for problem in problems), problems
+        )
+
+    def test_a_closer_that_reads_other_authors_comments_fails(self):
+        run = self.close().replace(
+            check_workflows.ISSUE_COMMENTS,
+            check_workflows.ISSUE_COMMENTS_UNFILTERED,
+        )
+        problems = self.problems_for(self.closer(run))
+        self.assertTrue(
+            any(
+                "reads comments from accounts other than" in problem
+                for problem in problems
+            ),
+            problems,
+        )
+
+    def test_a_closer_that_compares_runs_as_limited_integers_fails(self):
+        run = self.close().replace(
+            check_workflows.ISSUE_NEWER_REPORT,
+            'if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then',
+        )
+        problems = self.problems_for(self.closer(run))
+        self.assertTrue(
+            any(
+                "closes the issue without comparing that run with this one" in problem
+                for problem in problems
+            ),
+            problems,
         )
 
     def test_a_closer_without_the_newest_run_read_fails(self):

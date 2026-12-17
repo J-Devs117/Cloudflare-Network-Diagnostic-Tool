@@ -875,19 +875,24 @@ DRILL_TITLE = "AUDIT_DRILL_ISSUE"
 DRILL_PASS_CLAIM = "A run that passes closes this issue."
 # A pass proves only its own checkout: an older run can finish after a newer one has
 # already reported a failure, and a closer that closes there takes the newer report away.
-# Every step that closes an issue therefore reads the newest run the issue's body and
-# comments name, and closes only when that run is not newer than its own — main-health's
-# four closing steps as well as each audit's pass closer. `unread` is what goes wrong
-# without the read, `uncompared` without an id to compare against, and `unguarded` without
-# the comparison itself.
+# Every step that closes an issue therefore reads the newest run the issue's body and the
+# comments `github-actions[bot]` wrote, and closes only when that run is not newer than its
+# own — main-health's four closing steps as well as each audit's pass closer. `unread` is
+# what goes wrong without the read, `unauthored` without limiting comments to the bot,
+# `uncompared` without an id to compare against, and `unguarded` without the comparison
+# itself.
 NEWEST_RUN = {
     "unread": (
         "does not read the newest run the issue's body and comments name, so it cannot "
         "tell a fault it repaired from one a newer run reported"
     ),
+    "unauthored": (
+        "reads comments from accounts other than `github-actions[bot]`, so a "
+        "participant can steer the close with a comment of their own"
+    ),
     "uncompared": (
         "compares the newest report with no id of its own, so the guard reads an empty "
-        "value and every numeric test against it fails"
+        "value and every comparison against it fails"
     ),
     "unguarded": (
         "closes the issue without comparing that run with this one, so a run that "
@@ -1504,8 +1509,10 @@ ISSUE_LOOKUP = (
 # after a newer revision has already reported a failure, and closing there would take that
 # report away: every body and comment the audits write names the run that wrote it, and a
 # run id only grows, so the newest id the issue names says whether anything was written
-# since this run started. The read and the guard it feeds are pinned whole, because a
-# closer that dropped either would close a report it never read.
+# since this run started. Only comments from `github-actions[bot]` count: the issue lookup
+# already checks the issue author, but a participant can comment on that issue, and a run
+# link in their comment must not steer the close. The read and the guard it feeds are
+# pinned whole, because a closer that dropped either would close a report it never read.
 ISSUE_LAST_RUN = (
     "reported=$(printf '%s\\n%s\\n' \"$body\" \"$comments\" | grep -o "
     "'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)"
@@ -1522,24 +1529,68 @@ ISSUE_LAST_RUN_FORMS = (ISSUE_LAST_RUN, ISSUE_LAST_RUN_KEPT)
 # The comments read that feeds it, pinned whole as well. `gh issue view --json comments`
 # answers with the first hundred comments, and the newest report in a long thread is the
 # last one: a closer that read the comments that way would close over a report it never
-# saw. The `reported=` line above is a second pin, so a closer that kept the read and lost
-# the page is still named.
+# saw. `--jq` keeps only comments written by `github-actions[bot]`, because a participant
+# can comment on the issue and must not steer its closure. The `reported=` line above is a
+# second pin, so a closer that kept the read and lost the page is still named.
 ISSUE_COMMENTS = (
     "comments=$(gh api --paginate "
-    '"repos/${{ github.repository }}/issues/$1/comments" --jq \'.[].body\')'
+    '"repos/${{ github.repository }}/issues/$1/comments" --jq '
+    '\'.[] | select(.user.login == "github-actions[bot]") | .body\')'
 )
 # The same read for a step that composes a body of its own, under the names that keep the
 # issue's words out of it.
 ISSUE_COMMENTS_KEPT = (
     "issue_comments=$(gh api --paginate "
-    '"repos/${{ github.repository }}/issues/$1/comments" --jq \'.[].body\')'
+    '"repos/${{ github.repository }}/issues/$1/comments" --jq '
+    '\'.[] | select(.user.login == "github-actions[bot]") | .body\')'
 )
 ISSUE_COMMENTS_FORMS = (ISSUE_COMMENTS, ISSUE_COMMENTS_KEPT)
+# The same paged reads without the author filter, so a closer that pages but lets another
+# account steer the close fails the author rule rather than the paging one.
+ISSUE_COMMENTS_UNFILTERED = (
+    "comments=$(gh api --paginate "
+    '"repos/${{ github.repository }}/issues/$1/comments" --jq \'.[].body\')'
+)
+ISSUE_COMMENTS_UNFILTERED_KEPT = (
+    "issue_comments=$(gh api --paginate "
+    '"repos/${{ github.repository }}/issues/$1/comments" --jq \'.[].body\')'
+)
+ISSUE_COMMENTS_PAGED_FORMS = ISSUE_COMMENTS_FORMS + (
+    ISSUE_COMMENTS_UNFILTERED,
+    ISSUE_COMMENTS_UNFILTERED_KEPT,
+)
 # The id that guard compares against, kept in a shell variable: compared as the expression
 # itself, the value is what shellcheck reads as an invalid number, and an unquoted expansion
 # there is the one place the step could compare the wrong thing.
 ISSUE_RUN_ID = "run_id=${{ github.run_id }}"
-ISSUE_NEWER_REPORT = 'if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then'
+# The guard compares digit strings by length first, then lexicographically when the lengths
+# match: this is exact numeric order for any size, so an out-of-range value cannot make
+# `[ -gt ]` fail inside the condition and fall through to the close branch.
+ISSUE_NEWER_REPORT = (
+    'if [ -n "$reported" ] && { [ "${#reported}" -gt "${#run_id}" ] || '
+    '{ [ "${#reported}" -eq "${#run_id}" ] && [[ "$reported" > "$run_id" ]]; }; }; then'
+)
+# The pins every closer carries for the newest-run guard, with the NEWEST_RUN key naming
+# what goes wrong without each one. Shared by the verifier's closer and each audit's, so
+# the two rules cannot drift apart.
+NEWEST_RUN_PINS = (
+    (ISSUE_LAST_RUN_FORMS, "unread"),
+    (ISSUE_COMMENTS_PAGED_FORMS, "unpaged"),
+    (ISSUE_COMMENTS_FORMS, "unauthored"),
+    ((ISSUE_RUN_ID,), "uncompared"),
+    ((ISSUE_NEWER_REPORT,), "unguarded"),
+)
+
+
+def newest_run_problems(script, newest, who):
+    """What a closer lacks from the newest-report guard, in pin order."""
+    return [
+        f"{who} {newest[key]}"
+        for forms, key in NEWEST_RUN_PINS
+        if not any(form in script for form in forms)
+    ]
+
+
 # The cap a reporter that writes its own body applies to what it quotes, pinned as the three
 # lines it is. `Tools/cap-issue-body.sh` keeps the first lines of the output, each cut to a
 # width, and says what it left out, because a body past 65,536 characters is refused with a
@@ -3013,9 +3064,11 @@ def check_verify_report(label, data):
     # wrote it, and a run id only grows, so the newest id the issue names says whether
     # anything was written since this run started. The closer carries the read, the id it
     # compares against and the guard the audits' closers carry — `ISSUE_LAST_RUN`,
-    # `ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` — and each is pinned whole, because a closer
-    # that dropped one would close a report it never read. The read of the comments is its
-    # own pin, because `gh issue view` answers with the first hundred of them.
+    # `ISSUE_COMMENTS`, `ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` — and each is pinned whole,
+    # because a closer that dropped one would close a report it never read. The comments
+    # read is its own pin, because `gh issue view` answers with the first hundred of them,
+    # and it keeps only `github-actions[bot]`'s comments, because a participant can comment
+    # on the issue and must not steer its closure.
     for _, _, closing_step in closers:
         closing_script = closing_step["run"]
         who = (
@@ -3023,14 +3076,9 @@ def check_verify_report(label, data):
             if closing_step.get("name")
             else "a step that closes an issue"
         )
-        for forms, lost in (
-            (ISSUE_LAST_RUN_FORMS, NEWEST_RUN["unread"]),
-            (ISSUE_COMMENTS_FORMS, NEWEST_RUN["unpaged"]),
-            ((ISSUE_RUN_ID,), NEWEST_RUN["uncompared"]),
-            ((ISSUE_NEWER_REPORT,), NEWEST_RUN["unguarded"]),
-        ):
-            if not any(form in closing_script for form in forms):
-                return fail(f"{label}: {who} {lost}")
+        missing = newest_run_problems(closing_script, NEWEST_RUN, who)
+        if missing:
+            return fail(f"{label}: {missing[0]}")
 
     # The drill is what makes the two steps above reachable on GitHub at all, since the
     # other way is a real broken release on a published tag. It is held to the shape that
@@ -5322,14 +5370,8 @@ past 65,536 characters is refused with a 422 that files nothing.
                 if entry.get("name")
                 else "a step that closes an issue"
             )
-            for forms, lost in (
-                (ISSUE_LAST_RUN_FORMS, newest["unread"]),
-                (ISSUE_COMMENTS_FORMS, newest["unpaged"]),
-                ((ISSUE_RUN_ID,), newest["uncompared"]),
-                ((ISSUE_NEWER_REPORT,), newest["unguarded"]),
-            ):
-                if not any(form in script for form in forms):
-                    fail(f"{label}: {who} {lost}")
+            for problem in newest_run_problems(script, newest, who):
+                fail(f"{label}: {problem}")
     if len(problems) == before:
         print(
             f"ok {label}: {audit['summary']}, with its own token, reporting its "

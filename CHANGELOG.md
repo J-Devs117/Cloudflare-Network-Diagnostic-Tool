@@ -70,13 +70,17 @@ entries have been removed. The first version in this repository is `1.0.0`.
 ### Changed
 - `verify-release.yml`'s closer now leaves its report issue open when a newer run wrote
   on it, as every audit's closer does: it reads the newest run id the issue's body and
-  comments name, paging through the comments, and closes only when that run is not newer
-  than this verification. An older verification of a tag can finish after a newer one
-  reported a failure, and the close took that report away. `Tools/check-workflows.py`
-  holds that closer to `ISSUE_LAST_RUN`, `ISSUE_COMMENTS`, `ISSUE_RUN_ID` and
-  `ISSUE_NEWER_REPORT` in `check_verify_report`, so a line dropped from it — or a comments
-  read that stops paging — fails `Validate`, and `Tools/test_check_workflows.py` gives its
-  closer fixture the four lines and drops each one in turn.
+  comments `github-actions[bot]` wrote, paging through the comments, and closes only when
+  that run is not newer than this verification. Only the bot's comments count, so a
+  participant cannot steer the close, and the guard compares digit strings by length then
+  order, so an out-of-range reference cannot make the shell numeric test fail open into
+  the close branch. An older verification of a tag can finish after a newer one reported
+  a failure, and the close took that report away. `Tools/check-workflows.py` holds that
+  closer to `ISSUE_LAST_RUN`, `ISSUE_COMMENTS`, `ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` in
+  `check_verify_report`, so a line dropped from it, a comments read that stops paging or
+  keeps other accounts, or a limited-integer comparison fails `Validate`, and
+  `Tools/test_check_workflows.py` gives its closer fixture the four lines and drops each
+  one in turn.
 - Every audit's issue lookup now takes the author as well as the title: the pinned
   `ISSUE_LOOKUP` reads `--json number,title,author` and keeps the issue that
   `github-actions[bot]` filed, so an issue a participant files under an audit's title is
