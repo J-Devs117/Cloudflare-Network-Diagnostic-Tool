@@ -7084,6 +7084,52 @@ class CheckmarxScanRule(unittest.TestCase):
             "the step producing 'ready' overrides 'CX_TENANT_SET' in its own env",
         )
 
+    def test_script_cannot_set_a_missing_secret_flag(self):
+        for secret in check_workflows.CHECKMARX_SECRETS:
+            with self.subTest(secret=secret), tempfile.TemporaryDirectory() as tmp:
+                data = self.workflow()
+                step = data["jobs"]["preflight"]["steps"][0]
+                flag = secret + "_SET"
+                output = pathlib.Path(tmp) / "output"
+                env = {
+                    name + "_SET": "false" if name == secret else "true"
+                    for name in check_workflows.CHECKMARX_SECRETS
+                }
+                env["GITHUB_OUTPUT"] = str(output)
+                subprocess.run(["bash", "-ec", step["run"]], env=env, check=True)
+                self.assertEqual(output.read_text(encoding="utf-8"), "ready=false\n")
+                step["run"] = f"{flag}=true\n" + step["run"]
+                subprocess.run(["bash", "-ec", step["run"]], env=env, check=True)
+                self.assertEqual(
+                    output.read_text(encoding="utf-8"), "ready=false\nready=true\n"
+                )
+                self.assert_fails(data, "does not require all three secret flags")
+                check_workflows.problems.clear()
+
+    def test_a_readiness_block_in_shell_data_does_not_count(self):
+        for prefix, suffix in (("cat <<'DATA'\n", "DATA\n"), ("printf '%s' '\n", "'\n")):
+            with self.subTest(prefix=prefix):
+                data = self.workflow()
+                step = data["jobs"]["preflight"]["steps"][0]
+                step["run"] = prefix + step["run"] + suffix
+                self.assert_fails(data, "does not require all three secret flags")
+                check_workflows.problems.clear()
+
+    def test_nested_or_inert_readiness_writes_do_not_count(self):
+        for value in ("true", "false"):
+            write = f'  echo "ready={value}" >> "$GITHUB_OUTPUT"\n'
+            for prefix, suffix in (
+                ("  if false; then\n", "  fi\n"),
+                ("  cat <<'DATA'\n", "DATA\n"),
+                ("  printf '%s' '\n", "  '\n"),
+            ):
+                with self.subTest(value=value, prefix=prefix):
+                    data = self.workflow()
+                    step = data["jobs"]["preflight"]["steps"][0]
+                    step["run"] = step["run"].replace(write, prefix + write + suffix)
+                    self.assert_fails(data, f"never writes ready={value} to $GITHUB_OUTPUT")
+                    check_workflows.problems.clear()
+
     def test_ready_check_that_drops_a_secret_fails(self):
         data = self.workflow()
         step = data["jobs"]["preflight"]["steps"][0]

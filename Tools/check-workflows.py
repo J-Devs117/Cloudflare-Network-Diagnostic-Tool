@@ -805,9 +805,9 @@ CHECKMARX_SECRET_FLAG = re.compile(
 # `ready` may be true only when all three secret flags are true. The exact conjunction
 # is held so a dropped clause or an `||` cannot let a missing secret leave it true.
 CHECKMARX_READY_CHECK = re.compile(
-    r"""^[ \t]*if\s+\[\s*"\$CX_TENANT_SET"\s*=\s*'true'\s*\]\s*&&\s*"""
-    r"""\[\s*"\$CX_CLIENT_ID_SET"\s*=\s*'true'\s*\]\s*&&\s*"""
-    r"""\[\s*"\$CX_CLIENT_SECRET_SET"\s*=\s*'true'\s*\]\s*;\s*then\b""",
+    r"""if[ \t]+\[[ \t]+"\$CX_TENANT_SET"[ \t]+=[ \t]+'true'[ \t]+\][ \t]*&&[ \t]*"""
+    r"""\[[ \t]+"\$CX_CLIENT_ID_SET"[ \t]+=[ \t]+'true'[ \t]+\][ \t]*&&[ \t]*"""
+    r"""\[[ \t]+"\$CX_CLIENT_SECRET_SET"[ \t]+=[ \t]+'true'[ \t]+\][ \t]*;[ \t]*then$""",
     re.MULTILINE,
 )
 # The step must write each outcome on its own line to the step output file.
@@ -6040,70 +6040,6 @@ def check_alert_register(label, data):
         )
 
 
-def checkmarx_ready_branches(script, start=0):
-    """(then_body, else_body) for the if-block whose `then` ends at `start`, or None.
-
-    Shell keywords inside quotes or comments are ignored, and nested `if` blocks are
-    skipped when finding the matching `else` and `fi`. A branch with no `else` returns
-    an empty else body so the caller refuses the missing false write.
-    """
-
-    def words():
-        cursor = start
-        quote = None
-        while cursor < len(script):
-            char = script[cursor]
-            if quote is not None:
-                if char == "\\" and quote == '"':
-                    cursor += 2
-                    continue
-                if char == quote:
-                    quote = None
-                cursor += 1
-                continue
-            if char in ("'", '"'):
-                quote = char
-                cursor += 1
-                continue
-            if char == "\\":
-                cursor += 2
-                continue
-            if char == "#":
-                newline = script.find("\n", cursor)
-                cursor = len(script) if newline < 0 else newline + 1
-                continue
-            if char.isalpha() or char == "_":
-                end = cursor + 1
-                while end < len(script) and (
-                    script[end].isalnum() or script[end] == "_"
-                ):
-                    end += 1
-                word = script[cursor:end]
-                if word in ("if", "elif", "else", "fi"):
-                    yield word, cursor, end
-                cursor = end
-                continue
-            cursor += 1
-
-    depth = 1
-    else_begin = None
-    else_end = None
-    for word, begin, end in words():
-        if word == "if":
-            depth += 1
-        elif word == "fi":
-            depth -= 1
-            if depth == 0:
-                if else_begin is None:
-                    return script[start:begin], ""
-                return script[start:else_begin], script[else_end:begin]
-        elif word == "elif" and depth == 1:
-            return None
-        elif word == "else" and depth == 1 and else_begin is None:
-            else_begin, else_end = begin, end
-    return None
-
-
 def check_checkmarx_scan(label, data):
     """A missing Checkmarx secret must leave the `build` check skipped, not passing.
 
@@ -6271,40 +6207,51 @@ def check_checkmarx_scan(label, data):
                 f"{flag!r} in its own env"
             )
 
-    script = str(check.get("run") or "")
-    condition = CHECKMARX_READY_CHECK.search(script)
+    # Verify the entire readiness script as a small shell grammar. Only the
+    # conjunction, its branch delimiters and direct writes are executable here.
+    # Diagnostics live in a separate step, so shell data, assignments and nested
+    # commands cannot be mistaken for part of the readiness proof.
+    script = "\n".join(
+        line
+        for raw in str(check.get("run") or "").split("\n")
+        if (line := raw.strip(" \t")) and not line.startswith("#")
+    )
+    condition = CHECKMARX_READY_CHECK.match(script)
     if condition is None:
         fail(
             f"{label}: the step producing {CHECKMARX_READY!r} does not require all "
-            "three secret flags, so an absent secret can still leave ready true"
+            "three secret flags at the start of its script"
         )
     else:
-        branches = checkmarx_ready_branches(script, condition.end())
-        if branches is None:
+        then_body, otherwise, rest = script[condition.end():].partition("\nelse\n")
+        # Preserve an empty else branch so a missing false write is reported as such.
+        else_body, closed, after = ("\n" + rest).partition("\nfi")
+        if not otherwise or not closed or (after and not after.startswith("\n")):
             fail(
                 f"{label}: the step producing {CHECKMARX_READY!r} does not have a "
                 "readable if/else block after the conjunction"
             )
         else:
-            then_body, else_body = branches
-            then_writes = CHECKMARX_READY_WRITE.findall(then_body)
-            else_writes = CHECKMARX_READY_WRITE.findall(else_body)
-            script_writes = CHECKMARX_READY_WRITE.findall(script)
-            if not then_writes or any(value != "true" for value in then_writes):
-                fail(
-                    f"{label}: the step producing {CHECKMARX_READY!r} never writes "
-                    "ready=true to $GITHUB_OUTPUT in the successful conjunction branch"
-                )
-            elif not else_writes or any(value != "false" for value in else_writes):
-                fail(
-                    f"{label}: the step producing {CHECKMARX_READY!r} never writes "
-                    "ready=false to $GITHUB_OUTPUT in the else branch"
-                )
-            elif len(script_writes) != len(then_writes) + len(else_writes):
-                fail(
-                    f"{label}: the step producing {CHECKMARX_READY!r} writes ready "
-                    "outside its checked if/else branches"
-                )
+            for body, value, branch in (
+                (then_body, "true", "successful conjunction branch"),
+                (else_body, "false", "else branch"),
+            ):
+                if not body.strip("\n") or any(
+                    (match := CHECKMARX_READY_WRITE.fullmatch(line)) is None
+                    or match.group(1) != value
+                    for line in body.strip("\n").split("\n")
+                ):
+                    fail(
+                        f"{label}: the step producing {CHECKMARX_READY!r} never writes "
+                        f"ready={value} to $GITHUB_OUTPUT in the {branch} as a direct write"
+                    )
+                    break
+            else:
+                if after:
+                    fail(
+                        f"{label}: the step producing {CHECKMARX_READY!r} writes ready "
+                        "outside its checked if/else branches or runs other shell commands"
+                    )
 
     def allowed_step_condition(step, allowed):
         if "if" not in step:

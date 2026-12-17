@@ -63,10 +63,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The rollback exception reads the base commit from this step's name in the jobs
-      # API. The run's nested pull request refs follow the PR, so without this marker a
-      # review from an earlier base could stand in for the current one.
-      - name: Pin review base ${{ github.event.pull_request.base.sha }}
+      # The rollback exception reads the base and PR number from the jobs API.
+      # The run's nested refs can follow the PR, and the list can be empty for forks.
+      - name: Pin review base ${{ github.event.pull_request.base.sha }} for PR ${{ github.event.pull_request.number }}
         if: github.event_name == 'pull_request'
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}

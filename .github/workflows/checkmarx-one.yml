@@ -45,17 +45,20 @@ jobs:
             echo "ready=true" >> "$GITHUB_OUTPUT"
           else
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "The Checkmarx scan was skipped because one or more scan secrets are absent." >> "$GITHUB_STEP_SUMMARY"
-            echo "The build and upload jobs are skipped too, so neither check passes." >> "$GITHUB_STEP_SUMMARY"
-            echo "These Actions secrets are not set:"
-            for name in CX_TENANT CX_CLIENT_ID CX_CLIENT_SECRET; do
-              flag="${name}_SET"
-              if [ "${!flag}" != 'true' ]; then
-                echo "  - $name"
-                echo "::warning title=Checkmarx secrets::The Actions secret $name is not set, so the scan is skipped."
-              fi
-            done
           fi
+      - name: Report missing scan secrets
+        if: steps.check.outputs.ready == 'false'
+        run: |
+          echo "The Checkmarx scan was skipped because one or more scan secrets are absent." >> "$GITHUB_STEP_SUMMARY"
+          echo "The build and upload jobs are skipped too, so neither check passes." >> "$GITHUB_STEP_SUMMARY"
+          echo "These Actions secrets are not set:"
+          for name in CX_TENANT CX_CLIENT_ID CX_CLIENT_SECRET; do
+            flag="${name}_SET"
+            if [ "${!flag}" != 'true' ]; then
+              echo "  - $name"
+              echo "::warning title=Checkmarx secrets::The Actions secret $name is not set, so the scan is skipped."
+            fi
+          done
 
   # Runs only when all three scan secrets are present; otherwise GitHub marks
   # this job skipped. This job holds no write permission: it scans and saves

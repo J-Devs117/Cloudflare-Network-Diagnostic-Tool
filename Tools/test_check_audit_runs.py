@@ -4613,7 +4613,7 @@ class Rollback(unittest.TestCase):
             "PR_NUMBER": str(self.NUMBER),
         }
 
-    def jobs(self, conclusion, base=BASE):
+    def jobs(self, conclusion, base=BASE, number=NUMBER):
         """A Pin review run whose pin check step ended with `conclusion`."""
         steps = [
             {
@@ -4628,7 +4628,7 @@ class Rollback(unittest.TestCase):
         if base is not None:
             steps.append(
                 {
-                    "name": f"{check_audit_runs.PIN_BASE_PREFIX}{base}",
+                    "name": f"{check_audit_runs.PIN_BASE_PREFIX}{base} for PR {number}",
                     "conclusion": "success",
                 }
             )
@@ -4653,7 +4653,7 @@ class Rollback(unittest.TestCase):
                     "head_sha": self.HEAD,
                     "status": status,
                     "conclusion": conclusion,
-                    "pull_requests": [{"number": self.NUMBER}],
+                    "pull_requests": [],
                 }
             ],
         }
@@ -4669,7 +4669,8 @@ class Rollback(unittest.TestCase):
         path = TOOLS.parent / ".github" / "workflows" / "pin-review.yml"
         text = path.read_text(encoding="utf-8")
         self.assertIn(
-            "name: Pin review base ${{ github.event.pull_request.base.sha }}",
+            "name: Pin review base ${{ github.event.pull_request.base.sha }} "
+            "for PR ${{ github.event.pull_request.number }}",
             text,
         )
         self.assertIn(
@@ -4955,7 +4956,10 @@ class Rollback(unittest.TestCase):
 
     def test_a_pin_review_that_stays_in_progress_is_refused(self):
         base_request = replies(
-            healthy(**{"pin-audit.yml": (answer(40), None)})
+            healthy(**{
+                "pin-audit.yml": (answer(40), None),
+                "actions/runs/1/jobs": ({"jobs": []}, None),
+            })
         )
 
         def request(url, token=None):
@@ -4994,13 +4998,34 @@ class Rollback(unittest.TestCase):
         self.assertNotIn("pin check passed on this pull request", out)
         self.assertIn("FAIL: pin-audit.yml last succeeded 40.0h ago", err)
 
+    def test_the_later_tip_lookup_revokes_an_accepted_exemption(self):
+        advanced = "f" * 40
+        tips = iter([self.BASE, advanced])
+        fallback = replies(healthy(**{
+            "pin-audit.yml": (answer(40), None),
+            "pin-review.yml/runs?head_sha": (self.review(), None),
+            "actions/runs/1/jobs": (self.jobs("success"), None),
+            "runs?branch=main&head_sha": (runs(advanced), None),
+        }))
+
+        def request(url, token=None):
+            if "commits?sha=main" in url:
+                return commits((next(tips), 1.0)), None
+            return fallback(url, token)
+
+        status, out, err = run_main(request=request, environ=self.pr())
+        self.assertEqual(status, 1)
+        self.assertNotIn("pin check passed", out)
+        self.assertIn("4 of 5 audit(s) fresh, 1 stale", out)
+        self.assertIn("FAIL: pin-audit.yml last succeeded 40.0h ago", err)
+
     def test_another_pull_requests_newer_review_does_not_hide_this_one(self):
         other = {
             "id": 2,
             "head_sha": self.HEAD,
             "status": "completed",
             "conclusion": "failure",
-            "pull_requests": [{"number": self.NUMBER + 1}],
+            "pull_requests": [{"number": self.NUMBER}],
         }
         body = {
             "total_count": 2,
@@ -5013,6 +5038,9 @@ class Rollback(unittest.TestCase):
                         "pin-audit.yml": (answer(40), None),
                         "pin-review.yml/runs?head_sha": (body, None),
                         "actions/runs/1/jobs": (self.jobs("success"), None),
+                        "actions/runs/2/jobs": (
+                            self.jobs("skipped", number=self.NUMBER + 1), None
+                        ),
                     }
                 )
             ),

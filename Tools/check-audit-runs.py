@@ -444,7 +444,7 @@ PIN_CHECK_STEP = "Audit every pin against its release"
 # the expression in the displayed step name, so the jobs API records the base the run
 # checked out; the run object's nested pull-request refs follow the current PR instead.
 PIN_BASE_PREFIX = "Pin review base "
-PIN_BASE_STEP = re.compile(r"^Pin review base ([0-9a-f]{40})$")
+PIN_BASE_STEP = re.compile(r"Pin review base ([0-9a-f]{40}) for PR ([1-9][0-9]*)")
 # How many times the rollback lookup reads an active Pin review run and how long between
 # reads. Validate can reach the lookup before Pin review finishes; twelve reads cover
 # about a minute, bounded so a review that never finishes still refuses the exception.
@@ -1637,38 +1637,14 @@ def runs_url(repo, workflow, ref):
 def review_runs_url(repo, sha):
     """The lookup for Pin review runs on a pull request head, newest first.
 
-    The status filter is left off so an in-flight review can be awaited instead of read as
-    missing. Two pull requests can share a head commit, so the caller filters the list to
-    the pull request number before reading its newest run; the run's nested pull request
-    refs follow the pull request and do not record the base a run checked out.
+    The status filter is left off so an in-flight review can be awaited instead of read
+    as missing. Two pull requests can share a head commit, so the jobs marker records
+    which pull request and base the run reviewed.
     """
     return (
         f"https://api.github.com/repos/{repo}/actions/workflows/{PIN_REVIEW}/runs"
-        f"?head_sha={sha}&per_page=10"
+        f"?head_sha={sha}&event=pull_request&per_page=10"
     )
-
-
-def newest_review_run(body, number):
-    """The newest Pin review run for pull request `number`, or None when there is none.
-
-    Runs for another pull request that shares the head commit are skipped: their base and
-    pin check are about a different candidate tree.
-    """
-    runs = body.get("workflow_runs") if isinstance(body, dict) else None
-    if not isinstance(runs, list):
-        return None
-    for run in runs:
-        if not isinstance(run, dict):
-            return None
-        pulls = run.get("pull_requests")
-        if not isinstance(pulls, list):
-            continue
-        if any(
-            isinstance(pull, dict) and str(pull.get("number")) == str(number)
-            for pull in pulls
-        ):
-            return run
-    return None
 
 
 def review_jobs_url(repo, run_id):
@@ -1707,17 +1683,16 @@ def pin_check_ran(body):
     return False
 
 
-def pin_review_base(body):
-    """The base commit named by a Pin review jobs answer, or None when it is unclear.
+def pin_review_identity(body):
+    """Return the unique (base, PR number) marker recorded by the review's jobs.
 
-    The workflow puts the pull request base commit in the name of a step, because the run
-    API's pull request refs follow the current pull request rather than the base the run
-    checked out. A missing, malformed or conflicting marker refuses the exception.
+    The run's pull_requests list can be empty for forks, and its nested refs do not
+    record the base the workflow checked out.
     """
     jobs = body.get("jobs") if isinstance(body, dict) else None
     if not isinstance(jobs, list):
         return None
-    bases = set()
+    markers = set()
     for job in jobs:
         if not isinstance(job, dict):
             return None
@@ -1730,13 +1705,13 @@ def pin_review_base(body):
             name = step.get("name")
             if not isinstance(name, str) or not name.startswith(PIN_BASE_PREFIX):
                 continue
-            match = PIN_BASE_STEP.match(name)
+            match = PIN_BASE_STEP.fullmatch(name)
             if match is None:
                 return None
-            bases.add(match.group(1))
-    if len(bases) != 1:
+            markers.add(match.groups())
+    if len(markers) != 1:
         return None
-    return bases.pop()
+    return markers.pop()
 
 
 def any_runs_url(repo, workflow, ref):
@@ -1910,11 +1885,11 @@ def pin_review_checked(
     change touches a workflow, so a green run alone proves nothing: the step's own
     conclusion is the proof, read through the run's jobs. Only runs for this pull request
     are read, and the run must have completed on the current base, because a review of an
-    earlier base did not check the tree the merge will create; that base is read from the
-    step the workflow names with it. A pull request that modifies `pin-review.yml` or
-    the `Tools/check-pins.py` script it runs can change what the review reports, so the
-    exception is refused unless both files are the same at the base and the head. A run
-    still queued or working is read for again up to `PIN_REVIEW_TRIES` times, so Validate
+    earlier base did not check the tree the merge will create. The workflow records
+    both the base and pull request number in a step name. A pull request that modifies
+    `pin-review.yml` or the `Tools/check-pins.py` script it runs can change what the
+    review reports, so the exception is refused unless both files match at base and head.
+    A queued or working run is read again up to `PIN_REVIEW_TRIES` times, so Validate
     does not fail a rollback while Pin review is finishing. Any answer short of a
     successful pin check on this head and base, a changed Pin review workflow or checker
     script, or a base that is no longer the tip of `main`, refuses the rollback exception.
@@ -1927,26 +1902,40 @@ def pin_review_checked(
         body, problem = (request or ask)(review_runs_url(repo, head), token)
         if problem is not None:
             return False
-        run = newest_review_run(body, number)
-        if run is None or run.get("head_sha") != head:
+        runs = body.get("workflow_runs") if isinstance(body, dict) else None
+        if not isinstance(runs, list):
             return False
-        status = run.get("status")
-        if status in PIN_REVIEW_ACTIVE:
-            if attempt + 1 >= PIN_REVIEW_TRIES:
+        for run in runs:
+            if not isinstance(run, dict):
                 return False
+            if run.get("head_sha") != head:
+                continue
+            run_id = run.get("id")
+            if not isinstance(run_id, int) or isinstance(run_id, bool):
+                return False
+            jobs, problem = (request or ask)(review_jobs_url(repo, run_id), token)
+            if problem is not None:
+                return False
+            identity = pin_review_identity(jobs)
+            if identity is not None and identity[1] != str(number):
+                continue
+            if run.get("status") in PIN_REVIEW_ACTIVE:
+                # A queued review may not have published its marker yet. Wait
+                # rather than passing over a potentially newer run for this PR.
+                break
+            if identity is None:
+                return False
+            return (
+                identity[0] == base
+                and run.get("status") == "completed"
+                and run.get("conclusion") == "success"
+                and pin_check_ran(jobs)
+                and base_is_current(repo, base, token, request)
+            )
+        else:
+            return False
+        if attempt + 1 < PIN_REVIEW_TRIES:
             (pause or time.sleep)(PIN_REVIEW_PAUSE)
-            continue
-        if status != "completed" or run.get("conclusion") != "success":
-            return False
-        run_id = run.get("id")
-        if not isinstance(run_id, int) or isinstance(run_id, bool):
-            return False
-        jobs, problem = (request or ask)(review_jobs_url(repo, run_id), token)
-        if problem is not None:
-            return False
-        if not (pin_check_ran(jobs) and pin_review_base(jobs) == base):
-            return False
-        return base_is_current(repo, base, token, request)
     return False
 
 
@@ -2467,6 +2456,7 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             press_step_summary(press, args.max_age_hours, args.ref)
             return 1
 
+    rollback = None
     for name in names:
         body, problem = success(name)
         if problem:
@@ -2509,13 +2499,14 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
                 if pin_review_checked(
                     args.repo, head, base, number, token, request, pause
                 ):
-                    state = True
+                    stale_message = message
                     message = (
                         f"{name} last succeeded on {MAIN} more than the "
                         f"{args.max_age_hours:g}h bound ago, but {PIN_REVIEW}'s pin "
                         f"check passed on this pull request's head {head[:7]} "
                         f"against base {base[:7]}: the merge runs Pin audit on {MAIN}"
                     )
+                    rollback = (base, stale_message, message)
         # The count the documentation points at instead of writing down, asked for every
         # audit on every judged run and printed whatever the audit's own state is: it
         # records what the trigger has done rather than judging the audit. An answer that
@@ -2526,6 +2517,8 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
                 schedule_runs_url(args.repo, name), token
             )
             print(f"record {scheduled_note(name, counted, trouble)}")
+        if name == PIN_AUDIT and rollback is not None:
+            continue  # Report the exemption after the later tip lookups.
         if state == "new":
             added += 1
             say(f"waiting {message}")
@@ -3113,6 +3106,15 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             if again["sha"] == tip["sha"]:
                 break
             tip = again
+        if rollback is not None:
+            base, stale_message, passed_message = rollback
+            if tip is not None and tip["sha"] != base:
+                stale += 1
+                say(f"FAIL: {stale_message}", problem=True)
+            else:
+                fresh += 1
+                say(f"ok {passed_message}")
+
         if young is not None:
             judgements = {
                 name: (
