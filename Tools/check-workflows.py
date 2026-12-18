@@ -1555,15 +1555,19 @@ ISSUE_COMMENTS_UNFILTERED_KEPT = (
     "issue_comments=$(gh api --paginate "
     '"repos/${{ github.repository }}/issues/$1/comments" --jq \'.[].body\')'
 )
-# The newest-run read and the comments read it feeds, paired by variable name. A step
-# that reads `$comments` must assign `comments`, and one that reads `$issue_comments` must
-# assign `issue_comments`: `comments=` is a substring of `issue_comments=$(...)`, so an
-# unpaired pin let a step satisfy the paged-read check without ever assigning `comments`.
-# Each entry is its read line, its paged comments forms, and its bot-only comments form.
+# Pair each run extraction with the API reads that fill its body and comments variables.
+ISSUE_BODY_READ = 'body=$(gh issue view "$1" --json body --jq \'.body\')'
+ISSUE_READ_RUNS = 'read_runs "$number"'
 NEWEST_RUN_READS = (
-    (ISSUE_LAST_RUN, (ISSUE_COMMENTS, ISSUE_COMMENTS_UNFILTERED), ISSUE_COMMENTS),
+    (
+        ISSUE_LAST_RUN,
+        ISSUE_BODY_READ,
+        (ISSUE_COMMENTS, ISSUE_COMMENTS_UNFILTERED),
+        ISSUE_COMMENTS,
+    ),
     (
         ISSUE_LAST_RUN_KEPT,
+        "issue_" + ISSUE_BODY_READ,
         (ISSUE_COMMENTS_KEPT, ISSUE_COMMENTS_UNFILTERED_KEPT),
         ISSUE_COMMENTS_KEPT,
     ),
@@ -1588,45 +1592,63 @@ NEWEST_RUN_PINS = (
 )
 
 
-def carries(script, form):
-    """True when `form` is in `script` as a whole variable name, not the tail of a longer
-    one: `comments=$(...)` is not found inside `issue_comments=$(...)`."""
-    return re.search(r"(?<![A-Za-z0-9_])" + re.escape(form), script) is not None
-
-
 def newest_run_problems(script, newest, who):
     """What a closer lacks from the newest-report guard, in pin order."""
+    lines = [line.strip() for line in script.splitlines()]
+    function = []
+    after_definition = []
+    if "read_runs() {" in lines:
+        start = lines.index("read_runs() {") + 1
+        if "}" in lines[start:]:
+            end = lines.index("}", start)
+            function = lines[start:end]
+            after_definition = lines[end + 1:]
+
+    # Each comparison needs a fresh call, even in a step that also closes a drill issue.
+    called = False
+    skipped_read = False
+    for line in after_definition:
+        if line == ISSUE_READ_RUNS:
+            called = True
+        elif line == ISSUE_NEWER_REPORT:
+            skipped_read |= not called
+            called = False
+
     reads = [
-        (paged, authored)
-        for read, paged, authored in NEWEST_RUN_READS
-        if carries(script, read)
+        (body, paged, authored, function[:function.index(read)])
+        for read, body, paged, authored in NEWEST_RUN_READS
+        if read in function
     ]
     problems = []
+    if not reads or skipped_read or any(
+        body not in inputs for body, _, _, inputs in reads
+    ):
+        problems.append(f"{who} {newest['unread']}")
     if reads:
         paged_missing = any(
-            not any(carries(script, form) for form in paged) for paged, _ in reads
+            not any(form in inputs for form in paged)
+            for _, paged, _, inputs in reads
         )
         authored_missing = any(
-            not carries(script, authored) for _, authored in reads
+            authored not in inputs for _, _, authored, inputs in reads
         )
     else:
         # With no read line, `unread` names the fault; still accept either variable's
         # comments read so the comments pins do not repeat it.
-        problems.append(f"{who} {newest['unread']}")
         paged_missing = not any(
-            carries(script, form)
-            for _, paged, _ in NEWEST_RUN_READS
+            form in function
+            for _, _, paged, _ in NEWEST_RUN_READS
             for form in paged
         )
         authored_missing = not any(
-            carries(script, authored) for _, _, authored in NEWEST_RUN_READS
+            authored in function for _, _, _, authored in NEWEST_RUN_READS
         )
     if paged_missing:
         problems.append(f"{who} {newest['unpaged']}")
     if authored_missing:
         problems.append(f"{who} {newest['unauthored']}")
     for forms, key in NEWEST_RUN_PINS:
-        if not any(carries(script, form) for form in forms):
+        if not any(form in lines for form in forms):
             problems.append(f"{who} {newest[key]}")
     return problems
 
