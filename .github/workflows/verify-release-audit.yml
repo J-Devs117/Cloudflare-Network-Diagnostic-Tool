@@ -250,7 +250,7 @@ jobs:
           }
           if [ -n "$number" ]; then
             read_runs "$number"
-            if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+            if [ -n "$reported" ] && { [ "${#reported}" -gt "${#run_id}" ] || { [ "${#reported}" -eq "${#run_id}" ] && [[ "$reported" > "$run_id" ]]; }; }; then
               printf 'run %s reported on issue #%s after this pass started, so the issue stays open\n' "$reported" "$number"
             else
               gh issue close "$number" --comment "The verify release audit passes again as of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, so every published release has a green verification behind it. The next failure opens this again."
@@ -264,7 +264,7 @@ jobs:
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
           if [ -n "$number" ]; then
             read_runs "$number"
-            if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+            if [ -n "$reported" ] && { [ "${#reported}" -gt "${#run_id}" ] || { [ "${#reported}" -eq "${#run_id}" ] && [[ "$reported" > "$run_id" ]]; }; }; then
               printf 'run %s reported on the drill issue #%s after this pass started, so it stays open\n' "$reported" "$number"
             else
               gh issue close "$number" --comment "A drill's issue is closed by a later passing run: the verify release audit passed on run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, and the drill that filed this asked for a failure rather than finding one."

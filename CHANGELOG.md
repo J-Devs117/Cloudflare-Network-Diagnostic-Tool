@@ -77,6 +77,19 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 
 ### Changed
+- `verify-release.yml`'s closer now leaves its report issue open when a newer run wrote
+  on it, as every audit's closer does: it reads the newest run id the issue's body and
+  comments `github-actions[bot]` wrote, paging through the comments, and closes only when
+  that run is not newer than this verification. Only the bot's comments count, so a
+  participant cannot steer the close, and the guard compares digit strings by length then
+  order, so an out-of-range reference cannot make the shell numeric test fail open into
+  the close branch. An older verification of a tag can finish after a newer one reported
+  a failure, and the close took that report away. `Tools/check-workflows.py` holds that
+  closer to `ISSUE_LAST_RUN`, `ISSUE_COMMENTS`, `ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` in
+  `check_verify_report`, so a line dropped from it, a comments read that stops paging or
+  keeps other accounts, or a limited-integer comparison fails `Validate`, and
+  `Tools/test_check_workflows.py` gives its closer fixture the four lines and drops each
+  one in turn.
 - Both servers cap one request line at 1 MiB of UTF-8 bytes. Python's
   `for line in sys.stdin` and Node's growing buffer read until a newline arrived, so one
   client could make either process hold a line of any size. A longer line now gets one
@@ -158,10 +171,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
   in turn, which is 6 new cases beside the 4 that cover the rule itself.
 - Every audit closer now reads only issue comments written by `github-actions[bot]`, so a
   participant with comment access can no longer add a run link that keeps a resolved
-  issue open or hides a genuine newer report. `ISSUE_BOT_COMMENTS` and
-  `ISSUE_BOT_COMMENTS_KEPT` pin the filtered comment read, and the body read ignores a
-  run id longer than 18 digits, which `[ -gt ]` cannot compare and which previously made
-  the condition fail and run the close branch over a newer report.
+  issue open or hides a genuine newer report. `ISSUE_COMMENTS` and
+  `ISSUE_COMMENTS_KEPT` pin the filtered comment read, and run ids longer than 18 digits
+  are ignored, so an oversized number in a link cannot become the newest report.
   `Tools/check-workflows.py` now requires the only `/comments` line in a closer to be
   the filtered pinned line, and `Tools/test_check_workflows.py` covers a second
   unfiltered read, a commented-out filter beside one, the `issue_comments` variant, the
@@ -253,6 +265,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- `Tools/check-pr-runs.py` now reads each stalled pull request's merge state and names
+  merge conflicts with `main` as the fault to fix first: GitHub does not start
+  `pull_request` workflows while a branch has conflicts, so the finding says to merge
+  `main` into the branch or rebase it instead of pushing an empty commit. The pull
+  request's issue body names the same repair. `Tools/test_check_pr_runs.py` pins the
+  conflict finding, its repair line and the fallback when the merge-state read fails.
 - `server/index.js` filtered DNS answers at dial time, so a name whose first answer was
   public and whose second was loopback could still start a TLS handshake at the refused
   address: a ClientHello carrying the URL's name left the process before the connected
