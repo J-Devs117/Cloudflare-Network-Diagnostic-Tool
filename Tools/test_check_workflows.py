@@ -3779,6 +3779,28 @@ class VerifyReportRule(unittest.TestCase):
             "outside the branch that checks for a newer passing result",
         )
 
+    def test_a_commented_creation_refresh_fails(self):
+        for indent in ("      ", "  "):
+            with self.subTest(indent=indent):
+                check_workflows.problems.clear()
+                script = self.filing().replace(
+                    "\n" + indent + "refresh_covering_passes\n",
+                    "\n" + indent + "# refresh_covering_passes\n",
+                    1,
+                )
+                self.assert_fails(
+                    self.workflow(filing=script),
+                    "outside the branch that checks for a newer passing result",
+                )
+
+    def test_a_one_line_conditional_before_the_outer_else_passes(self):
+        script = self.filing().replace(
+            "\nelse\n  read_passes\n",
+            "\n  if true; then :; fi\nelse\n  read_passes\n",
+            1,
+        )
+        self.assertEqual(self.failures(self.workflow(filing=script)), [])
+
     def test_a_closer_without_a_post_close_reread_fails(self):
         state = self.state()
         head, sep, tail = state.partition("gh issue close")
@@ -5885,6 +5907,23 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
             "steps": [closer],
         }
         self.assert_fails(data, "not the failure reporter's")
+
+    def test_a_closer_group_differing_only_by_case_passes(self):
+        data = self.workflow(env=self.token())
+        job = data["jobs"]["audit"]
+        closer = job["steps"].pop()
+        data["jobs"]["closer"] = {
+            "runs-on": "ubuntu-latest",
+            "timeout-minutes": 15,
+            "concurrency": {
+                "group": "PIN-AUDIT-ISSUE",
+                "cancel-in-progress": False,
+                "queue": "max",
+            },
+            "env": dict(job["env"]),
+            "steps": [closer],
+        }
+        self.assertEqual(self.failures(data), [])
 
     def test_a_report_guard_without_its_else_fails(self):
         # The guard has no else, so the edit below is outside it; a later unrelated `if`
@@ -10887,6 +10926,31 @@ class DispatcherIssueRule(unittest.TestCase):
         data = self.shipped()
         step = self.drill(data)
         step["run"] = step["run"].replace("> dispatcher-watch.log", "> timer.log")
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not write 'dispatcher-watch.log'", problems[0])
+
+    def test_a_reader_log_path_only_in_an_inline_comment_fails(self):
+        data = self.shipped()
+        step = next(
+            step
+            for job in data["jobs"].values()
+            for step in job.get("steps") or []
+            if "Tools/check-dispatcher.py" in str(step.get("run") or "")
+        )
+        step["run"] = step["run"].replace(
+            "tee dispatcher-watch.log", "tee timer.log # tee dispatcher-watch.log"
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not write its output to 'dispatcher-watch.log'", problems[0])
+
+    def test_a_drill_log_path_only_in_an_inline_comment_fails(self):
+        data = self.shipped()
+        step = self.drill(data)
+        step["run"] = step["run"].replace(
+            "> dispatcher-watch.log", "> timer.log # > dispatcher-watch.log"
+        )
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("does not write 'dispatcher-watch.log'", problems[0])

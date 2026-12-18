@@ -1928,8 +1928,9 @@ def executable_command_count(script, command):
     return sum(1 for line in script.splitlines() if runs_command(line, command))
 
 
-SHELL_IF_LINE = re.compile(r"if\b")
-SHELL_FI_LINE = re.compile(r"fi\b")
+SHELL_TOKEN = re.compile(r"&&|\|\||[;|&(){}]|[^\s;|&(){}]+")
+SHELL_SEPARATORS = frozenset((";", "&", "&&", "|", "||", "(", ")", "{"))
+SHELL_KEYWORDS = frozenset(("if", "fi", "then", "else", "elif", "do"))
 SHELL_ELSE_LINE = re.compile(r"else\b")
 SHELL_ELIF_LINE = re.compile(r"elif\b")
 
@@ -1949,14 +1950,21 @@ def branch_scope(script, marker):
     return rest, lines, indent
 
 
-def branch_depth_change(line):
-    """+1 for an if line, -1 for a fi line, and 0 for any other line."""
-    stripped = line.lstrip()
-    if SHELL_IF_LINE.match(stripped):
-        return 1
-    if SHELL_FI_LINE.match(stripped):
-        return -1
-    return 0
+def branch_depth_changes(line):
+    """The shell `if`/`fi` depth changes on `line`, in written order."""
+    masked = next(masked_lines([without_shell_comment(line)], "bash"))
+    changes = []
+    command_start = True
+    for token in SHELL_TOKEN.findall(masked):
+        if token in SHELL_SEPARATORS:
+            command_start = True
+        elif command_start and token in SHELL_KEYWORDS:
+            if token in ("if", "fi"):
+                changes.append(1 if token == "if" else -1)
+            command_start = token != "fi"
+        else:
+            command_start = False
+    return changes
 
 
 def branch_keyword(line, indent):
@@ -1985,11 +1993,12 @@ def branch_tail(script, marker):
     tail_at = None
     offset = 0
     for line in lines:
-        change = branch_depth_change(line)
-        if change:
-            depth += change
-            if depth == 0:
-                return rest[tail_at:offset] if tail_at is not None else None
+        changes = branch_depth_changes(line)
+        if changes:
+            for change in changes:
+                depth += change
+                if depth == 0:
+                    return rest[tail_at:offset] if tail_at is not None else None
         elif (
             depth == 1
             and tail_at is None
@@ -2010,11 +2019,12 @@ def branch_final_else(script, marker):
     else_at = None
     offset = 0
     for line in lines:
-        change = branch_depth_change(line)
-        if change:
-            depth += change
-            if depth == 0:
-                return rest[else_at:offset] if else_at is not None else None
+        changes = branch_depth_changes(line)
+        if changes:
+            for change in changes:
+                depth += change
+                if depth == 0:
+                    return rest[else_at:offset] if else_at is not None else None
         elif depth == 1 and branch_keyword(line, indent) == "else":
             else_at = offset + len(line)
         offset += len(line)
@@ -2072,11 +2082,14 @@ def branch_else_body(script, marker):
     end_at = None
     offset = 0
     for line in lines:
-        change = branch_depth_change(line)
-        if change:
-            depth += change
-            if depth == 0:
-                end_at = offset
+        changes = branch_depth_changes(line)
+        if changes:
+            for change in changes:
+                depth += change
+                if depth == 0:
+                    end_at = offset
+                    break
+            if end_at is not None:
                 break
         elif depth == 1:
             keyword = branch_keyword(line, indent)
@@ -3219,6 +3232,38 @@ def check_allowed_actions(label, data, root=ROOT):
         )
 
 
+def find_release_dispatch(label, data):
+    """The one step that dispatches verification, or the reason there is none."""
+    if not isinstance(data, dict):
+        return f"{label} is missing", None
+    jobs = data.get("jobs")
+    if not isinstance(jobs, dict) or not jobs:
+        return f"{label} has no jobs mapping", None
+
+    dispatches = [
+        (name, job, index, step, script)
+        for name, job in jobs.items()
+        if isinstance(job, dict)
+        for index, step in enumerate(job.get("steps") or ())
+        if isinstance(step, dict)
+        for script in (step.get("run"),)
+        if isinstance(script, str) and "gh workflow run" in script
+    ]
+    if not dispatches:
+        return (
+            f"{label} never dispatches {VERIFY_WORKFLOW}: a release published with "
+            "GITHUB_TOKEN starts no workflow, so its bytes go unverified",
+            None,
+        )
+    if len(dispatches) > 1:
+        return (
+            f"{label}: {len(dispatches)} steps run `gh workflow run`; one dispatch for "
+            f"{VERIFY_WORKFLOW} is what publishing leaves to verify",
+            None,
+        )
+    return None, dispatches[0]
+
+
 def check_release_dispatch(label, data):
     """`release.yml` must ask for a verification once it has published.
 
@@ -3231,52 +3276,11 @@ def check_release_dispatch(label, data):
     of the verifier (a check fixed later never applies), or a job without `actions:
     write`, which the API refuses with a 403 the release does not read.
     """
-    if not isinstance(data, dict):
-        return fail(f"{label} is missing")
-    jobs = data.get("jobs")
-    if not isinstance(jobs, dict) or not jobs:
-        return fail(f"{label} has no jobs mapping")
-
-    dispatches = []
-    for name, job in jobs.items():
-        if not isinstance(job, dict):
-            continue
-        for index, step in enumerate(job.get("steps") or ()):
-            script = step.get("run") if isinstance(step, dict) else None
-            if isinstance(script, str) and "gh workflow run" in script:
-                dispatches.append((name, job, index, step, script))
-    if not dispatches:
-        return fail(
-            f"{label} never dispatches {VERIFY_WORKFLOW}: a release published with "
-            "GITHUB_TOKEN starts no workflow, so its bytes go unverified"
-        )
-    if len(dispatches) > 1:
-        return fail(
-            f"{label}: {len(dispatches)} steps run `gh workflow run`; one dispatch for "
-            f"{VERIFY_WORKFLOW} is what publishing leaves to verify"
-        )
-
-    job_name, job, index, step, script = dispatches[0]
-    if DISPATCH_COMMAND not in script:
-        return fail(
-            f"{label}: the dispatch step runs `gh workflow run` without naming "
-            f"{VERIFY_WORKFLOW}"
-        )
-    if "RELEASE_TAG" not in script or "tag=" not in script:
-        return fail(
-            f"{label}: the dispatch of {VERIFY_WORKFLOW} passes no tag; the verifier "
-            "reads `-f tag=` and has nothing to download without it"
-        )
+    problem, dispatch = find_release_dispatch(label, data)
+    if problem:
+        return fail(problem)
+    job_name, job, index, step, script = dispatch
     step_env = step.get("env") if isinstance(step.get("env"), dict) else {}
-    if (
-        step_env.get(DEFAULT_BRANCH_ENV) != DEFAULT_BRANCH
-        or DEFAULT_BRANCH_REF not in script
-    ):
-        return fail(
-            f"{label}: the dispatch does not name the default branch; on the tag it "
-            "would run the verifier the tag was cut with, so a fix to it never reaches "
-            "a release already published"
-        )
     publishes = [
         earlier
         for earlier, step in enumerate(job.get("steps") or ())
@@ -3284,19 +3288,41 @@ def check_release_dispatch(label, data):
         and isinstance(step.get("run"), str)
         and PUBLISH_COMMAND in step["run"]
     ]
-    if not any(earlier < index for earlier in publishes):
-        return fail(
+    permissions = job.get("permissions")
+    granted = permissions.get("actions") if isinstance(permissions, dict) else None
+    problem = None
+    if DISPATCH_COMMAND not in script:
+        problem = (
+            f"{label}: the dispatch step runs `gh workflow run` without naming "
+            f"{VERIFY_WORKFLOW}"
+        )
+    elif "RELEASE_TAG" not in script or "tag=" not in script:
+        problem = (
+            f"{label}: the dispatch of {VERIFY_WORKFLOW} passes no tag; the verifier "
+            "reads `-f tag=` and has nothing to download without it"
+        )
+    elif (
+        step_env.get(DEFAULT_BRANCH_ENV) != DEFAULT_BRANCH
+        or DEFAULT_BRANCH_REF not in script
+    ):
+        problem = (
+            f"{label}: the dispatch does not name the default branch; on the tag it "
+            "would run the verifier the tag was cut with, so a fix to it never reaches "
+            "a release already published"
+        )
+    elif not any(earlier < index for earlier in publishes):
+        problem = (
             f"{label}: the dispatch step runs before the step that publishes the "
             "release, so it asks for a verification of a release that does not exist yet"
         )
-    permissions = job.get("permissions")
-    granted = permissions.get("actions") if isinstance(permissions, dict) else None
-    if granted != "write":
-        return fail(
+    elif granted != "write":
+        problem = (
             f"{label}: job '{job_name}' does not grant `actions: write`, which "
             "`gh workflow run` needs; the API refuses the dispatch and the release is "
             "left unverified"
         )
+    if problem:
+        return fail(problem)
     print(f"ok {label}: publishes the release, then dispatches {VERIFY_WORKFLOW}")
 
 
@@ -3350,14 +3376,15 @@ def creation_path_ok(path, creates):
     """Whether one creation path keeps its recheck and replace guard in order."""
     replace_guard = branch_body(path, VERIFY_REPLACE_GUARD) or ""
     reclassify_at = command_at(path, VERIFY_RECLASSIFY_COMMAND)
+    refresh_at = command_at(path, VERIFY_REFRESH_PASSES_COMMAND)
     if creates != 2 or command_count(replace_guard, ISSUE_CREATE_COMMAND) != 1:
         return False
-    if reclassify_at < 0:
+    if reclassify_at < 0 or refresh_at < 0:
         return False
     if not (
         0 <= path.find("read_passes")
         < path.find(VERIFY_RECHECK_REPORT)
-        < path.find("refresh_covering_passes")
+        < refresh_at
         < reclassify_at
         < path.find(VERIFY_REPLACE_GUARD)
     ):
@@ -3367,7 +3394,7 @@ def creation_path_ok(path, creates):
         <= path.find(VERIFY_RECHECK_REPORT)
         < path.find("linux_failure=$linux_failure_raw")
         < path.find("windows_failure=$windows_failure_raw")
-        < path.find("refresh_covering_passes")
+        < refresh_at
     ):
         return False
     return "rebuild_failure_marker" in replace_guard
@@ -5325,17 +5352,39 @@ REDIRECT_TARGET = re.compile(
 WRITE_TARGETS = (TEE_TARGET, REDIRECT_TARGET)
 
 
+def without_shell_comment(line):
+    """`line` with a shell `#` comment that starts outside quotes removed."""
+    quoted = None
+    index = 0
+    while index < len(line):
+        char = line[index]
+        if quoted is not None:
+            if char == "\\" and quoted != "'":
+                index += 2
+                continue
+            if char == quoted:
+                quoted = None
+        elif char == "\\":
+            index += 1
+        elif char in "'\"":
+            quoted = char
+        elif char == "#" and (index == 0 or line[index - 1] in " \t;|&()<>"):
+            return line[:index]
+        index += 1
+    return line
+
+
 def writes_path(script, path):
     """Whether a shell script writes to `path` through tee or a redirect.
 
     The whole shell argument is compared with `path`, so a suffixed name such as
     `dispatcher-watch.log.tmp` is not accepted as a write to `dispatcher-watch.log`.
+    Shell comments are ignored so a comment naming the path is not a write to it.
     """
     for line in script.splitlines():
-        if line.lstrip().startswith("#"):
-            continue
+        code = without_shell_comment(line)
         for pattern in WRITE_TARGETS:
-            for match in pattern.finditer(line):
+            for match in pattern.finditer(code):
                 if match.group(2) == path:
                     return True
     return False
@@ -6872,7 +6921,10 @@ past 65,536 characters is refused with a 422 that files nothing.
                 break
             if shared_group is None:
                 shared_group = group
-            elif group != shared_group:
+            elif (
+                resolve_literal_group(group).strip().casefold()
+                != resolve_literal_group(shared_group).strip().casefold()
+            ):
                 fail(
                     f"{label}: {role} uses concurrency group {group!r}, not the failure "
                     f"reporter's {shared_group!r}, so the issue steps can overlap"

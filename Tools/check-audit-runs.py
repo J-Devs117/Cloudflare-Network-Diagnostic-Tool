@@ -2248,6 +2248,27 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
                 on_main[(name, ref)] = None
         return on_main[(name, ref)]
 
+    def coverage_state(name, tip_sha, state, message):
+        """State and message for a missing run after checking the success history."""
+        served, trouble = success(name)
+        if (
+            trouble is None
+            and newest_success(served, args.repo) is None
+            and here(name, tip_sha) is False
+        ):
+            return "new", (
+                f"{name} is not on {MAIN} yet, so it has no run at "
+                f"{tip_sha[:7]} to judge: the merge that lands it "
+                "creates its first run there"
+            )
+        if trouble is not None and here(name, tip_sha) is not True:
+            return None, (
+                f"{name} has no run at {tip_sha[:7]}, and the success "
+                f"history that would excuse it on {MAIN} could not be "
+                f"read ({trouble}), so its coverage is unknown"
+            )
+        return state, message
+
     # Whether an audit has ever run on the ref being judged, whatever conclusion that run
     # reached. GitHub dispatches a workflow on a branch it has run on even when the file has
     # left the default branch, so the file lookup alone is not what decides that a press has
@@ -2897,35 +2918,15 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
                         None,
                         f"{name}: {problem}, so its runs there are not judged",
                     )
-                else:
-                    state, message = coverage(name, tip, shas)
-                    if state is False:
-                        # The excuse is for a workflow `main` does not carry at all. An
-                        # audit that has succeeded before and has no run at this tip is
-                        # the merge this exists to report, even when its file has since
-                        # left the branch, so the success is read before the lookup.
-                        served, trouble = success(name)
-                        if trouble is None and newest_success(served, args.repo) is None:
-                            if here(name, tip["sha"]) is False:
-                                state = "new"
-                                message = (
-                                    f"{name} is not on {MAIN} yet, so it has no run at "
-                                    f"{tip['sha'][:7]} to judge: the merge that lands it "
-                                    "creates its first run there"
-                                )
-                        elif trouble is not None and here(name, tip["sha"]) is not True:
-                            # The success history is what says whether the file matters, and
-                            # it could not be read: whether this audit ran before is
-                            # unknown, so a tip with no run for it is unknown too. A file
-                            # at the tip is the one other answer that says the audit
-                            # belongs there, and that keeps the failure.
-                            state = None
-                            message = (
-                                f"{name} has no run at {tip['sha'][:7]}, and the success "
-                                f"history that would excuse it on {MAIN} could not be "
-                                f"read ({trouble}), so its coverage is unknown"
-                            )
-                    judgements[name] = (state, message)
+                    continue
+                state, message = coverage(name, tip, shas)
+                if state is False:
+                    # The excuse is for a workflow `main` does not carry at all. An
+                    # audit that has succeeded before and has no run at this tip is
+                    # the merge this exists to report, even when its file has since
+                    # left the branch, so the success is read before the lookup.
+                    state, message = coverage_state(name, tip["sha"], state, message)
+                judgements[name] = (state, message)
             if not any(state is False for state, _ in judgements.values()):
                 break
             if attempt == 2:
