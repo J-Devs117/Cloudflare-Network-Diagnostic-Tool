@@ -84,9 +84,10 @@ booleans in its `env` and publishes `ready`, true only when all three are set. T
 is absent. A job that runs with the scan steps skipped is the fault this rule catches:
 the row is green while nothing scanned. The workflow must run on a pull request with no
 branch filter, and its `build` job must keep the Checkmarx scan and SARIF upload steps.
-The scan step must be unconditional. The upload step may be unconditional or use the
-checked post-failure guard so a policy failure still uploads an existing report. A
-missing or wrongly conditional step cannot leave a green job that scans nothing.
+The scan step must be unconditional, and the scan step and `build` job must not set
+`continue-on-error`. The upload step may be unconditional or use the checked
+post-failure guard so a policy failure still uploads an existing report. A missing or
+wrongly conditional step cannot leave a green job that scans nothing.
 
 Pins: an action referenced by tag, branch or nothing can change under a commit that
 already passed. Every `uses:` must name a commit SHA, a docker image digest, or a local
@@ -6128,6 +6129,11 @@ def checkmarx_build_gate(label, build):
             f"{label}: job {CHECKMARX_BUILD!r} holds security-events: write; the scan "
             f"job must not hold that permission, only {CHECKMARX_UPLOAD!r} may"
         )
+    elif checkmarx_continues_on_error(build.get("continue-on-error")):
+        fail(
+            f"{label}: job {CHECKMARX_BUILD!r} sets continue-on-error, so a failed "
+            "scan can still leave the build check green"
+        )
 
 
 def checkmarx_upload_gate(label, upload):
@@ -6289,6 +6295,18 @@ def checkmarx_unconditional(step):
     return "if" not in step
 
 
+def checkmarx_continues_on_error(value):
+    """Whether continue-on-error can let a failed step or job pass."""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    text = " ".join(str(value).strip().split())
+    if text.startswith("${{{") and text.endswith("}}"):
+        text = text[3:-2].strip()
+    return text.lower() not in ("", "false")
+
+
 def step_uses_action(step, prefix):
     """Whether a step's uses value starts with the given action prefix."""
     return str(step.get("uses") or "").strip().startswith(prefix)
@@ -6322,6 +6340,14 @@ def checkmarx_scan_step(label, build_steps):
         fail(
             f"{label}: the Checkmarx scan step in job {CHECKMARX_BUILD!r} is "
             "conditional, so it can be skipped while the build check passes"
+        )
+    elif any(
+        checkmarx_continues_on_error(step.get("continue-on-error"))
+        for step in scan_steps
+    ):
+        fail(
+            f"{label}: the Checkmarx scan step in job {CHECKMARX_BUILD!r} sets "
+            "continue-on-error, so a failed scan can still leave the build check green"
         )
 
 

@@ -709,9 +709,10 @@ request base and head: a pull request that modifies Pin review or the checker it
 could change what its run reports as the checked step, so it gets no exception. The base
 and pull request number are read from a step name in the review's jobs listing, because
 the run's nested pull-request refs follow the current pull request and can be empty for
-forks. A changed or unreadable Pin review workflow or checker script, a skipped pin check,
-an unreadable answer, an older or moved base, an unclear base, or an audit that never
-succeeded does not get that exception.
+forks. The exception is withdrawn if `main` has moved, or the tip read later in the run
+cannot be read. A changed or unreadable Pin review workflow or checker script, a skipped
+pin check, an unreadable answer, an older or moved base, an unclear base, or an audit that
+never succeeded does not get that exception.
 
 The cron was then put on trial directly, rather than inferred from the audits: a probe
 workflow merged to `main` on 2026-12-04 at 03:51:30Z carried one trigger — `schedule` with

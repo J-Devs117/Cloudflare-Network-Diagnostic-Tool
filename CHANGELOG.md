@@ -99,13 +99,14 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `ci.yml` passes the head, base and pull request number, `pin-review.yml` records the
   base and pull request number in a step name and counts changed and deleted workflows
   without a diff filter, and Validate waits for a bounded time while an in-flight review
-  finishes. It reads
-  only that pull request's newest review, trusts the pin check only when both
-  `.github/workflows/pin-review.yml` and `Tools/check-pins.py` are identical at the pull
-  request base and head so a pull request that changes Pin review or its checker gets no
-  exception, and checks that the base is still the tip of `main`. A changed or unreadable
-  Pin review workflow or checker script, a skipped pin check, an older or moved base, an
-  unclear base, or an audit that never succeeded does not get the exception.
+  finishes. It reads only that pull request's newest review by the recorded marker,
+  trusts the pin check only when both `.github/workflows/pin-review.yml` and
+  `Tools/check-pins.py` are identical at the pull request base and head so a pull
+  request that changes Pin review or its checker gets no exception, and checks that the
+  base is still the tip of `main`, including when the tip is read later in the run or
+  cannot be read. A changed or unreadable Pin review workflow or checker script, a
+  skipped pin check, an older or moved base, an unclear base, or an audit that never
+  succeeded does not get the exception.
 - Both servers cap one request line at 1 MiB of UTF-8 bytes. Python's
   `for line in sys.stdin` and Node's growing buffer read until a newline arrived, so one
   client could make either process hold a line of any size. A longer line now gets one

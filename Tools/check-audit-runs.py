@@ -186,11 +186,12 @@ unanswerable request is.
 A stale `Pin audit` on `main` has one pull-request exception: a rollback pull request can
 remove the bad pin, but it cannot refresh `main` before it merges. On a pull request with a
 head commit, a base commit and a number, this accepts a successful `Pin review` run for
-that pull request and head only when its pin check step concluded `success`, the review
-ran against the current base read from a step name in its jobs listing, and that base is
-still the tip of `main`. A review still in flight is read for a bounded time first. A
-skipped pin check, an older base, a moved base, an answer that cannot establish the base,
-or a failed lookup still fails. The exception needs an earlier success on `main`, because
+that pull request and head only when its pin check step concluded `success`, the base and
+triggering pull request number recorded in a step name match, and that base is still the
+tip of `main`. The exception is withdrawn if the tip read later in the run has moved or
+cannot be read. A review still in flight is read for a bounded time first. A skipped pin
+check, an older base, a moved base, an answer that cannot establish the marker, or a
+failed lookup still fails. The exception needs an earlier success on `main`, because
 an audit that never succeeded is not a stale rollback case. The merge's push then runs
 `Pin audit` on the repaired tree.
 
@@ -440,9 +441,10 @@ PIN_REVIEW_TRUSTED = (
 # alone proves nothing about the pins the merge leaves. The rollback exception reads this
 # step's own conclusion, and a rename fails closed by no longer matching it.
 PIN_CHECK_STEP = "Audit every pin against its release"
-# The Pin review step whose name carries the pull request base commit. GitHub resolves
-# the expression in the displayed step name, so the jobs API records the base the run
-# checked out; the run object's nested pull-request refs follow the current PR instead.
+# The Pin review step whose name carries the pull request base commit and number. GitHub
+# resolves the expressions in the displayed step name, so the jobs API records the base
+# and pull request the run checked out; the run object's nested pull-request refs follow
+# the current PR instead.
 PIN_BASE_PREFIX = "Pin review base "
 PIN_BASE_STEP = re.compile(r"Pin review base ([0-9a-f]{40}) for PR ([1-9]\d*)")
 # How many times the rollback lookup reads an active Pin review run and how long between
@@ -3171,6 +3173,8 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             if again is None:
                 # Which commit covers the merge is now unknown, and an answer this could
                 # not read is never a failure: the red would be this tool's own outage.
+                # A rollback exemption accepted earlier cannot stand without this read.
+                tip = None
                 problem = problem or (
                     "api.github.com returned something this cannot read (not a commit)"
                 )

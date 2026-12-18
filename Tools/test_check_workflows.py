@@ -7135,6 +7135,22 @@ class CheckmarxScanRule(unittest.TestCase):
                     self.assert_fails(data, f"never writes ready={value} to $GITHUB_OUTPUT")
                     check_workflows.problems.clear()
 
+    def test_scan_step_that_continues_on_error_fails(self):
+        data = self.workflow()
+        data["jobs"]["build"]["steps"][1]["continue-on-error"] = True
+        self.assert_fails(
+            data,
+            "the Checkmarx scan step in job 'build' sets continue-on-error",
+        )
+
+    def test_build_job_that_continues_on_error_fails(self):
+        data = self.workflow()
+        data["jobs"]["build"]["continue-on-error"] = True
+        self.assert_fails(
+            data,
+            "job 'build' sets continue-on-error",
+        )
+
     def test_ready_check_that_drops_a_secret_fails(self):
         data = self.workflow()
         step = data["jobs"]["preflight"]["steps"][0]

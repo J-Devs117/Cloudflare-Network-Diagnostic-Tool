@@ -5044,6 +5044,76 @@ class Rollback(unittest.TestCase):
         self.assertNotIn("pin check passed", out)
         self.assertIn("FAIL: pin-audit.yml last succeeded 40.0h ago", err)
 
+    def test_a_failed_tip_confirmation_after_the_live_check_restores_stale(self):
+        commit_answers = iter(
+            [
+                commits((self.BASE, 1.0)),
+                commits((self.BASE, 1.0)),
+                "not a list",
+            ]
+        )
+        base_request = replies(
+            healthy(
+                **{
+                    "pin-audit.yml": (answer(40), None),
+                    "runs?branch=main&head_sha": (runs(), None),
+                    "pin-review.yml/runs?head_sha": (self.review(), None),
+                    "actions/runs/1/jobs": (self.jobs("success"), None),
+                }
+            )
+        )
+
+        def request(url, token=None):
+            if "commits?sha=main" in url:
+                return next(commit_answers), None
+            return base_request(url, token)
+
+        status, out, err = run_main(request=request, environ=self.pr())
+        self.assertEqual(status, 1)
+        self.assertNotIn("pin check passed", out)
+        self.assertIn("FAIL: pin-audit.yml last succeeded 40.0h ago", err)
+
+    def test_a_queued_review_without_jobs_is_awaited_before_accepting(self):
+        run_answers = iter([self.review("queued", None), self.review()])
+        jobs_answers = iter([{"jobs": []}, self.jobs("success")])
+        base_request = replies(healthy(**{"pin-audit.yml": (answer(40), None)}))
+
+        def request(url, token=None):
+            if "pin-review.yml/runs?head_sha" in url:
+                return next(run_answers), None
+            if "actions/runs/1/jobs" in url:
+                return next(jobs_answers), None
+            return base_request(url, token)
+
+        pauses = []
+        status, out, err = run_main(
+            request=request, environ=self.pr(), pause=pauses.append
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(err, "")
+        self.assertEqual(pauses, [check_audit_runs.PIN_REVIEW_PAUSE])
+        self.assertIn("pin check passed on this pull request's head", out)
+
+    def test_a_malformed_marker_does_not_excuse_it(self):
+        status, out, err = run_main(
+            request=replies(
+                healthy(
+                    **{
+                        "pin-audit.yml": (answer(40), None),
+                        "pin-review.yml/runs?head_sha": (self.review(), None),
+                        "actions/runs/1/jobs": (
+                            self.jobs("success", base="z" * 40),
+                            None,
+                        ),
+                    }
+                )
+            ),
+            environ=self.pr(),
+        )
+        self.assertEqual(status, 1)
+        self.assertNotIn("pin check passed", out)
+        self.assertIn("FAIL: pin-audit.yml last succeeded 40.0h ago", err)
+
     def test_another_pull_requests_newer_review_does_not_hide_this_one(self):
         other = {
             "id": 2,
