@@ -29,6 +29,7 @@ Stdlib plus node, which `Validate` sets up.
 
 import json
 import shutil
+# qlty-ignore(bandit:B404): the test starts the Worker's harness as a child process.
 import subprocess
 import sys
 import tempfile
@@ -92,8 +93,12 @@ def run(directory, number, status, reply):
         "process.stdout.write(JSON.stringify({ threw, message, lines }));\n",
         encoding="utf-8",
     )
+    node = shutil.which("node")
+    if node is None:
+        raise RuntimeError("node is not on PATH")
+    # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
     completed = subprocess.run(
-        ["node", str(harness)],
+        [node, str(harness)],
         cwd=ROOT,
         capture_output=True,
         encoding="utf-8",
