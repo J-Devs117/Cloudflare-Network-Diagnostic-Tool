@@ -6,7 +6,7 @@ repository — see [Planned tools](#planned-tools-not-implemented).
 
 | Server | Runtime | Entry point | Dependencies |
 |---|---|---|---|
-| Node | Node.js 18+, ES module | `server/index.js` | none — `node:child_process`, `node:dns`, `node:net`, `node:url` only |
+| Node | Node.js 18+, ES module | `server/index.js` | none — `node:child_process`, `node:dns`, `node:fs`, `node:net`, `node:url`, `node:worker_threads` only |
 | Python | Python 3.8+ | `server/index.py` | none — standard library only |
 
 Both implement JSON-RPC 2.0 over newline-delimited stdio (`initialize`, `ping`,

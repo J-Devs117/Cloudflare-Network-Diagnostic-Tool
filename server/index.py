@@ -3,6 +3,10 @@
 
 import contextlib
 import decimal
+try:
+    import fcntl
+except ImportError:  # Windows: stderr goes through the daemon-thread path instead.
+    fcntl = None
 import http.client
 import ipaddress
 import json
@@ -94,6 +98,32 @@ _DEBUG_WORKER_LOCK = threading.Lock()
 _debug_worker = None
 
 
+def write_debug_line(descriptor, data):
+    """Write one diagnostic line to a descriptor without waiting for its reader.
+
+    On POSIX the write is made non-blocking for this line: `select` can report a pipe
+    writable when a write would still block (macOS does at `PIPE_BUF`), so a line that
+    cannot go at once is dropped and a partial write is left as written. `O_NONBLOCK`
+    belongs to the open file description, so the previous flags are restored at once.
+    Windows has no `fcntl`; there the daemon thread that calls this is the writer.
+    """
+    if fcntl is None:
+        with contextlib.suppress(OSError):
+            os.write(descriptor, data)
+        return
+    try:
+        previous = fcntl.fcntl(descriptor, fcntl.F_GETFL)
+        fcntl.fcntl(descriptor, fcntl.F_SETFL, previous | os.O_NONBLOCK)
+    except OSError:
+        return
+    try:
+        with contextlib.suppress(OSError):
+            os.write(descriptor, data)
+    finally:
+        with contextlib.suppress(OSError):
+            fcntl.fcntl(descriptor, fcntl.F_SETFL, previous)
+
+
 def write_debug(message):
     """Write one escaped diagnostic line to stderr, or drop it.
 
@@ -101,9 +131,9 @@ def write_debug(message):
     status line it read. Escaping keeps it to one ASCII line, so it cannot start a
     second record or reach the terminal raw. Writing it must not change the reply
     either: a closed pipe raises, and a pipe whose reader stopped fills and would
-    block. Where `select` can check the descriptor (POSIX), the line is written
-    only if it can go at once; elsewhere a daemon thread writes the raw descriptor and
-    is joined briefly.
+    block. Where `select` can check the descriptor (POSIX), the line is written only
+    if it can go at once, with `O_NONBLOCK` set for that one write; elsewhere a daemon
+    thread writes the raw descriptor and is joined briefly.
     """
     line = message.encode("unicode_escape").decode("ascii")[:MAX_DEBUG_CHARS] + "\n"
     data = line.encode("ascii")
@@ -125,13 +155,11 @@ def write_debug(message):
     if writable is not None:
         if not writable:
             return
-        with contextlib.suppress(OSError):
-            os.write(descriptor, data)
+        write_debug_line(descriptor, data)
         return
 
     def write():
-        with contextlib.suppress(OSError):
-            os.write(descriptor, data)
+        write_debug_line(descriptor, data)
 
     global _debug_worker
     with _DEBUG_WORKER_LOCK:

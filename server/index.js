@@ -7,6 +7,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import { domainToASCII, pathToFileURL } from 'node:url';
+import { Worker } from 'node:worker_threads';
 
 const PROTOCOL_VERSION = '2024-11-05';
 // The only version this server speaks. `initialize` echoes it when a client asks for it
@@ -264,6 +265,72 @@ const validHostname = (name) =>
   /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$/.test(name);
 const log = (...args) => console.error(...args);
 
+// `CNDT_DEBUG` lines are written by one worker thread: `console.error` writes a pipe
+// synchronously on Windows and a terminal synchronously on POSIX, so a stalled stderr
+// reader would hold the reply. Only one line is in flight; a line arriving while the
+// previous write is pending is dropped, as Python's `write_debug()` does. The worker is
+// not referenced, so a blocked write cannot keep the process alive at EOF.
+const DEBUG_LOG_WAIT_MS = 500;
+const DEBUG_WRITER_SOURCE = `
+const fs = require('node:fs');
+const { parentPort } = require('node:worker_threads');
+parentPort.on('message', (line) => {
+  try { fs.writeSync(2, line); } catch {}
+  parentPort.postMessage(true);
+});
+`;
+let debugWorker = null;
+let debugWorkerFailed = false;
+let debugPending = false;
+let debugWaiters = [];
+
+const writeDebug = (line) => {
+  if (debugPending || debugWorkerFailed) return;
+  if (debugWorker === null) {
+    try {
+      const worker = new Worker(DEBUG_WRITER_SOURCE, { eval: true });
+      const finish = () => {
+        debugPending = false;
+        for (const resolve of debugWaiters.splice(0)) resolve();
+      };
+      worker.on('message', finish);
+      worker.on('error', () => {
+        debugWorkerFailed = true;
+        debugWorker = null;
+        finish();
+      });
+      worker.on('exit', () => {
+        debugWorker = null;
+        finish();
+      });
+      worker.unref();
+      debugWorker = worker;
+    } catch {
+      debugWorkerFailed = true;
+      return;
+    }
+  }
+  debugPending = true;
+  try {
+    debugWorker.postMessage(`${line}\n`);
+  } catch {
+    debugPending = false;
+  }
+};
+
+// At EOF a pending line gets a short time to land on a normal stderr; after that the
+// unreferenced worker cannot hold the process open.
+const waitForDebug = () => {
+  if (!debugPending) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, DEBUG_LOG_WAIT_MS);
+    debugWaiters.push(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+};
+
 // `getaddrinfo` hands back an IPv6 literal in canonical form (`2001:db8::1` for
 // `2001:DB8::1`); `net.isIP` and `lookup` echo what was typed, so the URL host serialiser
 // applies the same compression and lowercasing.
@@ -454,7 +521,7 @@ class DiagnosticServer {
         const detail = `doh_test: ${error?.name || 'Error'}: ${error?.message || error}`
           .replace(/[^\x20-\x7E]/g, (char) => `\\u${char.codePointAt(0).toString(16).padStart(4, '0')}`)
           .slice(0, MAX_DEBUG_CHARS);
-        log(detail);
+        writeDebug(detail);
       }
       return { tool: 'doh_test', url: input, status: 'error', error: DOH_REQUEST_FAILED_MESSAGE, timestamp: timestamp() };
     }
@@ -640,7 +707,7 @@ class DiagnosticServer {
 }
 
 if (isDirectExecution()) {
-  new DiagnosticServer().run().catch((error) => {
+  new DiagnosticServer().run().then(waitForDebug).catch((error) => {
     log('Server error:', error);
     process.exitCode = 1;
   });
