@@ -1928,11 +1928,25 @@ def executable_command_count(script, command):
     return sum(1 for line in script.splitlines() if runs_command(line, command))
 
 
-SHELL_TOKEN = re.compile(r"&&|\|\||[;|&(){}]|[^\s;|&(){}]+")
-SHELL_SEPARATORS = frozenset((";", "&", "&&", "|", "||", "(", ")", "{"))
-SHELL_KEYWORDS = frozenset(("if", "fi", "then", "else", "elif", "do"))
+SHELL_IF_LINE = re.compile(r"if\b")
+SHELL_FI_LINE = re.compile(r"fi\b")
+SHELL_INLINE_FI = re.compile(r"(?<!\\);[ \t]*fi[ \t]*;?[ \t]*$")
 SHELL_ELSE_LINE = re.compile(r"else\b")
 SHELL_ELIF_LINE = re.compile(r"elif\b")
+
+
+SHELL_COMMENT = re.compile(
+    r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|(^|[ \t;|&()<>])#[^\n]*""",
+    re.MULTILINE,
+)
+
+
+def strip_shell_comments(script):
+    """Remove comments at shell word boundaries, preserving quotes and escapes."""
+    return SHELL_COMMENT.sub(
+        lambda match: match.group(1) if match.group(1) is not None else match.group(),
+        script,
+    )
 
 
 def branch_scope(script, marker):
@@ -1950,21 +1964,14 @@ def branch_scope(script, marker):
     return rest, lines, indent
 
 
-def branch_depth_changes(line):
-    """The shell `if`/`fi` depth changes on `line`, in written order."""
-    masked = next(masked_lines([without_shell_comment(line)], "bash"))
-    changes = []
-    command_start = True
-    for token in SHELL_TOKEN.findall(masked):
-        if token in SHELL_SEPARATORS:
-            command_start = True
-        elif command_start and token in SHELL_KEYWORDS:
-            if token in ("if", "fi"):
-                changes.append(1 if token == "if" else -1)
-            command_start = token != "fi"
-        else:
-            command_start = False
-    return changes
+def branch_depth_change(line):
+    """The net change from an if or fi line, or None for other lines."""
+    stripped = line.lstrip()
+    if SHELL_IF_LINE.match(stripped):
+        return 0 if SHELL_INLINE_FI.search(strip_shell_comments(stripped).rstrip()) else 1
+    if SHELL_FI_LINE.match(stripped):
+        return -1
+    return None
 
 
 def branch_keyword(line, indent):
@@ -1993,12 +2000,11 @@ def branch_tail(script, marker):
     tail_at = None
     offset = 0
     for line in lines:
-        changes = branch_depth_changes(line)
-        if changes:
-            for change in changes:
-                depth += change
-                if depth == 0:
-                    return rest[tail_at:offset] if tail_at is not None else None
+        change = branch_depth_change(line)
+        if change is not None:
+            depth += change
+            if depth == 0:
+                return rest[tail_at:offset] if tail_at is not None else None
         elif (
             depth == 1
             and tail_at is None
@@ -2019,12 +2025,11 @@ def branch_final_else(script, marker):
     else_at = None
     offset = 0
     for line in lines:
-        changes = branch_depth_changes(line)
-        if changes:
-            for change in changes:
-                depth += change
-                if depth == 0:
-                    return rest[else_at:offset] if else_at is not None else None
+        change = branch_depth_change(line)
+        if change is not None:
+            depth += change
+            if depth == 0:
+                return rest[else_at:offset] if else_at is not None else None
         elif depth == 1 and branch_keyword(line, indent) == "else":
             else_at = offset + len(line)
         offset += len(line)
@@ -2082,14 +2087,11 @@ def branch_else_body(script, marker):
     end_at = None
     offset = 0
     for line in lines:
-        changes = branch_depth_changes(line)
-        if changes:
-            for change in changes:
-                depth += change
-                if depth == 0:
-                    end_at = offset
-                    break
-            if end_at is not None:
+        change = branch_depth_change(line)
+        if change is not None:
+            depth += change
+            if depth == 0:
+                end_at = offset
                 break
         elif depth == 1:
             keyword = branch_keyword(line, indent)
@@ -3379,22 +3381,14 @@ def creation_path_ok(path, creates):
     refresh_at = command_at(path, VERIFY_REFRESH_PASSES_COMMAND)
     if creates != 2 or command_count(replace_guard, ISSUE_CREATE_COMMAND) != 1:
         return False
-    if reclassify_at < 0 or refresh_at < 0:
-        return False
     if not (
         0 <= path.find("read_passes")
         < path.find(VERIFY_RECHECK_REPORT)
-        < refresh_at
-        < reclassify_at
-        < path.find(VERIFY_REPLACE_GUARD)
-    ):
-        return False
-    if not (
-        0
-        <= path.find(VERIFY_RECHECK_REPORT)
         < path.find("linux_failure=$linux_failure_raw")
         < path.find("windows_failure=$windows_failure_raw")
-        < refresh_at
+        < command_at(path, VERIFY_REFRESH_PASSES_COMMAND)
+        < reclassify_at
+        < path.find(VERIFY_REPLACE_GUARD)
     ):
         return False
     return "rebuild_failure_marker" in replace_guard
@@ -5381,8 +5375,7 @@ def writes_path(script, path):
     `dispatcher-watch.log.tmp` is not accepted as a write to `dispatcher-watch.log`.
     Shell comments are ignored so a comment naming the path is not a write to it.
     """
-    for line in script.splitlines():
-        code = without_shell_comment(line)
+    for line in strip_shell_comments(script).splitlines():
         for pattern in WRITE_TARGETS:
             for match in pattern.finditer(code):
                 if match.group(2) == path:
@@ -5390,12 +5383,17 @@ def writes_path(script, path):
     return False
 
 
+def normalized_group(value):
+    """The effective concurrency group name for comparisons."""
+    return resolve_literal_group(value).strip().casefold()
+
+
 def job_group_conflict(label, role, job_group, top_group):
     """A message when a job group matches or overlaps the workflow group."""
     if not isinstance(job_group, str) or not isinstance(top_group, str):
         return None
-    effective_job = resolve_literal_group(job_group).strip().casefold()
-    effective_top = resolve_literal_group(top_group).strip().casefold()
+    effective_job = normalized_group(job_group)
+    effective_top = normalized_group(top_group)
     if "${{" not in effective_job and "${{" in effective_top:
         if group_keys_on_run_id(top_group):
             return None
@@ -6921,10 +6919,7 @@ past 65,536 characters is refused with a 422 that files nothing.
                 break
             if shared_group is None:
                 shared_group = group
-            elif (
-                resolve_literal_group(group).strip().casefold()
-                != resolve_literal_group(shared_group).strip().casefold()
-            ):
+            elif normalized_group(group) != normalized_group(shared_group):
                 fail(
                     f"{label}: {role} uses concurrency group {group!r}, not the failure "
                     f"reporter's {shared_group!r}, so the issue steps can overlap"

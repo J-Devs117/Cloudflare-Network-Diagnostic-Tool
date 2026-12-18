@@ -3723,6 +3723,11 @@ class VerifyReportRule(unittest.TestCase):
             self.workflow(filing=script), "reopens a closed issue instead of"
         )
 
+    def test_a_one_line_conditional_before_the_no_open_alert_else_passes(self):
+        header = 'if [ -n "$number" ]; then'
+        script = self.filing().replace(header, header + "\n  if true; then :; fi", 1)
+        self.assertEqual(self.failures(self.workflow(filing=script)), [])
+
     def test_a_filing_step_that_creates_unconditionally_fails(self):
         script = self.filing() + '\ngh issue create --title "$AUDIT_ISSUE" --body x'
         self.assert_fails(
@@ -3768,6 +3773,19 @@ class VerifyReportRule(unittest.TestCase):
             self.workflow(filing=script),
             "does not recompute failure currency from the refreshed covering passes",
         )
+
+    def test_a_commented_refresh_in_either_creation_path_fails(self):
+        for indent in ("      ", "  "):
+            with self.subTest(indent=indent):
+                check_workflows.problems.clear()
+                call = "\n" + indent + "refresh_covering_passes\n"
+                script = self.filing().replace(
+                    call, "\n" + indent + "# refresh_covering_passes\n", 1
+                )
+                self.assert_fails(
+                    self.workflow(filing=script),
+                    "outside the branch that checks for a newer passing result",
+                )
 
     def test_a_commented_creation_reclassification_fails(self):
         script = self.filing().replace(
@@ -5891,6 +5909,23 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
             "steps": [closer],
         }
         self.assert_fails(data, "no shared concurrency group")
+
+    def test_a_closer_in_another_job_with_a_case_variant_of_the_group_passes(self):
+        data = self.workflow(env=self.token())
+        job = data["jobs"]["audit"]
+        closer = job["steps"].pop()
+        data["jobs"]["closer"] = {
+            "runs-on": "ubuntu-latest",
+            "timeout-minutes": 15,
+            "concurrency": {
+                "group": "PIN-AUDIT-ISSUE",
+                "cancel-in-progress": False,
+                "queue": "max",
+            },
+            "env": dict(job["env"]),
+            "steps": [closer],
+        }
+        self.assertEqual(self.failures(data), [])
 
     def test_a_closer_in_another_job_with_another_group_fails(self):
         data = self.workflow(env=self.token())
@@ -10980,6 +11015,25 @@ class DispatcherIssueRule(unittest.TestCase):
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("does not write 'dispatcher-watch.log'", problems[0])
+
+    def test_writes_in_inline_shell_comments_do_not_count(self):
+        for comment in ("tee dispatcher-watch.log", "> dispatcher-watch.log"):
+            with self.subTest(comment=comment):
+                self.assertFalse(
+                    check_workflows.writes_path(
+                        'printf "%s" "#" > timer.log # ' + comment, "dispatcher-watch.log"
+                    )
+                )
+
+    def test_quoted_hash_before_a_real_log_write_passes(self):
+        for write in ('| tee dispatcher-watch.log', "> 'dispatcher-watch.log'"):
+            with self.subTest(write=write):
+                self.assertTrue(
+                    check_workflows.writes_path(
+                        'printf "%s" "# still quoted" ' + write + " # comment",
+                        "dispatcher-watch.log",
+                    )
+                )
 
     def test_quoted_log_paths_pass(self):
         data = self.shipped()
