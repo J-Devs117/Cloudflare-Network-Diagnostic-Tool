@@ -17,6 +17,8 @@ comment. A failed read exits nonzero and writes nothing.
 
 import argparse
 import re
+import shutil
+# qlty-ignore(bandit:B404): the helper starts gh as a child process.
 import subprocess
 import sys
 
@@ -27,8 +29,12 @@ RUN_ID = re.compile(r"actions/runs/([0-9]+)")
 
 def gh(args, *, capture=False):
     """Run one `gh` command, returning stdout when `capture` is true."""
+    binary = shutil.which("gh")
+    if binary is None:
+        raise SystemExit("gh not found on PATH")
+    # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
     result = subprocess.run(
-        ["gh", *args],
+        [binary, *args],
         capture_output=capture,
         text=True,
         encoding="utf-8",

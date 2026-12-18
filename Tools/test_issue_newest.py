@@ -9,6 +9,7 @@ sources count, and that a newer report blocks both an edit and a close.
 
 import os
 import pathlib
+# qlty-ignore(bandit:B404): the test starts the helper as a child process.
 import subprocess
 import sys
 import tempfile
@@ -90,6 +91,7 @@ class IssueNewestRule(unittest.TestCase):
         values.update(env)
         for key, value in values.items():
             environment[key.encode("utf-8")] = value.encode("utf-8")
+        # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
         return subprocess.run(
             [sys.executable, str(SCRIPT), *args],
             cwd=self.directory,
