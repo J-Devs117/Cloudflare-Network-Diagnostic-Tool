@@ -3673,13 +3673,27 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
         # The pinned lookup takes the author as well as the title, so an issue a participant
         # filed under the audit's own title is neither commented on nor closed as the
         # audit's. A step that reads the title alone does not carry the line the rule judged.
-        run = self.reporter()["run"].replace(
-            ' and .author.login == \\"github-actions[bot]\\"', "", 1
-        )
+        lookup = check_workflows.ISSUE_LOOKUP
+        title_only = lookup[: lookup.index(" and (")] + ') | .number" | head -1)'
+        run = self.reporter()["run"].replace(lookup, title_only, 1)
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run)),
             "must find the issue through exactly one `gh issue list` line",
         )
+
+
+class IssueLookupBotAuthorTest(unittest.TestCase):
+    """The lookup accepts the Actions bot login `gh issue list` returns.
+
+    `gh issue list --json author` returns the GraphQL login `app/github-actions`, while
+    REST uses `github-actions[bot]`. Matching only the REST form made every scheduled run
+    miss the open issue and file a new copy.
+    """
+
+    def test_the_lookup_accepts_both_actions_bot_logins(self):
+        self.assertIn("github-actions[bot]", check_workflows.ISSUE_LOOKUP)
+        self.assertIn("app/github-actions", check_workflows.ISSUE_LOOKUP)
+        self.assertIn(" or ", check_workflows.ISSUE_LOOKUP)
 
 
 class KeyAuditNewestReportRule(unittest.TestCase):

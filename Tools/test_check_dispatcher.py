@@ -18,6 +18,7 @@ workflow again". One run is a press, so it clears nothing here.
 import contextlib
 import importlib.util
 import io
+import re
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -197,6 +198,26 @@ class ReportTest(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             dispatcher.main(["--repo", "someone/else"], reader=reader, now=AT)
         self.assertEqual(seen, ["someone/else"])
+
+
+class RepositoryTest(unittest.TestCase):
+    """The tool names the Worker's repository and the real workflow file."""
+
+    def test_the_default_repo_matches_the_workers_repository(self):
+        code = dispatcher.CODE.read_text(encoding="utf-8")
+        owner = re.search(r'^const OWNER = "([^"]+)";$', code, re.M)
+        repo = re.search(r'^const REPO = "([^"]+)";$', code, re.M)
+        self.assertIsNotNone(owner)
+        self.assertIsNotNone(repo)
+        self.assertEqual(
+            dispatcher.DEFAULT_REPO, f"{owner.group(1)}/{repo.group(1)}"
+        )
+
+    def test_the_docstring_names_the_real_workflow_file(self):
+        workflow = HERE.parent / ".github" / "workflows" / dispatcher.WORKFLOW
+        self.assertTrue(workflow.is_file(), workflow)
+        self.assertIn(f".github/workflows/{dispatcher.WORKFLOW}", dispatcher.__doc__)
+        self.assertNotIn("dispatcher-watch.yml", dispatcher.__doc__)
 
 
 class SecretTest(unittest.TestCase):
