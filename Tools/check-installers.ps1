@@ -4,6 +4,10 @@
 # Each installer must write config files whose "command" and first "args" entry
 # point at a real, absolute script that answers a JSON-RPC session.
 #
+# The unified installer must also refuse a Node.js older than the server's 18 floor, and
+# say so with one error. A node.exe that fails the version probe stands in for Node.js 16,
+# so the floor is tested on a runner whose own Node.js is new enough to install.
+#
 # By default the installers in this repository are checked. Pass -InstallersRoot to
 # check the copy inside an extracted release archive instead:
 #
@@ -174,6 +178,55 @@ function Invoke-Installer {
     Check-Config -Label "$Label client config" -ConfigPath (Join-Path (Join-Path $InstallDir "config") "mcp-client.json") -PathKeys @("servers", "cloudflare-diagnostics")
 }
 
+function Invoke-OldNodeRefusal {
+    # A `node.exe` that fails the version probe must not be configured. A copy of where.exe
+    # under that name stands in for Node.js 16: it exits non-zero for the probe, like an old
+    # Node.js. PATH holds only that folder, so the runner's real Node.js cannot answer for it.
+    param(
+        [string]$Installer,
+        [string]$WorkDir
+    )
+
+    $label = "install-mcp-unified.ps1 with Node.js 16"
+    $fakeDir = Join-Path $WorkDir "node-16\bin"
+    New-Item -ItemType Directory -Path $fakeDir -Force | Out-Null
+    $fake = Join-Path $env:SystemRoot "System32\where.exe"
+    if (-not (Test-Path -LiteralPath $fake -PathType Leaf)) {
+        Write-Host "-- ${label}: $fake is missing, so there is no stand-in for an old Node.js"
+        return
+    }
+    Copy-Item -LiteralPath $fake -Destination (Join-Path $fakeDir "node.exe") -Force
+
+    $installDir = Join-Path $WorkDir "node-16\install"
+    $savedPath = $env:PATH
+    try {
+        $env:PATH = $fakeDir
+        try {
+            & $Installer -InstallDir $installDir | Out-Null
+        }
+        catch {
+            $message = $_.Exception.Message
+            if ($message -notmatch "Python 3\.8\+" -or $message -notmatch "Node\.js 18\+") {
+                Fail "${label}: it refused the old Node.js with a different error: '$message'"
+                return
+            }
+            if (Test-Path -LiteralPath (Join-Path $installDir "config")) {
+                Fail "${label}: it wrote config files for a runtime that cannot run"
+                return
+            }
+            Write-Host "ok ${label}: it refused the old Node.js and printed the no-runtime error" -ForegroundColor Green
+            return
+        }
+        Fail "${label}: the installer accepted the old Node.js"
+    }
+    finally {
+        $env:PATH = $savedPath
+        # The probe exits non-zero on purpose, and `pwsh -Command` reports the last native
+        # exit code. Clear it, or a clean run fails the step after every check passes.
+        $global:LASTEXITCODE = 0
+    }
+}
+
 if (-not (Test-Path -LiteralPath $installersDir -PathType Container)) {
     Write-Host "FAIL: $root has no installers directory" -ForegroundColor Red
     exit 1
@@ -186,6 +239,7 @@ New-Item -ItemType Directory -Path $workDir -Force | Out-Null
 try {
     Invoke-Installer -Label "install-mcp-unified.ps1" -Installer (Join-Path $installersDir "install-mcp-unified.ps1") -InstallDir (Join-Path $workDir "unified")
     Invoke-Installer -Label "install-mcp-server.ps1" -Installer (Join-Path $installersDir "install-mcp-server.ps1") -InstallDir (Join-Path $workDir "server")
+    Invoke-OldNodeRefusal -Installer (Join-Path $installersDir "install-mcp-unified.ps1") -WorkDir $workDir
 }
 finally {
     Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue

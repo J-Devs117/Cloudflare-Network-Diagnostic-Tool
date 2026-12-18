@@ -213,7 +213,9 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   value past Bash's integer range makes the comparison error and an error closes the issue.
   Failure markers are anchored lines, and older unmarked reports are read from an audit or
   `Verifying` first line and the key-drift or verify-release failure comment wording.
-  Comment reads keep only the three app logins, so a participant comment changes nothing.
+  Comment reads page through every comment and keep only the three app logins, so a
+  participant comment changes nothing and a report past the first hundred comments is still
+  read.
   The reporter replaces the body only when its findings differ, because a comment per run
   would bury the set a reader comes for. A matching finding records its run as a one-line
   failure marker comment instead, so an older run cannot replace newer findings while

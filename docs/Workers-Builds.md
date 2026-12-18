@@ -292,6 +292,89 @@ Nothing in this repository holds such a token, and the `GET` this runbook alread
 
 The two routes are not quite the same state. A dashboard **Disconnect** leaves the Worker's other build settings on the page, so Part F's reconnect can reuse them; a deleted trigger is gone, and reconnecting creates a different trigger with a new UUID. **[unconfirmed: that Disconnect keeps the build settings — the docs say a reconnect picks a repository again, and never say what the deleted trigger leaves behind]** Neither route retracts a check already posted, so judge a commit pushed after it, thirty minutes after its push.
 
+### Commands
+
+Use a Cloudflare API token with the **Workers CI Write** permission for both account IDs. Keep the token in an environment variable.
+
+```bash
+read -r -s CLOUDFLARE_API_TOKEN
+export CLOUDFLARE_API_TOKEN
+BASE=https://api.cloudflare.com/client/v4
+```
+
+The list route takes the Worker tag (`external_script_id`), not the Worker name.
+
+#### Account 1: `cloudflarediagnostictool-v1`
+
+Known Worker tag: `940901e74eab4d348a2d604e90ae86c5`
+
+```bash
+curl -sS \
+  "$BASE/accounts/28812e930e353da2e817e82da88582f1/builds/workers/940901e74eab4d348a2d604e90ae86c5/triggers" \
+  -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" |
+  jq '.result[] | {
+    trigger_uuid,
+    trigger_name,
+    external_script_id,
+    repo_name: .repo_connection.repo_name
+  }'
+```
+
+Check that `repo_name` is `hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0` before you delete. Stop if it is not. The known trigger is `f7d06bd0-b523-4d65-a012-161ea34b750d`. Delete that trigger only after the repository name matches:
+
+```bash
+curl -sS -X DELETE \
+  "$BASE/accounts/28812e930e353da2e817e82da88582f1/builds/triggers/f7d06bd0-b523-4d65-a012-161ea34b750d" \
+  -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+```
+
+#### Account 2: `cloudflare-network-diagnostic-tool-v1-0`
+
+The Worker tag is not known. Get it from the old build `d9a578d9-07f8-4639-8d6d-1c931547a130`, save the tag, and list its triggers:
+
+```bash
+TAG2=$(curl -sS \
+  "$BASE/accounts/3ba49383db688b0be60074c7c47f473b/builds/builds/d9a578d9-07f8-4639-8d6d-1c931547a130" \
+  -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" |
+  jq -r '.result.trigger.external_script_id')
+
+curl -sS \
+  "$BASE/accounts/3ba49383db688b0be60074c7c47f473b/builds/workers/$TAG2/triggers" \
+  -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" |
+  jq '.result[] | {
+    trigger_uuid,
+    trigger_name,
+    external_script_id,
+    repo_name: .repo_connection.repo_name
+  }'
+```
+
+Check that `repo_name` is `hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0` before you delete. Stop if it is not. Then delete the UUID shown in that list:
+
+```bash
+curl -sS -X DELETE \
+  "$BASE/accounts/3ba49383db688b0be60074c7c47f473b/builds/triggers/<TRIGGER_UUID_FROM_LIST>" \
+  -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+```
+
+#### Verify both triggers are gone
+
+Run both list calls again. Each should return an empty `result` array:
+
+```bash
+curl -sS \
+  "$BASE/accounts/28812e930e353da2e817e82da88582f1/builds/workers/940901e74eab4d348a2d604e90ae86c5/triggers" \
+  -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" |
+  jq '.result'
+
+curl -sS \
+  "$BASE/accounts/3ba49383db688b0be60074c7c47f473b/builds/workers/$TAG2/triggers" \
+  -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" |
+  jq '.result'
+```
+
+The delete endpoint removes only the trigger and cancels unfinished builds. It does not delete either Worker. Do not call the delete-Worker endpoint.
+
 ## Reading, 2026-12-07 (after the cron merge): `02d4c7c`
 
 Read again on the newest commit on `main`, `02d4c7c` — the squash merge of PR #249, pushed at 14:02Z — after the cron change landed. Neither connection has moved, and this commit's Workers Builds list is the two runs and nothing else:
@@ -1592,3 +1675,46 @@ workflow's newest successful run of any trigger, so the dispatch run `4918869478
 `main`, which completed `success` at 01:01:23Z, clears both legs on the next `Validate`
 run. A successful `schedule` run still counts. No `Workers Builds` row is part of that
 question.
+
+## Reading, 2026-12-14: the last commit with both rows and the first with none
+
+Read at 13:42Z and 13:52Z on 2026-12-14, on the ten newest commits of `main`, to
+find where the two rows stop. The stop is a clean cut, not a fade: four commits carry
+neither row and six carry both, and no commit in the sample carries only one.
+
+| Commit | Pushed | Check runs | `Workers Builds` rows |
+| --- | --- | --- | --- |
+| `3f59ddcf`, merge of #419 | 14 Dec 12:16:03Z | 23 | none |
+| `25887bd1`, the branch update that let #419 merge | 14 Dec 12:12:30Z | 19 | none |
+| `ec457cd1`, merge of #407 | 14 Dec 11:46:09Z | 20 | none |
+| `dc044bc4`, **first with none** | 14 Dec 10:19:19Z | 18 | none |
+| `181f9f1a`, **last with both** | 12 Dec 16:05:22Z | 77 | both |
+| `31263f1a` | 12 Dec 14:55:55Z | 21 | both |
+| `1e4b552e`, merge of #401 | 12 Dec 14:15:35Z | 21 | both |
+| `be90f53e`, merge of #393 | 12 Dec 13:26:10Z | 21 | both |
+| `1255323c`, merge of #398 | 12 Dec 12:21:52Z | 22 | both |
+| `d54371bb`, merge of #399 | 12 Dec 11:50:01Z | 21 | both |
+
+**`181f9f1a` is the last `main` commit that carries both rows, and `dc044bc4` is the
+first that carries neither.** No commit falls between them: a read with
+`since=2026-12-12T15:00:00Z` and `until=2026-12-14T10:19:20Z` against `main` returns
+exactly these two, so the gap of one day and eighteen hours holds no push to test.
+The change therefore happened inside that gap, and no commit exists that would narrow
+it further.
+
+The two rows on `181f9f1a` started at 16:06:16Z, fifty-four seconds after the push, and
+both are `completed` with conclusion `failure`, so neither is a late arrival. That
+commit holds 77 check runs, far more than the 18 to 23 the 14 December commits hold,
+which is what a commit looks like after its workflows have been re-run many times; the
+extra rows do not change what the two `Workers Builds` rows say.
+
+`dc044bc4` was the head of PR #419 when the pull request opened, so the first clean
+commit read clean on the pull request as well as on `main`. The merge commit
+`3f59ddcf` was read five times between 12:27Z and 13:52Z on 14 December: it held 19
+rows at 12:27Z and 23 at 13:51Z, the four extra being the three `Analyze` rows and
+`Dispatch the audits that are stale`, and none of the five reads found a
+`Workers Builds` row. At 13:52Z all 23 rows on it were `completed` with no failure.
+
+Every read in this entry was taken before 19:00Z on 14 December, about seven hours
+after the merge. Part C says why that is not yet the final word: a check can arrive
+long after its push. Read once more after 19:00Z before calling this proof closed.

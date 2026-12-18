@@ -985,6 +985,10 @@ NEWEST_RUN = {
         "reads comments from every participant without keeping only the app's logins, "
         "so a participant comment can keep or reopen an issue as if an audit wrote it"
     ),
+    "unpaged": (
+        "reads the issue's comments with a call that does not page them, so a report "
+        "past the first hundred comments is missed and the close takes that report away"
+    ),
 }
 # The scheduled audits: each asks GitHub what it stores, nothing gates on any of them, so
 # each must keep its triggers, its timeout, its token, its command and — since a red
@@ -2270,6 +2274,11 @@ def newest_run_problems(script, messages):
         and ISSUE_APP_COMMENT_FILTER not in script
     ):
         yield messages["participants"]
+    if any(
+        "issues/$1/comments" in line and ".body" in line and "--paginate" not in line
+        for line in script.splitlines()
+    ):
+        yield messages["unpaged"]
     if not any(form in script for form in ISSUE_LAST_RUN_FORMS):
         yield messages["unread"]
     if ISSUE_RUN_ID not in script:

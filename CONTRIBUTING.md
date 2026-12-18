@@ -363,8 +363,9 @@ Reports from older workflow revisions carry no marker: the read also accepts a f
 that starts an audit report or `Verifying`, and the opening lines of key-drift and
 verify-release failure comments. It
 ignores indented diagnostics. `ISSUE_REPORT_MARKER`, `ISSUE_RESOLUTION_MARKER` and
-`ISSUE_LEGACY_*` pin these reads. The `comments` lookup keeps only the three app logins,
-so a participant comment can neither keep nor reopen an issue. `ISSUE_LAST_RUN`,
+`ISSUE_LEGACY_*` pin these reads. The `comments` lookup pages through every comment and
+keeps only the three app logins, so a participant comment can neither keep nor reopen an
+issue and a report past the first hundred comments is still read. `ISSUE_LAST_RUN`,
 `ISSUE_RUN_ID`, `ISSUE_READ_RUNS` and `ISSUE_NEWER_REPORT` pin the read, the id it compares
 against, the call that runs the read and the guard, and each comparison needs the call
 after the lookup it reads: a closer that defines the reader and never calls it, or calls it

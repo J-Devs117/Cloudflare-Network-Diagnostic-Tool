@@ -417,6 +417,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- `Tools/check-pr-runs.py` now reads each stalled pull request's merge state and names
+  merge conflicts with `main` as the fault to fix first: GitHub does not start
+  `pull_request` workflows while a branch has conflicts, so the finding says to merge
+  `main` into the branch or rebase it instead of pushing an empty commit. The pull
+  request's issue body names the same repair. `Tools/test_check_pr_runs.py` pins the
+  conflict finding, its repair line and the fallback when the merge-state read fails.
 - `server/index.js` filtered DNS answers at dial time, so a name whose first answer was
   public and whose second was loopback could still start a TLS handshake at the refused
   address: a ClientHello carrying the URL's name left the process before the connected

@@ -19,7 +19,7 @@ secret `GITHUB_DISPATCH_TOKEN`. Make a fine-grained personal access token:
 
 1. Open <https://github.com/settings/tokens?type=beta> and select **Generate new token**.
 2. Set **Repository access** to **Only select repositories** and choose
-   `hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0`.
+   `hyrated117/Cloudflare-Network-Diagnostic-Tool`.
 3. Set **Permissions** → **Actions** to **Read and write**. GitHub adds **Metadata: Read**.
 4. Copy the token and store it in the Worker:
 

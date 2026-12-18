@@ -5752,6 +5752,20 @@ class MainHealthNewestReportRule(unittest.TestCase):
                     "\n".join(self.failures(data)),
                 )
 
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_a_step_that_reads_comments_without_paging_fails(self):
+        for name in self.STEPS:
+            with self.subTest(step=name):
+                data = self.shipped()
+                step = self.step(data, name)
+                self.assertIn("--paginate", step["run"])
+                step["run"] = step["run"].replace("--paginate ", "")
+                self.assertIn(
+                    f"the step {name!r} reads the issue's comments with a call that "
+                    "does not page them",
+                    "\n".join(self.failures(data)),
+                )
+
 
 @unittest.skipUnless(
     HAVE_YAML and shutil.which("bash") and shutil.which("jq"),
