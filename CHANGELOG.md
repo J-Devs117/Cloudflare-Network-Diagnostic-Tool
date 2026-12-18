@@ -214,6 +214,23 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- A failed dispatch in `infra/main-health-dispatch/` now prints GitHub's answer as one line.
+  `src/index.js` collapses the whitespace in the reply before it cuts the text to 300
+  characters, because GitHub answers with pretty-printed JSON and CR line endings: the
+  exception row in Workers Logs carried several lines of one object, and the cut landed on
+  indentation. `infra/main-health-dispatch/README.md` names the 401 shape, the collapse
+  and the cut in its `## Logs` section. `Tools/test_main_health_dispatch.py` runs the
+  Worker's own `scheduled` handler under node with a stubbed `fetch` on every
+  `Tools/run-tests.py` run, and pins each part: the reply's runs of whitespace become
+  single spaces, the whitespace either side is trimmed, and the cut is 300 characters of
+  the collapsed text rather than of the raw reply. The same test answers a dispatch with
+  204 too, and pins the other outcome: nothing is thrown and
+  `console.log` holds exactly the `dispatched main-health-audit.yml on main at …` line,
+  with the workflow, the ref and the time of a fixed `scheduledTime` in it. That is the
+  line the README names, so a rename of the workflow, the ref or the wording fails here
+  rather than in a log nobody reads. `infra/main-health-dispatch/package.json` sets
+  `"type": "module"`, so Node 18 reads `src/index.js` as an ES module; without it the
+  Node 18 leg of `Validate` failed with `SyntaxError: Unexpected token 'export'`.
 - `Tools/check-pr-runs.py` now reads each stalled pull request's merge state and names
   merge conflicts with `main` as the fault to fix first: GitHub does not start
   `pull_request` workflows while a branch has conflicts, so the finding says to merge
