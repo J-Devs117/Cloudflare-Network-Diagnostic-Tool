@@ -226,7 +226,7 @@ must be in a family, named in `NOT_HERE` with the workflow that runs it, or name
 belongs to the release procedure, `version_sites.py` is a module the version tools
 import, and `validate-json.py` is a skip because `ci.yml` runs it with a path.
 
-`Tools/check-workflows.py` uses the same pinned PyYAML and asserts 30 things that fail
+`Tools/check-workflows.py` uses the same pinned PyYAML and asserts 31 things that fail
 silently on GitHub. A `branches:` filter on `pull_request` only matches a pull request whose
 base is listed, so with `main` as the one long-lived branch it still skips a pull request
 opened from a fork against its own branch; in `ci.yml`, `codeql.yml`, `dependency-review.yml`
@@ -630,20 +630,29 @@ proves that copy runs and not that the audit still runs — from inside `ci.yml`
 job — a check required on `main`, so the next pull request reports it — and fails when that
 run is older than a day and a half (`--max-age-hours`, exclusive: a run exactly that old
 still passes), when the audit has never succeeded, or when no `*-audit.yml` is found to watch
-at all. It also ages `codeql.yml`'s weekly `schedule` against the longest slot its own cron
-allows plus a day — eight days for the shipped Friday cron, two if the file were edited to a
-daily one — whatever its run concluded: that cron is not the workflow's only run — every push
-and pull request scans — but it is the only one that re-reads unchanged code against CodeQL's
-current queries, and a red weekly scan opens no issue. That watch reads a workflow's cron,
-its bound and its start point from the file, so a removed `schedule` fails its judged run too
+at all. It also ages `codeql.yml`'s newest successful run, whatever trigger created it,
+against the longest slot its own cron allows plus a day — two days for the shipped daily
+cron, eight if the file carried a weekly one — because that schedule is not the workflow's
+only run — every push and pull request scans — but it is the only one that re-reads
+unchanged code against CodeQL's current queries, and a red scan opens no issue. That watch
+reads a workflow's cron, its bound and its start point from the file, so a removed `schedule`
+fails its judged run too
 — one `ci.yml` run later, though, and not on the edit. So `Tools/check-workflows.py` is what
 holds the schedule in place, on the pull request itself: it fails a `codeql.yml` whose
 `schedule` was dropped or whose cron is due less often than weekly, because a dropped one
 leaves no cron to age and a slower one would be due less often than its bound. Which
 schedules it watches is read from the tree as well: every workflow carrying a `schedule:` is
-judged, so `macos.yml`'s daily macOS checks and `security-scan.yml`'s weekly scan are watched
-without being named in the tool, and a cron that lands on a new workflow is aged by its own
-cron on the next run. Each of those schedules is also aged from a recorded start, and so is
+judged, so `macos.yml`'s daily macOS checks, `security-scan.yml`'s weekly scan and
+`codeql-cron-watch.yml`'s daily CodeQL cron report are watched without being named in the
+tool, and a cron that lands on a new workflow is aged by its own cron on the next run.
+Because the `codeql.yml` scan line ages the newest success of any trigger, a push or
+dispatch can hide a dead cron from `Validate`; `.github/workflows/codeql-cron-watch.yml` is
+the scheduled issue reporter for it. It runs `Tools/check-audit-runs.py --check-codeql-cron`
+daily to age only the newest `schedule` run against 72 hours, opens one issue past that,
+and closes it on a pass. A check that cannot read the API prints `unknown` and exits zero,
+and its closer closes nothing then. A dispatch with `simulate_failure` drills its issue
+steps under a separate drill title. Each of those schedules is also aged from a recorded
+start, and so is
 the nightly: `NIGHTLY_SINCE` holds the moment `ci.yml`'s `schedule:` reached `main` beside
 the daily cron that landed with it and the commit that set that cron, and each
 `SCHEDULE_SINCE` entry holds the same three for its own file. The first slot of that cron is
@@ -804,8 +813,9 @@ concluded while it waited is dispatched again, as main-health was after finishin
 seconds during the drill, and `cancel-in-progress` is false so no press is stopped with
 part of the five audits dispatched.
 
-The press starts the other schedules too. `codeql.yml`'s weekly scan and every workflow the
-tree schedules that is not an audit — `macos.yml` and `security-scan.yml` today — are judged
+The press starts the other schedules too. `codeql.yml`'s scan and every workflow the
+tree schedules that is not an audit — `codeql-cron-watch.yml`, `macos.yml` and
+`security-scan.yml` today — are judged
 by the newest run their own `schedule` created against the bound that cron allows, the same
 bound the watchdog ages them with, and one past it is started on the press's ref when the
 file carries a `workflow_dispatch`. That trigger is read from the workflow's `on:` block, so

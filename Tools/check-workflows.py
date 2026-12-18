@@ -3,7 +3,7 @@
 unpinned code, drop half of a command without saying so, discard a command's failure,
 cancel a run that is waiting for a runner, or hold a step no job reads.
 
-All 30 checks are about failures GitHub reports as nothing at all.
+All 31 checks are about failures GitHub reports as nothing at all.
 Keys: a workflow file is a set of mappings — the top level, each job, each step, the
 filter under each `on` event and a job's `strategy` — and GitHub reads a fixed set of keys
 in each. A key outside that set is not a syntax error: the file parses, the workflow
@@ -48,18 +48,17 @@ run's failure is not a red row nobody reads either: `main-health-audit.yml` judg
 required checks on the tip on every merge to `main` and files an issue for one that
 concluded red, on the merge's push, which arrives whether or not a cron fires.
 
-Weekly scan: `codeql.yml` is the one schedule a check watches by name rather than reading
+CodeQL scan: `codeql.yml` is the one schedule a check watches by name rather than reading
 from the tree. `Tools/check-audit-runs.py` ages the workflow's newest successful run
-against eight days, whatever event created it: the weekly scan is the only run that re-reads
-unchanged code against CodeQL's current queries, a dispatch of it is a repair, and a red one
-opens no issue. That watch
-reads the cron, the bound and the start point from the file, so a removed `schedule` no
-longer goes unsaid — but it says so on the next `ci.yml` run, and every other cron it
+against the longest slot its cron allows plus a day — two days for the shipped daily cron —
+whatever event created it: the scan is the only run that re-reads unchanged code against
+CodeQL's current queries, a dispatch of it is a repair, and a red one opens no issue. That
+watch reads the cron, the bound and the start point from the file, so a removed `schedule`
+no longer goes unsaid — but it says so on the next `ci.yml` run, and every other cron it
 judges is found in the tree, so the schedule is held here, where the edit lands: a
 `codeql.yml` with no `schedule`, or one due less often than weekly, fails the pull request.
-Slower than weekly would be due less often than the eight-day bound, so every slot the
-scheduler skipped would report the scan as stopped while it was keeping to its own
-schedule.
+Weekly or more often: the bound reader reads no slot from a cron that names a day of the
+month or a month, so a slower cron would be watched by nothing.
 
 Timeouts: a job without `timeout-minutes` inherits GitHub's six-hour default, so a hung
 download, trace or upload holds a runner until then. Every job that can set one must
@@ -349,6 +348,13 @@ pull request, or a comparison taken of the bracketed guard fails there too. That
 `security-scan.yml` compares the register in two steps: the base copy's comparison runs on a
 pull request alone, and the merge's own check needs no base.
 
+CodeQL cron watch: `.github/workflows/codeql-cron-watch.yml` is the scheduled issue
+reporter for a `codeql.yml` cron that has stopped firing while pushes keep the scan line
+fresh. It must keep its daily cron and dispatch input, invoke `Tools/check-audit-runs.py`
+with `--check-codeql-cron`, write its output to the log the issue steps read, and keep
+the drill and closer guards that keep a canned run out of a real finding's issue and an
+`unknown` API outage from closing one.
+
 Stale-audit repair: `.github/workflows/dispatch-stale-audits.yml` starts an audit that
 `Tools/check-audit-runs.py` reports as stale, and it is held apart from the audits
 because it is the one workflow here that writes to the Actions API. The watchdog runs
@@ -630,10 +636,16 @@ REQUIRED_CONTEXTS = (
 # red required check. A job-level `if:` would skip without that, which is why it fails.
 REQUIRED_JOBS = ("validate", "core-checks", "package", "windows", "lint")
 REQUIRED_FILTERS = ("paths", "paths-ignore", "types")
-# The weekly scan, whose cron `Tools/check-audit-runs.py` ages against eight days. That
-# watch reads the cron, the bound and the start point from the file, so a removal fails its
-# judged run a `ci.yml` run later; this file is where it fails on the pull request.
+# The CodeQL scan, whose cron `Tools/check-audit-runs.py` ages against the bound that cron
+# allows. That watch reads the cron, the bound and the start point from the file, so a
+# removal fails its judged run a `ci.yml` run later; this file is where it fails on the pull
+# request.
 CODEQL_WORKFLOW = "codeql.yml"
+# The scheduled issue reporter for `codeql.yml`'s own cron, held to the daily schedule and
+# the focused read it makes, so the reporter cannot silently lose either.
+CODEQL_CRON_WATCH_WORKFLOW = "codeql-cron-watch.yml"
+CODEQL_CRON_FLAG = "--check-codeql-cron"
+CODEQL_CRON_LOG = "codeql-cron-watch.log"
 # `${{ matrix.name }}`, `${{ inputs.runner }}` and the like inside a job's `name:`.
 NAME_REFERENCE = re.compile(r"\$\{\{\s*([^}]+?)\s*\}\}")
 # A step guard's status function: it reports the job the step runs in, not the jobs that
@@ -1448,6 +1460,61 @@ SCHEDULED_AUDITS = (
 DISPATCH_WORKFLOW = "dispatch-stale-audits.yml"
 DISPATCH_SCRIPT = "Tools/check-audit-runs.py"
 DISPATCH_FLAG = "--dispatch-stale"
+# The scheduled reporter for `codeql.yml`'s own cron, held to the same issue steps and drill
+# as an audit through `check_scheduled_audit`, with a daily cron and no push trigger. Its
+# focused read is `--check-codeql-cron`; the check writes to `codeql-cron-watch.log`, and
+# the closer closes only when that log carries the check's `ok` line.
+CODEQL_CRON_WATCH = {
+    "workflow": CODEQL_CRON_WATCH_WORKFLOW,
+    "script": DISPATCH_SCRIPT,
+    "request": "read",
+    "missing": (
+        "nothing would report a CodeQL `schedule` that has stopped firing without a hand "
+        "press"
+    ),
+    "unscheduled": (
+        "a dead CodeQL cron is reported only when someone presses the stale-audit repair"
+    ),
+    "not_daily": "so a dead CodeQL cron could stay hidden between the reporter's runs",
+    "undispatched": (
+        "the issue steps cannot be drilled by hand and the repair cannot start the watch"
+    ),
+    "no_token": (
+        "so the run lookup uses the unauthenticated quota and a refused read is reported "
+        "as unknown instead of a dead cron"
+    ),
+    "unchecked": "the job reports nothing and a dead CodeQL cron stays hidden",
+    "resolves": "the daily CodeQL schedule has fired recently",
+    "summary": (
+        "reports a daily CodeQL schedule that has stopped firing, with a drill for its "
+        "issue steps"
+    ),
+    "refresh": "edit",
+    "unrefreshed": (
+        "so the issue body would keep an age the cron has moved past instead of the "
+        "current reading"
+    ),
+    "restacked": (
+        "so the body that names the current age would be buried under one comment per "
+        "silent day"
+    ),
+    "body_compare": True,
+    "drill_issue": {
+        "title": DRILL_TITLE,
+        "never": (
+            "a drill would replace the body a real cron finding is reported in with its "
+            "canned output"
+        ),
+    },
+    "newest": NEWEST_RUN,
+    "drill": {
+        "input": "simulate_failure",
+        "marker": "canned codeql-cron-watch drill",
+        "log": CODEQL_CRON_LOG,
+        "claim": "CodeQL cron watch failed",
+    },
+    "instead": "checking the cron",
+}
 # The hand dispatch's one input, and the flag it has to reach the script through. A press
 # that cannot lower the bound only ever judges what the watchdog already called fresh, so
 # the dedupe lookup and the dispatch POST — the two requests this workflow exists for — are
@@ -2065,20 +2132,21 @@ def check_tip_schedule(label, data):
 def check_codeql_schedule(label, data):
     """`codeql.yml` must keep a schedule whose cron fires at least weekly.
 
-    `Tools/check-audit-runs.py` ages the newest `schedule` run of this workflow against
-    eight days, whatever it concluded: every push and pull request scans too, but the cron
-    is the only run that re-reads unchanged code against CodeQL's current queries and
-    advisory data, and a red scan opens no issue. That watch reads the cron, the bound and
+    `Tools/check-audit-runs.py` ages the newest successful run of this workflow against
+    the longest slot its cron allows plus a day — two days for the shipped daily cron —
+    whatever event created it: every push and pull request scans too, but the cron is the
+    only run that re-reads unchanged code against CodeQL's current queries and advisory
+    data, and a red scan opens no issue. That watch reads the cron, the bound and
     the start point from the file, so a removed `schedule` fails its judged run as well —
     one `ci.yml` run after the edit, though, and no earlier. So the schedule is held here,
     on the pull request: a `codeql.yml` with no `schedule`, or whose cron is due less often
-    than weekly, fails the edit itself. Weekly or more often, because the bound is eight
-    days: a slower cron would be due less often than that, and each slot the scheduler
-    skipped would report a working cron as a stopped one.
+    than weekly, fails the edit itself. Weekly or more often: the bound reader reads no slot
+    from a cron that names a day of the month or a month, so a slower cron would be watched
+    by nothing.
     """
     if data is None:
         return fail(
-            f"{label} is missing, so the weekly scan of unchanged code against CodeQL's "
+            f"{label} is missing, so the scan of unchanged code against CodeQL's "
             "current queries is gone, and the watch that ages it has nothing to read"
         )
 
@@ -2088,7 +2156,7 @@ def check_codeql_schedule(label, data):
     mapping = event_map(spec) if spec is not MISSING else None
     if not isinstance(mapping, dict):
         return fail(
-            f"{label} has no on: mapping, so it cannot carry the weekly run the watch ages"
+            f"{label} has no on: mapping, so it cannot carry the run the watch ages"
         )
     crons = [
         str(entry["cron"])
@@ -2104,14 +2172,13 @@ def check_codeql_schedule(label, data):
         )
     elif not any(is_weekly(cron) for cron in crons):
         fail(
-            f"{label}: schedule cron {crons[0]!r} does not fire every week, so it is due "
-            "less often than the eight-day bound the watch uses, and every slot the "
-            "scheduler skips would report a working cron as a stopped one"
+            f"{label}: schedule cron {crons[0]!r} does not fire every week, so the watch "
+            "cannot read a bound from it and the scan would be watched by nothing"
         )
     if len(problems) == before:
         print(
-            f"ok {label}: a weekly schedule re-reads unchanged code against CodeQL's "
-            "current queries"
+            f"ok {label}: a schedule that fires at least weekly re-reads unchanged code "
+            "against CodeQL's current queries"
         )
 
 
@@ -4084,8 +4151,9 @@ in for it and a second lookup beside it is not covered by the first one's argume
 reporter that writes its own body must cap what it quotes through `ISSUE_CAP`, since a body
 past 65,536 characters is refused with a 422 that files nothing.
 
-    `audit` is the entry in `SCHEDULED_AUDITS` for this workflow, which names the script
-    and the words its failures use; the rule's shape is identical for all four.
+    `audit` is the entry in `SCHEDULED_AUDITS` or `CODEQL_CRON_WATCH` for this workflow,
+    which names the script and the words its failures use; the rule's shape is identical
+    for every workflow it holds.
 
     An audit whose entry declares `nopush` must also keep the push trigger a merge to
     `main` fires: that merge is the run which keeps the required
@@ -4765,13 +4833,15 @@ past 65,536 characters is refused with a 422 that files nothing.
                     fail(
                         f"{label}: the {name!r} input is {declared.get('type')!r}, "
                         "not 'boolean', so the string 'false' from a plain dispatch reads "
-                        "as true and drills the reporter instead of auditing the ruleset"
+                        "as true and drills the reporter instead of "
+                        f"{audit.get('instead', 'auditing the ruleset')}"
                     )
                 if declared.get("default") is not False:
                     fail(
                         f"{label}: the {name!r} input defaults to "
                         f"{declared.get('default')!r} instead of false, so a dispatch that "
-                        "asks for nothing files the issue instead of auditing the ruleset"
+                        "asks for nothing files the issue instead of "
+                        f"{audit.get('instead', 'auditing the ruleset')}"
                     )
     # An audit whose body was moved into a Tools script is held through that script: the
     # step must run it and hand it every drill input, and each drill's sentence must sit
@@ -5439,6 +5509,110 @@ past 65,536 characters is refused with a 422 that files nothing.
             f"ok {label}: {audit['summary']}, with its own token, reporting its "
             "failures as an issue and closing that issue on a pass"
         )
+
+
+def check_codeql_cron_watch(label, data):
+    """The scheduled CodeQL cron watch must keep its cron read, issue drill and closer.
+
+    `Tools/check-audit-runs.py --check-codeql-cron` is the focused read that asks only for
+    the newest `codeql.yml` `schedule` run, so a push or dispatch cannot hide a dead cron
+    from the scan's newest success. The workflow runs it daily, opens one issue past the
+    threshold, refreshes it as the age moves and closes it on a pass. The shared issue
+    rule in `check_scheduled_audit` holds the cron, dispatch input, token, drill and issue
+    steps; this adds what belongs to this workflow alone.
+
+    The check invocation has to pass `--check-codeql-cron` and capture its error stream in
+    the log the issue steps read. Without the flag the workflow runs the whole watchdog
+    and no issue reports a dead CodeQL cron; without the capture a failed check leaves the
+    reporter no `FAIL` line to quote. The closer has to run only on a pass, which the
+    shared rule holds, and then only when the log carries the check's `ok` line: an API
+    answer that cannot be read prints `unknown` and exits zero, so a closer that did not
+    read the confirmation would close an open issue about a dead cron and claim it fired.
+    """
+    if data is None:
+        return check_scheduled_audit(label, None, CODEQL_CRON_WATCH)
+    if not isinstance(data, dict):
+        return
+    before = len(problems)
+    jobs = data.get("jobs") if isinstance(data.get("jobs"), dict) else {}
+    steps = [
+        step
+        for job in jobs.values()
+        if isinstance(job, dict)
+        for step in job.get("steps") or []
+        if isinstance(step, dict)
+    ]
+    invocation = audit_invocation(CODEQL_CRON_WATCH["script"])
+    for step in steps:
+        run = str(step.get("run") or "")
+        if not invocation.search(run):
+            continue
+        name = step.get("name")
+        where = "the check step" + (f" {name!r}" if name else "")
+        if CODEQL_CRON_FLAG not in run:
+            fail(
+                f"{label}: {where} runs {CODEQL_CRON_WATCH['script']} without "
+                f"{CODEQL_CRON_FLAG}, so it runs the full watchdog instead of the focused "
+                "cron read and no issue reports a dead CodeQL cron"
+            )
+        captured = re.search(
+            r"(?:tee\s+|>>?\s*)" + re.escape(CODEQL_CRON_LOG) + r"(?![\w.-])", run
+        )
+        if "2>&1" not in run or captured is None:
+            fail(
+                f"{label}: {where} does not capture its output and error into "
+                f"{CODEQL_CRON_LOG}, the log the issue steps read, so a failed check files "
+                "nothing or loses the FAIL line it reports from"
+            )
+
+    guard = f"if ! grep -q '^ok ' {CODEQL_CRON_LOG} 2>/dev/null; then"
+    for step in steps:
+        run = str(step.get("run") or "")
+        if "issue close" not in run or "success" not in str(step.get("if") or ""):
+            continue
+        name = step.get("name")
+        where = "the closer" + (f" {name!r}" if name else "")
+        if guard not in run:
+            fail(
+                f"{label}: {where} does not close only when {CODEQL_CRON_LOG} carries the "
+                f"check's `ok` line (guard `{guard}`), so an API outage that prints "
+                "`unknown` and exits zero would close an open issue about a dead cron and "
+                "claim the schedule fired"
+            )
+            continue
+        body = branch_body(run, guard)
+        if body is None or "exit 0" not in body:
+            fail(
+                f"{label}: {where} runs its `ok` guard without exiting, so an `unknown` "
+                "check would still close the issue"
+            )
+        elif run.find(guard) > run.find("gh issue close"):
+            fail(
+                f"{label}: {where} checks the `ok` line only after it closes an issue, so "
+                "a close runs before the guard"
+            )
+        if "--paginate" not in run or "issues/$1/comments" not in run:
+            fail(
+                f"{label}: {where} does not page the issue's comments through "
+                "`gh api --paginate`, so a report past the first hundred comments is "
+                "missed and the close takes that report away"
+            )
+        elif 'select(.user.login == "github-actions[bot]")' not in run:
+            fail(
+                f"{label}: {where} reads comments from accounts other than "
+                "`github-actions[bot]`, so a participant can steer the close with a "
+                "comment of their own"
+            )
+        if ISSUE_NEWER_REPORT not in run:
+            fail(
+                f"{label}: {where} does not compare run ids by length first and then "
+                "lexicographically, so an out-of-range id can fail the numeric test and "
+                "close over a newer report"
+            )
+
+    if len(problems) != before:
+        return
+    check_scheduled_audit(label, data, CODEQL_CRON_WATCH)
 
 
 # How a reporter names the trigger of the run that filed its issue, pinned whole rather
@@ -6859,6 +7033,12 @@ def main():
             check_scheduled_audit(label, loaded[audit["workflow"]], audit)
             check_audit_wording(label, loaded[audit["workflow"]], audit)
 
+    cron_watch_label = f".github/workflows/{CODEQL_CRON_WATCH_WORKFLOW}"
+    if CODEQL_CRON_WATCH_WORKFLOW not in present:
+        check_codeql_cron_watch(cron_watch_label, None)
+    elif CODEQL_CRON_WATCH_WORKFLOW in loaded:
+        check_codeql_cron_watch(cron_watch_label, loaded[CODEQL_CRON_WATCH_WORKFLOW])
+
     if MAIN_HEALTH_WORKFLOW in loaded:
         check_dispatcher_issue(
             f".github/workflows/{MAIN_HEALTH_WORKFLOW}", loaded[MAIN_HEALTH_WORKFLOW]
@@ -6906,8 +7086,9 @@ def main():
             "verifier, the report a failed verification files, the alert register's "
             "pull-request comparison, a step that reads the base branch where there is "
             "none, the shared checks "
-            "workflow, the scheduled audits, the dispatcher issue step, the daily run "
-            "that judges a quiet tip of main, the weekly CodeQL cron the watch ages, "
+            "workflow, the scheduled audits, the CodeQL cron watch, the dispatcher issue "
+            "step, the daily run "
+            "that judges a quiet tip of main, the CodeQL cron the watch ages, "
             "the suite "
             "runner, a skip no named workflow backs or a tool nothing runs"
         )

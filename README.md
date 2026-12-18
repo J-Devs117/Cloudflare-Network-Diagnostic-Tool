@@ -185,11 +185,12 @@ every count in it is a count there, and counts what it left stale apart from wha
 already holding, so a held audit does not read as nothing stale; starting a run is
 `actions: write`, which is why it is a workflow of its own and the required `Validate` job
 keeps `actions: read`. The same press starts the schedules the audits' lines do not cover —
-`codeql.yml`'s weekly scan and every workflow the tree schedules, `macos.yml` and
-`security-scan.yml` today — where the workflow carries a `workflow_dispatch`, and says on the
-line that a started run is not a `schedule` run, so the cron's question is still open and the
-line repeats until it fires again. The dispatch takes a `max_age_hours` input, defaulting to
-the script's own 36 hours, so a press with `0` judges every audit stale and exercises the
+`codeql.yml`'s scan and every workflow the tree schedules, `codeql-cron-watch.yml`,
+`macos.yml` and `security-scan.yml` today — where the workflow carries a `workflow_dispatch`,
+and says on the line that a started run is not a `schedule` run, so the cron's question is
+still open and the line repeats until it fires again. The dispatch takes a
+`max_age_hours` input, defaulting to the script's own 36 hours, so a press with `0` judges
+every audit stale and exercises the
 lookup and the dispatch even when all three are current — and all three successes it starts
 are fresh to the watchdog, so a real fault appearing in the next 36 hours is reported only
 once they age past the bound. A press below the default bound is refused while any audit is
@@ -198,7 +199,14 @@ next day and a half; `0` is a drill on a fresh tree, not a repair. Every press s
 concurrency group, so a second press waits for the first and then skips the runs it started
 that are still queued or working; one that finished while it waited is started again. The
 failure line names that workflow, so a red check hands the reader the repair instead of an
-instruction to dispatch by hand. A pull request that changes a workflow runs the same audit
+instruction to dispatch by hand. `.github/workflows/codeql-cron-watch.yml` runs daily on
+its own `schedule` and asks only for the newest run `codeql.yml`'s `schedule` created, so
+a dead CodeQL cron is visible without a press: past 72 hours without one, it fails and
+opens one issue (or refreshes the open one), and a passing run closes it. The workflow can
+be dispatched with `simulate_failure` to drill those issue steps, and its
+`--check-codeql-cron` mode is the focused read `Tools/check-audit-runs.py` provides for
+it. A check that cannot read the API prints `unknown` and exits zero, and that run leaves
+any open issue open. A pull request that changes a workflow runs the same audit
 through `.github/workflows/pin-review.yml` with its own read-only token, so a pin is judged
 at review instead of at the next scheduled run — and the same job also runs on a push to
 `main` that changes a workflow, so a workflow pushed straight past review is judged within
