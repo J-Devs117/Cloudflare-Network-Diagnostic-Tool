@@ -11219,6 +11219,27 @@ class DispatcherIssueRule(unittest.TestCase):
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("never passes --job-status", problems[0])
 
+    def test_an_unquoted_job_status_passes(self):
+        data = self.shipped()
+        step = self.step(data)
+        step["run"] = step["run"].replace(
+            '--job-status "$JOB_STATUS"', "--job-status $JOB_STATUS"
+        )
+        self.assertEqual(self.failures(data), [])
+
+    def test_a_job_status_argument_with_a_suffix_fails(self):
+        for value in ('$JOB_STATUS_OTHER', '"$JOB_STATUS_OTHER"', '"$JOB_STATUS".tmp'):
+            with self.subTest(value=value):
+                check_workflows.problems.clear()
+                data = self.shipped()
+                step = self.step(data)
+                step["run"] = step["run"].replace(
+                    '--job-status "$JOB_STATUS"', f"--job-status {value}"
+                )
+                problems = self.failures(data)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("never passes --job-status", problems[0])
+
     def test_a_literal_job_status_fails(self):
         data = self.shipped()
         step = self.step(data)

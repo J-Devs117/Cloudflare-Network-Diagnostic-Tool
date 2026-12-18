@@ -768,7 +768,7 @@ DISPATCHER_CHECKER_TITLE = f'WORKER_TITLE = "{DISPATCHER_RUN_TITLE}"'
 DISPATCHER_CHECKER_FILTER = 'run.get("display_title") == WORKER_TITLE'
 DISPATCHER_JOB_STATUS_ENV = "JOB_STATUS"
 DISPATCHER_JOB_STATUS_VALUE = "${{ job.status }}"
-DISPATCHER_JOB_STATUS = r'--job-status\s+"?\$JOB_STATUS"?'
+DISPATCHER_JOB_STATUS = r'--job-status\s+(?:"\$JOB_STATUS"|\$JOB_STATUS)(?=$|[\s|;&<>()])'
 # The pull-request review of a changed pin, and the only directory one can change in.
 REVIEW_WORKFLOW = "pin-review.yml"
 REVIEW_PATHS = ".github/workflows/**"
