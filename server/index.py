@@ -43,6 +43,9 @@ DOH_BLOCKED_MESSAGE = "url must not target a loopback, private or link-local add
 # stream that ends before its last chunk. Node's stream reports both as `aborted`; one
 # message keeps the two servers' answers identical and says what happened.
 DOH_INCOMPLETE_MESSAGE = "DoH response ended before its body was complete"
+# A request or trace that failed for a reason the caller cannot act on: the detail is
+# logged to stderr and the result carries this fixed message. Mirrored in server/index.js.
+REQUEST_FAILED_MESSAGE = "Request failed"
 # The connect, status line, headers and body, after the name is resolved; see
 # read_with_deadline() and docs/Modules.md.
 DOH_TIMEOUT_SECONDS = 5
@@ -74,6 +77,11 @@ def doh_timeout_message():
     """One message, and the same string in server/index.js, for a request
     over its deadline."""
     return f"DoH request exceeded {DOH_TIMEOUT_SECONDS} seconds"
+
+
+def error_log_detail(error):
+    """One ASCII-safe line for stderr, so a narrow console encoding cannot raise again."""
+    return str(error).encode("ascii", "backslashreplace").decode("ascii")
 
 
 class BlockedDoHTarget(ValueError):
@@ -341,12 +349,16 @@ def doh_test_origin():
     """The one origin a test fixture may be reached at, or None.
 
     The loopback fixtures the checks run against cannot be fetched with the address check
-    on, so they name their own origin in `CNDT_DOH_TEST_ORIGIN`. Naming one origin is the
-    point: a switch that turned the check off would leave every private target reachable
+    on, so they name their own origin in `CNDT_DOH_TEST_ORIGIN`, and only when
+    `CNDT_ENV=test`. Outside that environment the switch is ignored, so a deployment that
+    carries one still refuses private targets. Naming one origin is the point: a switch
+    that turned the check off would leave every private target reachable
     whenever a deployment's environment happened to carry it, while this one still refuses
     a different scheme, host or port, and every other private address. A value that is not
     an HTTP(S) origin without credentials grants nothing.
     """
+    if os.environ.get("CNDT_ENV", "").strip() != "test":
+        return None
     raw = os.environ.get("CNDT_DOH_TEST_ORIGIN", "").strip()
     if not raw:
         return None
@@ -872,8 +884,12 @@ class DiagnosticServer:
             # off mid-read, a read that outlived the deadline — on a 200 or on an error
             # status, which used to escape the handler and end the session — or a URL the
             # stdlib cannot encode. Node reports each as a tool result, so this must too.
-            timed_out = guard.expired or isinstance(exc, (TimeoutError, socket.timeout))
-            return {"tool": "doh_test", "url": url, "status": "error", "error": doh_timeout_message() if timed_out else str(exc), "timestamp": now()}
+            if guard.expired or isinstance(exc, (TimeoutError, socket.timeout)):
+                return {"tool": "doh_test", "url": url, "status": "error", "error": doh_timeout_message(), "timestamp": now()}
+            # The endpoint's or resolver's own wording can differ between runtimes and is
+            # not the caller's to act on; keep it in the log and return one shared message.
+            print(f"doh_test request failed: {error_log_detail(exc)}", file=sys.stderr)
+            return {"tool": "doh_test", "url": url, "status": "error", "error": REQUEST_FAILED_MESSAGE, "timestamp": now()}
         finally:
             guard.stop()
             if connection is not None:
@@ -919,7 +935,8 @@ class DiagnosticServer:
             except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
                 # A binary that exists but cannot run (wrong format, permissions) is a
                 # failed trace, not a reason to lose the rest of the session.
-                return {"tool": "trace_route", "destination": destination, "status": "error", "error": str(exc), "timestamp": now()}
+                print(f"trace_route failed: {error_log_detail(exc)}", file=sys.stderr)
+                return {"tool": "trace_route", "destination": destination, "status": "error", "error": REQUEST_FAILED_MESSAGE, "timestamp": now()}
             output = completed.stdout.strip() or completed.stderr.strip() or "No output captured"
             return {"tool": "trace_route", "destination": destination, "status": "ok" if completed.returncode == 0 else "error", "returnCode": completed.returncode, "output": output, "timestamp": now()}
         return {"tool": "trace_route", "destination": destination, "status": "unavailable", "message": "No traceroute, tracepath or tracert utility available on this system.", "timestamp": now()}

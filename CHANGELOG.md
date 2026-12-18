@@ -83,6 +83,15 @@ entries have been removed. The first version in this repository is `1.0.0`.
   would close over a newer report with every check still green. The message names the
   workflow, job and step, and `Tools/test_check_workflows.py` holds an unguarded closer
   as a failure and the covered workflows as quiet.
+- Both servers ignore `CNDT_DOH_TEST_ORIGIN` unless `CNDT_ENV=test`, so a deployment that
+  carries the fixture switch still refuses loopback, private and link-local DoH targets.
+  A DoH request that fails for another reason and a `trace_route` whose utility cannot
+  start now return `Request failed`, with the detailed error written to stderr instead of
+  caller-visible output; DoH timeout, incomplete-body, unresolved-name and blocked-target
+  messages stay as they were. `Tools/test_doh_peer_check.py` pins the origin gate on both
+  servers, the shared failure message and logged detail, and the timeout message;
+  `Tools/test_windows_trace_route.py` pins the trace failure on both servers, and
+  `Tools/test_check_archive.py` pins a tampered archive against its checksum.
 - `verify-release.yml`'s closer now leaves its report issue open when a newer run wrote
   on it, as every audit's closer does: it reads the newest run id the issue's body and
   comments `github-actions[bot]` wrote, paging through the comments, and closes only when

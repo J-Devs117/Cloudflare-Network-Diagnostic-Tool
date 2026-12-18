@@ -404,6 +404,7 @@ def build_env(workdir, doh_port):
     env["NO_PROXY"] = env["no_proxy"] = "127.0.0.1"
     # The DoH fixture is loopback, which the servers refuse by default: this names that
     # one origin, the documented test-only switch (docs/Modules.md).
+    env["CNDT_ENV"] = "test"
     env["CNDT_DOH_TEST_ORIGIN"] = f"http://127.0.0.1:{doh_port}"
     env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(workdir / "python"), env.get("PYTHONPATH"))))
     # Forward slashes: a quoted backslash path in NODE_OPTIONS loses its separators to

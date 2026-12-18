@@ -148,6 +148,17 @@ class ChecksumRule(ArchiveCase):
             "checksum mismatch",
         )
 
+    def test_tampered_archive_fails_checksum(self):
+        """Replacing archive bytes after SHA256SUMS is written must fail the rule."""
+        files = pack_files()
+        archive = self.build(files)
+        sums = self.sums(archive)
+        files["docs/README.md"] = "# Tampered\n"
+        self.build(files)
+        self.assert_rule(
+            check_archive.checksum, (archive, sums, True), False, "checksum mismatch"
+        )
+
     def test_malformed_sums_fails(self):
         archive = self.build(pack_files())
         sums = self.root / "SHA256SUMS"
@@ -328,6 +339,17 @@ class Gate(ArchiveCase):
         completed = self.run_tool(archive, "--expect-checksum")
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertIn("checksum: matches SHA256SUMS", completed.stdout)
+
+    def test_tampered_archive_fails_the_gate(self):
+        """A tampered archive must not pass the release gate."""
+        files = pack_files()
+        archive = self.build(files)
+        self.sums(archive)
+        files["docs/README.md"] = "# Tampered\n"
+        self.build(files)
+        completed = self.run_tool(archive, "--expect-checksum")
+        self.assertEqual(completed.returncode, 1)
+        self.assertIn("checksum mismatch", completed.stderr)
 
     def test_junk_archive_fails_before_the_version_check(self):
         files = pack_files()

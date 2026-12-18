@@ -24,6 +24,8 @@ never exercised until that job starts. This test forces the branch and puts a fa
   rather than a trace or an error. Windows' `CreateProcess` searches the working
   directory and its own `System32`, which is how the Python server traced where the Node
   server reported `unavailable`.
+- a utility that exists but cannot start must return the shared `Request failed` message
+  on both servers, with the detailed error written to stderr instead of caller output.
 
 What it does not prove, and the Windows job still has to: a real `tracert` on a real
 Windows host, Windows PowerShell 5.1 parsing the installers, and the runner's own
@@ -35,7 +37,9 @@ a Windows host. `Validate` runs this as `Test the Windows tracert branch`.
 Stdlib plus node, which `Validate` sets up.
 """
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -88,20 +92,28 @@ def shim(directory, body):
     return path
 
 
-def trace_with_python(platform="win32"):
-    """`trace_route` from the Python server, with the platform forced for the call."""
+def trace_with_python_captured(platform="win32"):
+    """`trace_route` from the Python server, with its stderr and platform forced."""
     spec = importlib.util.spec_from_file_location("diagnostic_server", SERVER_PY)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     original = sys.platform
+    stderr = io.StringIO()
     sys.platform = platform
     try:
-        return module.DiagnosticServer().trace_route(DESTINATION)
+        with contextlib.redirect_stderr(stderr):
+            result = module.DiagnosticServer().trace_route(DESTINATION)
     finally:
         sys.platform = original
+    return result, stderr.getvalue()
 
 
-def trace_with_node(directory):
+def trace_with_python(platform="win32"):
+    """`trace_route` from the Python server, with the platform forced for the call."""
+    return trace_with_python_captured(platform)[0]
+
+
+def trace_with_node(directory, with_stderr=False):
     harness = directory / "harness.mjs"
     harness.write_text(
         "import DiagnosticServer from "
@@ -126,7 +138,8 @@ def trace_with_node(directory):
         raise RuntimeError(
             f"node harness exited {completed.returncode}: {completed.stderr.strip()[:400]}"
         )
-    return json.loads(completed.stdout)
+    result = json.loads(completed.stdout)
+    return (result, completed.stderr) if with_stderr else result
 
 
 def load_module(name, path):
@@ -234,6 +247,59 @@ def path_resolution_checks():
             os.chdir(original_cwd)
 
 
+def spawn_failure_checks():
+    """A utility that cannot start returns the shared message and logs its detail."""
+    if os.name == "nt":
+        return
+    server = load_module("windows_trace_failure_server", SERVER_PY)
+    original_path = os.environ["PATH"]
+    with tempfile.TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        bindir = directory / "bin"
+        bindir.mkdir()
+        tracert = bindir / "tracert"
+
+        # Python: an executable file in an invalid format makes spawn raise.
+        tracert.write_bytes(b"\x7fELFnotreally")
+        tracert.chmod(0o755)
+        os.environ["PATH"] = f"{bindir}{os.pathsep}{original_path}"
+        try:
+            python_failed, python_stderr = trace_with_python_captured()
+        finally:
+            os.environ["PATH"] = original_path
+        expect(
+            python_failed.get("status") == "error"
+            and python_failed.get("error") == server.REQUEST_FAILED_MESSAGE,
+            "python trace failure returns the shared message",
+            json.dumps(python_failed),
+        )
+        expect(
+            "trace_route failed:" in python_stderr and "Exec format error" in python_stderr,
+            "python trace failure logs the detailed error",
+            repr(python_stderr[:300]),
+        )
+
+        # Node: a non-executable tracert on PATH makes spawnSync report EACCES.
+        tracert.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        tracert.chmod(0o644)
+        os.environ["PATH"] = f"{bindir}{os.pathsep}{original_path}"
+        try:
+            node_failed, node_stderr = trace_with_node(directory, with_stderr=True)
+        finally:
+            os.environ["PATH"] = original_path
+        expect(
+            node_failed.get("status") == "error"
+            and node_failed.get("error") == server.REQUEST_FAILED_MESSAGE,
+            "node trace failure returns the shared message",
+            json.dumps(node_failed),
+        )
+        expect(
+            "trace_route failed:" in node_stderr and "EACCES" in node_stderr,
+            "node trace failure logs the detailed error",
+            repr(node_stderr[:300]),
+        )
+
+
 def main():
     if shutil.which("node") is None:
         print("FAIL: node is not on PATH; Validate sets it up", file=sys.stderr)
@@ -331,11 +397,12 @@ def main():
 
     node_options_checks()
     path_resolution_checks()
+    spawn_failure_checks()
 
     if failures:
         print(f"{len(failures)} failure(s)", file=sys.stderr)
         return 1
-    print("Windows branch: flags, all three outcomes, preload quoting and PATH resolution agree")
+    print("Windows branch: flags, outcomes, spawn failure, preload quoting and PATH resolution agree")
     return 0
 
 

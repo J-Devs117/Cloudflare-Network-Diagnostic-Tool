@@ -34,6 +34,9 @@ const dohTimeoutMessage = () => `DoH request exceeded ${DOH_TIMEOUT_MS / 1000} s
 // unfinished. The stream leaves `complete` false for each; the shared message says what
 // happened and matches server/index.py.
 const DOH_INCOMPLETE_MESSAGE = 'DoH response ended before its body was complete';
+// A request or trace that failed for a reason the caller cannot act on: the detail is
+// logged and the result carries this fixed message. Mirrored in server/index.py.
+const REQUEST_FAILED_MESSAGE = 'Request failed';
 
 // A timer that fired, a socket the guard closed, a lookup raced against the deadline and
 // a stream destroyed by the abort all mean the same thing: the deadline ended the request,
@@ -136,12 +139,14 @@ const parseDohBody = (text) => {
   }
 };
 
-// The one origin a loopback test fixture may be reached at, or null. Naming one origin is
-// the point: a switch that turned the check off would leave every private target
-// reachable whenever a deployment's environment happened to carry it, while this one
-// still refuses a different scheme, host or port, and every other private address. A
-// value that is not an HTTP(S) origin without credentials grants nothing.
+// The one origin a loopback test fixture may be reached at, or null. It applies only when
+// `CNDT_ENV=test`, so a deployment that carries the switch still refuses private targets.
+// Naming one origin is the point: a switch that turned the check off would leave every
+// private target reachable whenever a deployment's environment happened to carry it,
+// while this one still refuses a different scheme, host or port, and every other private
+// address. A value that is not an HTTP(S) origin without credentials grants nothing.
 const dohTestOrigin = () => {
+  if ((process.env.CNDT_ENV || '').trim() !== 'test') return null;
   const raw = (process.env.CNDT_DOH_TEST_ORIGIN || '').trim();
   if (!raw) return null;
   try {
@@ -437,7 +442,10 @@ class DiagnosticServer {
       if (response && response.complete === false) {
         return { tool: 'doh_test', url: input, status: 'error', error: DOH_INCOMPLETE_MESSAGE, timestamp: timestamp() };
       }
-      return { tool: 'doh_test', url: input, status: 'error', error: error.message, timestamp: timestamp() };
+      // The endpoint's or resolver's own wording can differ between runtimes and is not
+      // the caller's to act on; keep it in the log as one line and return one shared message.
+      log(`doh_test request failed: ${error?.message ?? error}`);
+      return { tool: 'doh_test', url: input, status: 'error', error: REQUEST_FAILED_MESSAGE, timestamp: timestamp() };
     }
   }
 
@@ -454,7 +462,8 @@ class DiagnosticServer {
       if (child.error) {
         if (child.error.code === 'ENOENT') continue;
         // The utility exists but could not run (timeout, permissions): no exit code.
-        return { tool: 'trace_route', destination: target, status: 'error', error: child.error.message, timestamp: timestamp() };
+        log(`trace_route failed: ${child.error.message ?? child.error}`);
+        return { tool: 'trace_route', destination: target, status: 'error', error: REQUEST_FAILED_MESSAGE, timestamp: timestamp() };
       }
       const output = (child.stdout || '').trim() || (child.stderr || '').trim() || 'No output captured';
       return { tool: 'trace_route', destination: target, status: child.status === 0 ? 'ok' : 'error', returnCode: child.status, output, timestamp: timestamp() };

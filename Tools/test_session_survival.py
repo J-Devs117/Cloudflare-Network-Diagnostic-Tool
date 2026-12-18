@@ -12,8 +12,8 @@ This pins both halves of the fix:
 
 - end to end, each server is driven through the URLs and arguments that used to end the
   run and must then answer `ping`, `tools/list` and a real `export_results` call, answer
-  a deeply nested line with an error instead of dying on it, exit 0 at EOF and write
-  nothing to stderr (which carries fatal startup errors only);
+  a deeply nested line with an error instead of dying on it, exit 0 at EOF, return the
+  shared `Request failed` message for a failed request and log its detail to stderr;
 - at the dispatcher, a handler that raises something other than `TypeError`/`ValueError`
   is answered with -32602, and the next request still gets a result. That tool is
   injected in-process, because no shipped handler raises that way any more; the point is
@@ -185,7 +185,12 @@ def session_survives(label, command, env):
     payload = "".join(json.dumps(message) + "\n" for message in messages) + NESTED_LINE + "\n"
     completed = run_server(command, payload.replace(DOH_ORIGIN_PLACEHOLDER, env["CNDT_DOH_TEST_ORIGIN"]), env)
     expect(completed.returncode == 0, f"{label} exits 0 at EOF", f"exit {completed.returncode}")
-    expect(not completed.stderr.strip(), f"{label} writes nothing to stderr", completed.stderr.strip()[:400])
+    log_lines = [line for line in completed.stderr.splitlines() if line.strip()]
+    expect(
+        bool(log_lines) and all(line.startswith("doh_test request failed:") for line in log_lines),
+        f"{label} logs only the detailed failure line to stderr",
+        completed.stderr.strip()[:400],
+    )
 
     responses = responses_by_id(completed.stdout)
     answered = {message.get("id") for message in messages}
@@ -427,12 +432,13 @@ def main():
         shim.write_text(TRACE_SHIM, encoding="utf-8")
         shim.chmod(0o755)
         # The unencodable path below is a loopback URL, which the servers refuse by
-        # default; naming that one origin is the documented test-only switch
-        # (docs/Modules.md), and the refusal of every other private target is pinned in
-        # Tools/check-conformance.py.
+        # default; with CNDT_ENV=test, naming that one origin is the documented test-only
+        # switch (docs/Modules.md), and the refusal of every other private target is pinned
+        # in Tools/check-conformance.py.
         env = dict(
             os.environ,
             PATH=str(scratch) + os.pathsep + os.environ.get("PATH", ""),
+            CNDT_ENV="test",
             CNDT_DOH_TEST_ORIGIN=f"http://127.0.0.1:{listener.server_address[1]}",
         )
         thread = threading.Thread(target=listener.serve_forever)
@@ -446,8 +452,8 @@ def main():
 
     encoding_result = python.get(DOH_ENCODING_CASE, {})
     expect(
-        encoding_result.get("status") == "error" and "can't encode character" in encoding_result.get("error", ""),
-        "python reports the DoH request encoding failure",
+        encoding_result.get("status") == "error" and encoding_result.get("error") == "Request failed",
+        "python reports the shared DoH request failure message",
         json.dumps(encoding_result)[:300],
     )
 

@@ -165,10 +165,12 @@ Sends a GET request to a caller-supplied DNS-over-HTTPS endpoint.
   server at a private target, and a 3xx payload cannot reach the caller or stall the
   request. An HTTP 101 protocol switch also returns its status and an empty `raw`.
 - `CNDT_DOH_TEST_ORIGIN=http://127.0.0.1:PORT` names the single origin the loopback
-  fixtures the checks run against are reached at. It opens that origin only: the same
-  origin with another scheme, host or port, and every other private address, is still
-  refused. Leave it unset otherwise — a switch that disabled the address check would
-  leave every private target reachable if it were ever set in a deployment.
+  fixtures the checks run against are reached at, and only when `CNDT_ENV=test`. Outside
+  that environment it is ignored and every private target stays refused. It opens that
+  origin only: the same origin with another scheme, host or port, and every other private
+  address, is still refused. Leave it unset otherwise — a switch that disabled the
+  address check would leave every private target reachable if it were ever set in a
+  deployment.
 - Both servers stop reading at 64 KiB. A larger body returns a normal result with
   `"status": "error"`, the HTTP `statusCode` and the message
   `DoH response exceeded 64 KiB limit` — a tool result rather than a JSON-RPC error,
