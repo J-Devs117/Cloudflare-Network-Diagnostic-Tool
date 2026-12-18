@@ -71,6 +71,7 @@ jobs:
         # fetches it for the same reason.
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       # The interpreter is pinned the way `ci.yml` pins it, because the script's output and
       # its `--max-age-hours` default are what decide which audits are started.

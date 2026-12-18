@@ -16,6 +16,9 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set([PROTOCOL_VERSION]);
 const TRACE_TIMEOUT_MS = 20000;
 const MAX_DOH_BYTES = 65536;
 const MAX_RAW_CHARS = 4096;
+// A `CNDT_DEBUG` line is escaped and capped, so remote text stays one short ASCII line;
+// the same bound as server/index.py.
+const MAX_DEBUG_CHARS = 1024;
 // One request line, in UTF-8 bytes. A client that never sends a newline would otherwise
 // grow the line buffer until the process runs out of memory.
 const MAX_REQUEST_LINE = 1 << 20;
@@ -34,6 +37,10 @@ const dohTimeoutMessage = () => `DoH request exceeded ${DOH_TIMEOUT_MS / 1000} s
 // unfinished. The stream leaves `complete` false for each; the shared message says what
 // happened and matches server/index.py.
 const DOH_INCOMPLETE_MESSAGE = 'DoH response ended before its body was complete';
+// Every request that never completed is answered with this one message. The stream's own
+// text names the endpoint, the certificate and the platform: detail for an operator, not
+// for a caller.
+const DOH_REQUEST_FAILED_MESSAGE = 'Request failed';
 
 // A timer that fired, a socket the guard closed, a lookup raced against the deadline and
 // a stream destroyed by the abort all mean the same thing: the deadline ended the request,
@@ -140,8 +147,12 @@ const parseDohBody = (text) => {
 // the point: a switch that turned the check off would leave every private target
 // reachable whenever a deployment's environment happened to carry it, while this one
 // still refuses a different scheme, host or port, and every other private address. A
-// value that is not an HTTP(S) origin without credentials grants nothing.
+// value that is not an HTTP(S) origin without credentials grants nothing, and so does one
+// named outside a test run: the switch also requires CNDT_ENV=test.
 const dohTestOrigin = () => {
+  // Test-only: an origin named in a deployment's environment must grant nothing unless
+  // that deployment also says it is a test run.
+  if ((process.env.CNDT_ENV || '').trim() !== 'test') return null;
   const raw = (process.env.CNDT_DOH_TEST_ORIGIN || '').trim();
   if (!raw) return null;
   try {
@@ -437,7 +448,15 @@ class DiagnosticServer {
       if (response && response.complete === false) {
         return { tool: 'doh_test', url: input, status: 'error', error: DOH_INCOMPLETE_MESSAGE, timestamp: timestamp() };
       }
-      return { tool: 'doh_test', url: input, status: 'error', error: error.message, timestamp: timestamp() };
+      // The detail stays out of the caller's answer: it names the endpoint, the
+      // certificate and the platform. CNDT_DEBUG puts it on stderr for an operator.
+      if ((process.env.CNDT_DEBUG || '').trim()) {
+        const detail = `doh_test: ${error?.name || 'Error'}: ${error?.message || error}`
+          .replace(/[^\x20-\x7E]/g, (char) => `\\u${char.codePointAt(0).toString(16).padStart(4, '0')}`)
+          .slice(0, MAX_DEBUG_CHARS);
+        log(detail);
+      }
+      return { tool: 'doh_test', url: input, status: 'error', error: DOH_REQUEST_FAILED_MESSAGE, timestamp: timestamp() };
     }
   }
 

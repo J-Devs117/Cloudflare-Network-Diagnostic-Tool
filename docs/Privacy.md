@@ -21,8 +21,10 @@ or the network path. There is no other outbound traffic.
 - **No telemetry, analytics or tracking.** Neither server phones home.
 - **No diagnostic history.** Results are returned to the client and not persisted.
 - **No IP addresses, personal data or result archives** are written by the servers.
-- **No logs are written.** Neither server makes a logging call, so nothing about a
-  request is recorded and stderr stays empty unless startup fails.
+- **No logs are written by default.** Without `CNDT_DEBUG`, neither server makes a
+  logging call, so nothing about a request is recorded and stderr stays empty unless
+  startup fails. With `CNDT_DEBUG` set, a failed DoH request's detail is written to
+  stderr.
 
 ## Installer footprint
 
