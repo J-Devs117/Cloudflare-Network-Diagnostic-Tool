@@ -229,12 +229,12 @@ jobs:
           run_id=${{ github.run_id }}
           read_runs() {
             body=$(gh issue view "$1" --json body --jq '.body')
-            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[].body')
+            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
             reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
           }
           if [ -n "$number" ]; then
             read_runs "$number"
-            if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+            if [ -n "$reported" ] && { [ "${#reported}" -gt "${#run_id}" ] || { [ "${#reported}" -eq "${#run_id}" ] && [[ "$reported" > "$run_id" ]]; }; }; then
               printf 'run %s reported on issue #%s after this pass started, so the issue stays open\n' "$reported" "$number"
             else
               gh issue close "$number" --comment "The pin audit passes again as of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, so every pin still matches its release. The next failure opens this again."
@@ -248,7 +248,7 @@ jobs:
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
           if [ -n "$number" ]; then
             read_runs "$number"
-            if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+            if [ -n "$reported" ] && { [ "${#reported}" -gt "${#run_id}" ] || { [ "${#reported}" -eq "${#run_id}" ] && [[ "$reported" > "$run_id" ]]; }; }; then
               printf 'run %s reported on the drill issue #%s after this pass started, so it stays open\n' "$reported" "$number"
             else
               gh issue close "$number" --comment "A drill's issue is closed by a later passing run: the pin audit passed on run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, and the drill that filed this asked for a failure rather than finding one."
