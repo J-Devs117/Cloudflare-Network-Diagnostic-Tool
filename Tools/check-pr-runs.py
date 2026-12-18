@@ -376,21 +376,15 @@ def judge_pull(repo, token, identity, settings):
     number, branch, sha = identity
     try:
         runs = settings["read_runs"](repo, sha, token)
-    except ReadError as error:
-        return "unknown", str(error)
-    started, waiting = gate_state(runs)
-    missing = tuple(path for path in GATE_WORKFLOWS if path not in started)
-    if not missing:
-        return None, None
-    try:
+        started, waiting = gate_state(runs)
+        missing = tuple(path for path in GATE_WORKFLOWS if path not in started)
+        if not missing:
+            return None, None
         landed = settings["read_head"](repo, sha, token)
-    except ReadError as error:
-        return "unknown", str(error)
-    age = max((settings["at"] - landed).total_seconds(), 0.0) / 60.0
-    if age < settings["grace"]:
-        return "early", (number, branch, sha, age)
-    other = other_workflows(runs)
-    try:
+        age = max((settings["at"] - landed).total_seconds(), 0.0) / 60.0
+        if age < settings["grace"]:
+            return "early", (number, branch, sha, age)
+        other = other_workflows(runs)
         detail = settings["read_pull"](repo, number, token)
     except ReadError as error:
         return "unknown", str(error)
