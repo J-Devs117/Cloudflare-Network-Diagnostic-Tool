@@ -130,14 +130,13 @@ def error_quotes(line, binding, tail):
     for found in INLINE_CODE.finditer(line):
         quote = found.group(1).strip()
         names_secret = name.search(quote) is not None
-        if (
+        quotes_error = (
             names_secret
             and quote != binding
             and not COMMAND.match(quote)
             and not PROPERTY.fullmatch(quote)
-        ):
-            quotes.append(quote)
-        elif tail and tail in quote:
+        )
+        if quotes_error or (tail and tail in quote):
             quotes.append(quote)
     return quotes
 
@@ -175,6 +174,124 @@ def paragraphs(text):
         yield lines
 
 
+def stale_quotes(quotes, clause):
+    """Quotes that differ from the thrown line, deduped in line order."""
+    stale = []
+    for quote in quotes:
+        if quote == clause or quote.startswith(clause + ":"):
+            continue
+        if quote not in stale:
+            stale.append(quote)
+    return stale
+
+
+def readme_line_findings(index, line, binding, clause, tail):
+    """Findings for one README line, plus whether it quotes the error line."""
+    observed = names_on(line) | put_names(line)
+    wrong = sorted(name for name in observed if name != binding)
+    quotes = error_quotes(line, binding, tail)
+    if wrong:
+        return [
+            f"{README_NAME}:{index} names the secret {', '.join(wrong)}, but "
+            f"{CODE_NAME} reads {binding}"
+        ], bool(quotes)
+    stale = stale_quotes(quotes, clause)
+    if stale:
+        # Each documented quote stands on its own: a correct quote elsewhere in the
+        # README cannot hide a reworded or partial one.
+        return [
+            f"{README_NAME}:{index} quotes {quote!r} without {clause!r}, the "
+            f"line {CODE_NAME} throws"
+            for quote in stale
+        ], True
+    if not quotes and tail and tail in line and clause not in line:
+        return [
+            f"{README_NAME}:{index} quotes {tail!r} but not {clause!r}, the line "
+            f"{CODE_NAME} throws"
+        ], True
+    return [], bool(quotes)
+
+
+def readme_findings(readme_text, binding, clause, tail):
+    """Every finding in the README, in line order."""
+    findings = []
+    quoted_error = False
+    numbered = list(enumerate(readme_text.splitlines(), 1))
+    for index, line in logical_lines(numbered):
+        line_findings, quotes_error = readme_line_findings(
+            index, line, binding, clause, tail
+        )
+        findings.extend(line_findings)
+        if quotes_error:
+            quoted_error = True
+    # With no quote at all, the reader has nothing to search the logs for. A stale quote
+    # already has its own finding above.
+    if not quoted_error and not any(
+        (tail or clause) in line for line in readme_text.splitlines()
+    ):
+        findings.append(
+            f"{README_NAME} quotes no {clause!r} line: that line is what a reader "
+            "searches the logs for when every cron fails"
+        )
+    return findings
+
+
+def doc_line_findings(doc_name, index, line, binding):
+    """Findings for one runbook line, its binding and its stale name."""
+    observed = names_on(line) | put_names(line)
+    wrong = sorted(name for name in observed if name != binding)
+    findings = []
+    if wrong:
+        findings.append(
+            f"{doc_name}:{index} names the secret {', '.join(wrong)}, but "
+            f"{CODE_NAME} reads {binding}"
+        )
+    return findings, binding in observed, bool(wrong)
+
+
+def doc_paragraph_findings(doc_name, lines, binding):
+    """Line findings in one Worker paragraph, and whether it names or drifts."""
+    findings = []
+    named = False
+    stale = False
+    for index, line in logical_lines(lines):
+        line_findings, names_binding, names_stale = doc_line_findings(
+            doc_name, index, line, binding
+        )
+        findings.extend(line_findings)
+        if names_binding:
+            named = True
+        if names_stale:
+            stale = True
+    return findings, named, stale
+
+
+def doc_findings(doc_name, doc_text, binding):
+    """Every finding in one runbook note."""
+    findings = []
+    named = False
+    stale = False
+    for lines in paragraphs(doc_text):
+        if not any(WORKER in line for _, line in lines):
+            continue
+        paragraph_findings, paragraph_named, paragraph_stale = (
+            doc_paragraph_findings(doc_name, lines, binding)
+        )
+        findings.extend(paragraph_findings)
+        if paragraph_named:
+            named = True
+        if paragraph_stale:
+            stale = True
+    # A note whose name was renamed has its finding on that line above; one with no
+    # name at all cannot say whether it followed a rename.
+    if not named and not stale:
+        findings.append(
+            f"{doc_name} names no {binding} in a paragraph naming {WORKER}: the "
+            f"note must give the name {CODE_NAME} reads"
+        )
+    return findings
+
+
 def check(code_text, readme_text, docs=()):
     """Every finding for one Worker, its README and its runbook notes, one line each."""
     binding = binding_name(code_text)
@@ -195,74 +312,9 @@ def check(code_text, readme_text, docs=()):
     # within it are what a line quoting that sentence carries too.
     clause = message.split(":", 1)[0].strip()
     tail = clause[len(binding):].strip() if clause.startswith(binding) else ""
-    findings = []
-    quoted_error = False
-    numbered = list(enumerate(readme_text.splitlines(), 1))
-    for index, line in logical_lines(numbered):
-        observed = names_on(line) | put_names(line)
-        wrong = sorted(name for name in observed if name != binding)
-        quotes = error_quotes(line, binding, tail)
-        if quotes:
-            quoted_error = True
-        if wrong:
-            findings.append(
-                f"{README_NAME}:{index} names the secret {', '.join(wrong)}, but "
-                f"{CODE_NAME} reads {binding}"
-            )
-            continue
-        stale = []
-        for quote in quotes:
-            if quote == clause or quote.startswith(clause + ":"):
-                continue
-            if quote not in stale:
-                stale.append(quote)
-        if stale:
-            # Each documented quote stands on its own: a correct quote elsewhere in the
-            # README cannot hide a reworded or partial one.
-            for quote in stale:
-                findings.append(
-                    f"{README_NAME}:{index} quotes {quote!r} without {clause!r}, the "
-                    f"line {CODE_NAME} throws"
-                )
-        elif not quotes and tail and tail in line and clause not in line:
-            quoted_error = True
-            findings.append(
-                f"{README_NAME}:{index} quotes {tail!r} but not {clause!r}, the line "
-                f"{CODE_NAME} throws"
-            )
-    # With no quote at all, the reader has nothing to search the logs for. A stale quote
-    # already has its own finding above.
-    if not quoted_error and not any(
-        (tail or clause) in line for line in readme_text.splitlines()
-    ):
-        findings.append(
-            f"{README_NAME} quotes no {clause!r} line: that line is what a reader "
-            "searches the logs for when every cron fails"
-        )
+    findings = readme_findings(readme_text, binding, clause, tail)
     for doc_name, doc_text in docs:
-        named = False
-        stale = False
-        for lines in paragraphs(doc_text):
-            if not any(WORKER in line for _, line in lines):
-                continue
-            for index, line in logical_lines(lines):
-                observed = names_on(line) | put_names(line)
-                if binding in observed:
-                    named = True
-                wrong = sorted(name for name in observed if name != binding)
-                if wrong:
-                    stale = True
-                    findings.append(
-                        f"{doc_name}:{index} names the secret {', '.join(wrong)}, but "
-                        f"{CODE_NAME} reads {binding}"
-                    )
-        # A note whose name was renamed has its finding on that line above; one with no
-        # name at all cannot say whether it followed a rename.
-        if not named and not stale:
-            findings.append(
-                f"{doc_name} names no {binding} in a paragraph naming {WORKER}: the "
-                f"note must give the name {CODE_NAME} reads"
-            )
+        findings.extend(doc_findings(doc_name, doc_text, binding))
     return findings
 
 
