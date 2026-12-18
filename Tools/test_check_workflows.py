@@ -3824,9 +3824,9 @@ class MainHealthNewestReportRule(unittest.TestCase):
 
     The pass closer reads the issue under `body` and `comments`, the three other steps under
     `issue_body` and `issue_comments`, because each composes a body of its own in `$body`.
-    The rule takes one of those two reads and never neither. The paged comments read has one
-    test of its own for the other three steps, under the second name: before that, only the
-    `comments` form was dropped.
+    The rule takes one of those two reads and never neither. Two tests of their own cover
+    the other three steps under the second name: one drops the paged read, and one swaps it
+    for the unfiltered read that lets another account steer the close.
     """
 
     LABEL = ".github/workflows/main-health-audit.yml"
@@ -3954,6 +3954,27 @@ class MainHealthNewestReportRule(unittest.TestCase):
                 self.assertIn(
                     f"the step {name!r} reads the issue's comments with a call that does "
                     "not page them",
+                    "\n".join(self.failures(data)),
+                )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_a_step_that_reads_other_authors_issue_comments_fails(self):
+        # The three steps that compose a body of their own keep the comments in
+        # `issue_comments`. Replacing its filtered call with the unfiltered one lets a
+        # participant's comment steer the close, and the rule must name each step.
+        for name in self.STEPS[1:]:
+            with self.subTest(step=name):
+                data = self.shipped()
+                step = self.step(data, name)
+                before = step["run"]
+                step["run"] = before.replace(
+                    check_workflows.ISSUE_COMMENTS_KEPT,
+                    check_workflows.ISSUE_COMMENTS_UNFILTERED_KEPT,
+                )
+                self.assertNotEqual(step["run"], before)
+                self.assertIn(
+                    f"the step {name!r} reads comments from accounts other than "
+                    "`github-actions[bot]`",
                     "\n".join(self.failures(data)),
                 )
 
@@ -7019,6 +7040,60 @@ class BaseRefRule(unittest.TestCase):
             loaded[path.name] = yaml.safe_load(path.read_text(encoding="utf-8"))
         quiet(check_workflows.check_base_ref, loaded)
         self.assertEqual(check_workflows.problems, [])
+
+
+class CloserCoverageRule(unittest.TestCase):
+    """A closer outside the audited workflows has no rule that holds its guard.
+
+    `check_scheduled_audit` reads closers only from workflows in `SCHEDULED_AUDITS`, and
+    `check_verify_report` reads only `verify-release.yml`'s. A new workflow that adds
+    `gh issue close` would close over a newer report with every rule still green, so the
+    repo-wide check walks every workflow and refuses one outside that covered set.
+    """
+
+    def setUp(self):
+        check_workflows.problems.clear()
+
+    def failures(self, loaded):
+        quiet(check_workflows.check_every_closer_is_guarded, loaded)
+        return check_workflows.problems
+
+    def workflow(self, run="echo ok\n"):
+        return {
+            "on": {"push": None},
+            "jobs": {
+                "report": {
+                    "runs-on": "ubuntu-latest",
+                    "timeout-minutes": 5,
+                    "steps": [
+                        {"name": "Read", "run": "echo ok\n"},
+                        {"name": "Close the issue", "run": run},
+                    ],
+                }
+            },
+        }
+
+    def test_an_uncovered_closer_fails(self):
+        problems = self.failures({"probe.yml": self.workflow("gh issue close 7\n")})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(
+            ".github/workflows/probe.yml: job 'report' step 2 "
+            "('Close the issue') runs `gh issue close`",
+            problems[0],
+        )
+        self.assertIn(
+            "neither a scheduled audit nor verify-release.yml", problems[0]
+        )
+
+    def test_a_covered_closer_passes(self):
+        covered = [audit["workflow"] for audit in check_workflows.SCHEDULED_AUDITS]
+        covered.append(check_workflows.VERIFY_WORKFLOW)
+        for workflow in covered:
+            with self.subTest(workflow=workflow):
+                self.assertEqual(
+                    self.failures({workflow: self.workflow("gh issue close 7\n")}),
+                    [],
+                )
 
 
 class ScriptOnACopy(unittest.TestCase):

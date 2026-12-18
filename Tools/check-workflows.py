@@ -3,7 +3,7 @@
 unpinned code, drop half of a command without saying so, discard a command's failure,
 cancel a run that is waiting for a runner, or hold a step no job reads.
 
-All 30 checks are about failures GitHub reports as nothing at all.
+All 31 checks are about failures GitHub reports as nothing at all.
 Keys: a workflow file is a set of mappings — the top level, each job, each step, the
 filter under each `on` event and a job's `strategy` — and GitHub reads a fixed set of keys
 in each. A key outside that set is not a syntax error: the file parses, the workflow
@@ -6151,6 +6151,35 @@ def check_base_ref(loaded):
         )
 
 
+def check_every_closer_is_guarded(loaded):
+    """Every step that closes an issue must be in a workflow a rule reads closers from.
+
+    Only `SCHEDULED_AUDITS` and `verify-release.yml` have a rule that checks their
+    closers' newest-report guard. A closer in any other workflow would close over a newer
+    report with every check still green.
+    """
+    before = len(problems)
+    covered = {audit["workflow"] for audit in SCHEDULED_AUDITS}
+    covered.add(VERIFY_WORKFLOW)
+    for workflow, data in sorted(loaded.items()):
+        if workflow in covered or not isinstance(data, dict):
+            continue
+        for where, script, _ in run_blocks(data):
+            if "gh issue close" not in script:
+                continue
+            fail(
+                f".github/workflows/{workflow}: {where} runs `gh issue close`, but "
+                f"{workflow} is neither a scheduled audit nor {VERIFY_WORKFLOW}: no "
+                "rule checks its newest-report guard. Move the close into a covered "
+                "workflow, or add the workflow to SCHEDULED_AUDITS with the guard"
+            )
+    if len(problems) == before:
+        print(
+            f"ok {len(loaded)} workflows: every `gh issue close` sits in a "
+            "scheduled audit or the verifier's report workflow"
+        )
+
+
 RUNNER = "run-tests.py"
 # The documents that tell a reader how to run the checks. Each must point at the runner
 # rather than list the suite: that list is the one a check added tomorrow is missing from,
@@ -6863,6 +6892,7 @@ def main():
             loaded,
         )
 
+    check_every_closer_is_guarded(loaded)
     check_base_ref(loaded)
     check_suite_runner(loaded)
     if CI_WORKFLOW in loaded:
@@ -6884,7 +6914,8 @@ def main():
             "verifier, the report a failed verification files, the alert register's "
             "pull-request comparison, a step that reads the base branch where there is "
             "none, the shared checks "
-            "workflow, the scheduled audits, the dispatcher issue step, the daily run "
+            "workflow, the scheduled audits, a closer outside them and the verifier, the "
+            "dispatcher issue step, the daily run "
             "that judges a quiet tip of main, the weekly CodeQL cron the watch ages, "
             "the suite "
             "runner, a skip no named workflow backs or a tool nothing runs"
