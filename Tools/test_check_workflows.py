@@ -5206,6 +5206,7 @@ gh() {
             bash = shutil.which("bash")
             if bash is None:
                 raise unittest.SkipTest("bash is not installed")
+            # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
             result = subprocess.run(
                 [bash, "--noprofile", "--norc", "step.sh"],
                 cwd=directory,
@@ -5977,6 +5978,7 @@ gh() {
             bash = shutil.which("bash")
             if bash is None:
                 raise unittest.SkipTest("bash is not installed")
+            # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
             result = subprocess.run(
                 [bash, "--noprofile", "--norc", "step.sh"],
                 cwd=directory, env=env, stdin=subprocess.DEVNULL, capture_output=True,
@@ -6841,6 +6843,7 @@ class VerifyReleaseDownloadBehavior(unittest.TestCase):
             bash = shutil.which("bash")
             if bash is None:
                 raise unittest.SkipTest("bash is not installed")
+            # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
             result = subprocess.run(
                 [bash, "--noprofile", "--norc", "-eo", "pipefail", "step.sh"],
                 cwd=directory,
@@ -8600,6 +8603,7 @@ class ReadAfterCloseHelper(unittest.TestCase):
             env["GH_LOG"] = str(log)
             env["REOPEN_STATUS"] = "1" if fail_reopen else "0"
             env["COMMENT_STATUS"] = "1" if fail_comment else "0"
+            # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
             result = subprocess.run(
                 [bash, "--noprofile", "--norc", "-c", script],
                 env=env,
@@ -8681,6 +8685,7 @@ class KeyDriftClosedResolution(unittest.TestCase):
             env["DRILL_TITLE"] = drill_title
             env["AUDIT_ISSUE"] = real_title
             env["AUDIT_DRILL_ISSUE"] = drill_title
+            # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
             result = subprocess.run(
                 [bash, "--noprofile", "--norc", "-c", fake_gh + script],
                 env=env,
