@@ -194,8 +194,9 @@ jobs:
           # are the same: the closer reads the run the opening sentence names, so a body
           # left alone would keep an older run's URL, and a passing run that started before
           # this failure could then close the issue over it. An older run that finishes
-          # late leaves the newer body alone. One issue, no comment per run, and comments
-          # are not read, so a participant cannot veto an update or a close.
+          # late leaves the newer body alone. One issue, no comment per run; the reporter
+          # reads no comments, so a participant cannot veto an update, and the closer reads
+          # only bot-authored comments, so a participant cannot veto a close either.
           run_id=${{ github.run_id }}
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\" or .author.login == \"github-actions\")) | .number" | head -1)
           if [ -z "$number" ]; then
@@ -232,7 +233,8 @@ jobs:
           # newer one has reported a failure, and closing here would take that report away:
           # the failure report's opening sentence names the run that wrote it, and a run id
           # only grows, so that id says whether anything was written since this run started.
-          # Quoted details can name other runs and comments are not read, so neither can
+          # Quoted details can name other runs; the closer reads the body and paged
+          # bot-authored comments, and picks the newest run id, so a participant cannot
           # veto a close. A read that fails stops the step, because an issue this step
           # cannot read is not one it may close.
           # This run's own id, kept in a shell variable: a comparison against the

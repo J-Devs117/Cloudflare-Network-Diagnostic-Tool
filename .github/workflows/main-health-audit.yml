@@ -550,10 +550,11 @@ jobs:
       # streak past it is printed as an `escalate: ` line instead. This step turns those
       # lines into one issue, found by its title, so a run of either cron files one
       # issue rather than one comment per run; a run that prints none closes it, so an issue
-      # left behind by a check that went green does not read as current. The set can grow
-      # while that issue is open, so its body is rewritten when the checks it names differ
-      # from the ones the run escalated: one issue per set, and a second check past the
-      # deadline is named without a comment. A walk that stopped
+      # left behind by a check that went green does not read as current. The body is
+      # rewritten on every run that has a finding, even when the checks it names are the
+      # same: the opening sentence names the run that wrote it, and the closer reads that run
+      # id, so skipping the edit would leave an older run id in the body and let a delayed
+      # passing run close the issue over a newer finding. A walk that stopped
       # short is the exception, on its budget or on a read that failed: it dated nothing past
       # the deadline, and the audit says so in one `walk: ` line, so this step leaves the
       # issue open rather than ending a deadline over a streak it could not date. It runs on
@@ -609,12 +610,10 @@ jobs:
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           if [ -n "$escalated" ]; then
             # One issue, not one per run, and no comment on an open one: a comment per run
-            # would be the repetition the deadline exists to stop. The set can still grow:
-            # a second check can reach the deadline while the issue is open, and a body
-            # written for the first one then names one of two. So the body is rewritten
-            # when the bullets it carries differ, and left alone when they do not, which
-            # keeps one issue per set rather than one comment per run. A closed issue is a
-            # streak that cleared, so the next one files a fresh issue.
+            # would be the repetition the deadline exists to stop. The body is replaced on
+            # every run that reaches here, even when its bullets match, because the opening
+            # sentence names the run that wrote it and the closer reads that run id. A
+            # closed issue is a streak that cleared, so the next one files a fresh issue.
             list=$(printf '%s\n' "$escalated" | sed 's/^escalate: /- /')
             body=$(printf 'The main health audit on run %s found a check no merge waits on that has stayed red on every recent commit past the deadline this audit gives one. No push to this repository repairs a build that fails before it reads the tree, which is why this is one issue rather than a failing run.\n\n%s\n\nThe lines came from %s, which is where the checks behind them are read.' "$run_url" "$list" "$run_url")
             if [ -z "$number" ]; then
@@ -626,13 +625,10 @@ jobs:
               # replace rather than a read to fail: `set -o errexit` would end the step
               # there and leave the stale set in place.
               read_runs "$number"
-              if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+              if [ -n "$reported" ] && { [ "${#reported}" -gt "${#run_id}" ] || { [ "${#reported}" -eq "${#run_id}" ] && [[ "$reported" > "$run_id" ]]; }; }; then
                 printf 'run %s already wrote issue #%s, newer than this run %s, so the body stays\n' "$reported" "$number" "$run_id"
               else
-                open=$(printf '%s\n' "$issue_body" | grep '^- ' || true)
-                if [ "$open" != "$list" ]; then
-                  gh issue edit "$number" --body "$body"
-                fi
+                gh issue edit "$number" --body "$body"
               fi
             fi
           elif [ -n "$number" ]; then
@@ -740,10 +736,10 @@ jobs:
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           if [ -n "$stalled" ]; then
             # One issue, not one per run, and no comment on an open one: a comment per run
-            # would be the repetition this issue exists to stop. The set can still grow: a
-            # second head can stall while the issue is open, so the body is rewritten when
-            # the bullets it carries differ and left alone when they do not. A closed issue
-            # is a set that cleared, so the next one files a fresh issue.
+            # would be the repetition this issue exists to stop. The body is replaced on
+            # every run that reaches here, even when its bullets match, because the opening
+            # sentence names the run that wrote it and the closer reads that run id. A
+            # closed issue is a set that cleared, so the next one files a fresh issue.
             list=$(printf '%s\n' "$stalled" | sed 's/^stalled: /- /')
             # A staged finding judged nothing, so the sentence saying so goes first; the
             # body is otherwise the one a real finding files, which is what the drill is
@@ -767,13 +763,10 @@ jobs:
               # replace rather than a read to fail: `set -o errexit` would end the step
               # there and leave the stale set in place.
               read_runs "$number"
-              if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+              if [ -n "$reported" ] && { [ "${#reported}" -gt "${#run_id}" ] || { [ "${#reported}" -eq "${#run_id}" ] && [[ "$reported" > "$run_id" ]]; }; }; then
                 printf 'run %s already wrote issue #%s, newer than this run %s, so the body stays\n' "$reported" "$number" "$run_id"
               else
-                open=$(printf '%s\n' "$issue_body" | grep '^- ' || true)
-                if [ "$open" != "$list" ]; then
-                  gh issue edit "$number" --body "$body"
-                fi
+                gh issue edit "$number" --body "$body"
               fi
             fi
           elif [ -n "$number" ]; then
@@ -927,7 +920,7 @@ jobs:
                 # Keep a newer run's report: only this run or a newer one replaces the
                 # open body.
                 read_runs "$number"
-                if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+                if [ -n "$reported" ] && { [ "${#reported}" -gt "${#run_id}" ] || { [ "${#reported}" -eq "${#run_id}" ] && [[ "$reported" > "$run_id" ]]; }; }; then
                   printf 'run %s already wrote issue #%s, newer than this run %s, so the body stays\n' "$reported" "$number" "$run_id"
                 else
                   gh issue edit "$number" --body-file dispatcher-issue.md

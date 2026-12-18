@@ -166,24 +166,14 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `Tools/test_check_workflows.py` pins all five declarations, gives its shared closer
   fixture the same three lines, and drops each of the four main-health steps' three lines
   in turn, which is 6 new cases beside the 4 that cover the rule itself.
-- Every audit closer now reads only issue comments written by `github-actions[bot]`, so a
-  participant with comment access can no longer add a run link that keeps a resolved
-  issue open or hides a genuine newer report. `ISSUE_COMMENTS` and
-  `ISSUE_COMMENTS_KEPT` pin the filtered comment read, and run ids longer than 18 digits
-  are ignored, so an oversized number in a link cannot become the newest report.
-  `Tools/check-workflows.py` now requires the only `/comments` line in a closer to be
-  the filtered pinned line, and `Tools/test_check_workflows.py` covers a second
-  unfiltered read, a commented-out filter beside one, the `issue_comments` variant, the
-  old unbounded read and the 18/19-digit boundary beside a newer run. `CONTRIBUTING.md`
-  describes the trusted comment read and the 18-digit cap.
-- `Tools/check-workflows.py` now holds a `body_compare` reporter's write inside the
-  comparison: `gh issue edit` has to sit in the branch `if [ "$open" != "$findings" ]`
-  opens, not only somewhere in the step, because a step can keep the comparison, leave its
-  branch empty and write beside it, and a matching set would still rewrite the body it just
-  read as current. `Tools/test_check_workflows.py` moves the edit out of that branch to
-  prove the pin fires, and `CONTRIBUTING.md` now names only the pin, ruleset and
-  verify-release reporters as reading the open body, since main-health writes on every
-  failing run.
+- `Tools/check-workflows.py` now rejects a report that skips the body update when the
+  findings match: an `if [ "$open" != "$findings" ]` or `if [ "$open" != "$list" ]`
+  comparison wrapping `gh issue edit` fails, because a skipped edit leaves an older run id
+  in the body and lets a delayed passing run close the issue over a newer failure.
+  `Tools/test_check_workflows.py` pins both that failure and the harmless comparison that
+  does not wrap the edit, and `CONTRIBUTING.md` names the pin, ruleset, verify-release and
+  main-health reporters as replacing the body on every newer failure, even when the
+  findings match.
 - `Tools/check-workflows.py` now holds each `RECHECKS` entry to a workflow that really
   runs the file it names. The two entries that let `ci.yml` and `release.yml` re-run a
   suite file were checked only for a non-empty reason and a file beside the runner, so an
@@ -206,10 +196,10 @@ entries have been removed. The first version in this repository is `1.0.0`.
   now replace an open issue's body instead of commenting below it. Each body named the
   pins, the ruleset drift or the releases the first failure found, and every later run
   added its finding as a comment, so a second one was never in the body a reader arrives
-  at. Each step reads the lines its body quotes and the open body's own, and writes only
-  when the two differ, because the opening line names the run and an edit per run would
-  rewrite the same set. `Tools/check-workflows.py` holds those three entries to
-  `refresh: edit` and to that comparison, with 10 new tests in
+  at. Each later failure now replaces the body, even when its findings match, because the
+  opening sentence names the run that wrote it and the closer reads that run id; an older
+  run that finishes late leaves a newer body alone. `Tools/check-workflows.py` holds those
+  three entries to `refresh: edit` and to the newest-report guard, with 10 new tests in
   `Tools/test_check_workflows.py`.
 - `ci.yml`'s `Validate Windows installers` job now runs `Tools/test_pre_push.py` on
   Windows, so the read this repository ships is judged on the platform its `os.fsdecode`
@@ -275,8 +265,10 @@ entries have been removed. The first version in this repository is `1.0.0`.
   failure on a replaced asset pair once the served pair has passed. The closer records the
   alert as pending reconciliation before closing, resumes it on retry even when closed, and
   clears the record only after the post-close asset recheck and any required reopen
-  succeed; an inconclusive recheck reopens the alert and fails the run. The ruleset and
-  verify-release audits now replace the issue body on every newer failure, and the
+  succeed; an inconclusive recheck reopens the alert when no distinct successor is open
+  and leaves it closed when one is, and in both cases the run fails and keeps the pending
+  record for retry. The ruleset and verify-release audits now replace the issue body on
+  every newer failure, and the
   key-drift audit serialises its issue updates. `Tools/check-workflows.py` and
   `Tools/test_check_workflows.py` cover each rule, including the missing-identity exit
   guard, the whole dispatcher log filename, and the fake download directory.
@@ -320,15 +312,19 @@ entries have been removed. The first version in this repository is `1.0.0`.
 - `Tools/check-dispatcher.py` no longer reads a hand dispatch as the Cloudflare Worker
   starting the audit. A press of **Run workflow** and a drill create the same
   `workflow_dispatch` event the Worker's dispatch creates, and GitHub records no account on
-  it, so the runs alone cannot say who asked. A clear now needs two dispatches inside the
-  bound: the timer asks every fifteen minutes and leaves one run per ask, while a press
-  leaves exactly one. One dispatch inside the bound prints as `unknown` with
-  `state: incomplete`, so the issue step keeps an open finding and files nothing, and the
-  comment that closes an issue names two dispatches. On 2026-12-12 a drill's hand dispatch,
-  two minutes old, closed the real finding #399 that was 44.6h old, with "the timer is
-  starting this workflow again"; that finding is reopened. `Tools/test_check_dispatcher.py`
-  pins the one-dispatch answer, and `Tools/test_dispatcher_issue.py` pins that it closes
-  nothing. `infra/main-health-dispatch/README.md` states the two-dispatch rule.
+  it, so the runs alone cannot say who asked. The Worker now sends the input
+  `dispatched_by: main-health-dispatch`, the workflow's `run-name` appends
+  `[main-health-dispatch]` only for that value, and the checker counts only runs whose
+  `display_title` carries the marker. A hand press or drill never counts, however many
+  times it is pressed; one marked dispatch inside the bound is a clear, because it says
+  the Worker is asking for runs again. Before any marked run exists, a recent unmarked
+  dispatch leaves the timer unknown with `state: incomplete`, so the issue step keeps an
+  open finding and files nothing. On 2026-12-12 a drill's hand dispatch, two minutes old,
+  closed the real finding #399 that was 44.6h old, with "the timer is starting this
+  workflow again"; that finding is reopened. `Tools/test_check_dispatcher.py` pins the
+  marked and unmarked answers, and `Tools/test_dispatcher_issue.py` pins that an unknown
+  answer closes nothing. `infra/main-health-dispatch/README.md` states the
+  marked-dispatcher rule.
 
 ## [1.0.2] - 2026-12-10
 

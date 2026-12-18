@@ -227,18 +227,21 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   oldest open match instead of a newer duplicate, and whose author names the account that
   filed it, while a comment or a second lookup beside the pinned line fails rather
   than standing in for it, and every step that can close an issue reads the newest run id
-  the issue names — the opening sentence of the body for body-writing audits, and the body
-  plus bot-authored comments for the key audit — and leaves it open when a newer run wrote
-  there, so an older pass cannot close a newer report, and the reporter refreshes
-  it by replacing the body, because a comment per run would bury the set a reader comes
-  for; `Tools/check-workflows.py` names each audit's form in its
-  `SCHEDULED_AUDITS` entry, fails the other one, and rejects the specific comparison text
-  fragments pinned as `ISSUE_FINDINGS_LINE` and `ISSUE_BODY_DIFFERS` in
-  `Tools/check-workflows.py`; an equivalent comparison written another way can pass, but
-  every newer failure must still replace the body, even when the findings match, because
-  the body names the run that wrote it and the closer reads that run id: a skipped edit
-  leaves an older run id there and lets a delayed passing run close the issue over a
-  newer failure.
+  the issue names and leaves it open when a newer run wrote there, so an older
+  pass cannot close a newer report, comparing digit strings by length then order so an
+  out-of-range id cannot fail open: main-health reads the writer id from the body's
+  opening sentence only and reads no comments, so quoted check-run links or a
+  participant's comment cannot veto a close, while the other audit closers read the body
+  and the comments `github-actions[bot]` wrote, paged, so a participant's comment cannot
+  steer them. The reporter refreshes the issue by replacing the body, because a comment
+  per run would bury the set a reader comes for; `Tools/check-workflows.py` names each
+  audit's form in its `SCHEDULED_AUDITS` entry and fails the other one. It rejects a
+  report whose body refresh sits inside a comparison guard such as the pinned
+  `ISSUE_BODY_DIFFERS` line or an `if [ "$open" != "$list" ]; then` test; an equivalent
+  comparison written another way can pass, but every newer failure must still replace the
+  body, even when the findings match, because the body names the run that wrote it and
+  the closer reads that run id: a skipped edit leaves an older run id there and lets a
+  delayed passing run close the issue over a newer failure.
   `.github/workflows/ruleset-audit.yml` keeps the same steps for the same reason, since
   nothing gates on it either: a daily cron, `workflow_dispatch` and a timeout; a step that
   hands `Tools/check-ruleset.py` to an interpreter with

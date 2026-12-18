@@ -246,7 +246,8 @@ DISPATCH_ISSUE='Audit issue'
   case "$1 $2" in
     'issue list')
       if [ -n "$SUCCESSOR_ISSUE" ] && { [ ! -f successor-state ] || [ "$(cat successor-state)" = OPEN ]; }; then printf '%s\n' "$SUCCESSOR_ISSUE"
-      elif [ "$OPEN_ISSUE" = yes ] && { [ ! -f alert-state ] || [ "$(cat alert-state)" = OPEN ]; }; then printf '2\n'; fi ;;
+      elif [ "$OPEN_ISSUE" = yes ] && { [ ! -f alert-state ] || [ "$(cat alert-state)" = OPEN ]; } && { [ ! -f alert-title ] || [ "$(cat alert-title)" = "$AUDIT_ISSUE" ]; }; then printf '2\n'
+      elif [ -f alert-body ] && { [ ! -f alert-state ] || [ "$(cat alert-state)" = OPEN ]; } && [ "$(cat alert-title 2>/dev/null)" = "$AUDIT_ISSUE" ]; then printf '2\n'; cat alert-title > listed-title; fi ;;
     'issue view')
       if [ "$3" = 3 ]; then
         if [ "${@: -1}" = '.state' ]; then
@@ -262,13 +263,12 @@ DISPATCH_ISSUE='Audit issue'
         fi
       elif [ "${@: -1}" = '.state' ]; then
         if [ "$VIEW_FAIL" = yes ]; then return 1; fi
-        if [ "$OPEN_ISSUE" = yes ]; then
-          if [ -f alert-state ]; then cat alert-state; else printf 'OPEN\n'; fi
-        else
-          printf 'CLOSED\n'
+        if [ -f alert-state ]; then cat alert-state
+        elif [ "$OPEN_ISSUE" = yes ]; then printf 'OPEN\n'
+        else printf 'CLOSED\n'
         fi
       else
-        printf '%s\n' "$ISSUE_BODY"
+        if [ -f alert-body ]; then cat alert-body; cp alert-body viewed-alert-body; else printf '%s\n' "$ISSUE_BODY"; fi
       fi ;;
     'api --paginate')
       case "$3" in
@@ -346,6 +346,9 @@ DISPATCH_ISSUE='Audit issue'
         if [ "$take" = yes ]; then cp "$arg" created-body; break; fi
         if [ "$arg" = '--body-file' ]; then take=yes; fi
       done
+      printf '%s\n' "$title" > created-title
+      printf '%s\n' "$title" > alert-title
+      cp created-body alert-body
       printf 'OPEN\n' > alert-state
       printf 'created alert\n' ;;
     'release download')
@@ -500,6 +503,20 @@ DISPATCH_ISSUE='Audit issue'
             self.assertIn("created alert", unstamped.stdout)
             created = (pathlib.Path(directory) / "created-body").read_text(encoding="utf-8")
             self.assertIn(marker("failure", "linux", 0, 100, assets), created)
+            self.assertEqual(
+                (pathlib.Path(directory) / "created-title").read_text(encoding="utf-8").strip(),
+                "Verify release: v1.2.3 failed verification",
+            )
+            next_run = report(directory, "failure", linux="250", alert=False)
+            self.assertEqual(next_run.returncode, 0, next_run.stderr)
+            self.assertIn("commented #2", next_run.stdout)
+            self.assertNotIn("created alert", next_run.stdout)
+            self.assertEqual(
+                (pathlib.Path(directory) / "listed-title").read_text(encoding="utf-8").strip(),
+                "Verify release: v1.2.3 failed verification",
+            )
+            viewed = (pathlib.Path(directory) / "viewed-alert-body").read_text(encoding="utf-8")
+            self.assertIn(marker("failure", "linux", 0, 100, assets), viewed)
 
         with tempfile.TemporaryDirectory() as directory:
             result = report(directory, alert=False)
@@ -516,7 +533,8 @@ DISPATCH_ISSUE='Audit issue'
             self.assertIn("created alert", unstamped.stdout)
             newer = report(directory, "failure", linux="250", alert=False)
             self.assertEqual(newer.returncode, 0, newer.stderr)
-            self.assertIn("created alert", newer.stdout)
+            self.assertIn("commented #2", newer.stdout)
+            self.assertNotIn("created alert", newer.stdout)
             (pathlib.Path(directory) / "alert-state").write_text("OPEN\n", encoding="utf-8")
             closed_during_comment = report(
                 directory, "failure", linux="250",
@@ -4375,6 +4393,78 @@ class VerifyReportRule(unittest.TestCase):
         self.assertEqual(check_workflows.problems, [])
 
 
+    def test_a_multiline_diagnostic_with_a_literal_fi_does_not_end_the_branch(self):
+        script = self.filing().replace(
+            'if [ -n "$number" ]; then\n',
+            'if [ -n "$number" ]; then\n'
+            "printf 'first diagnostic line\nfi\nlast diagnostic line\n' >&2\n",
+            1,
+        )
+        self.assertEqual(self.failures(self.workflow(filing=script)), [])
+
+    def test_a_disabled_verification_step_does_not_count_before_the_stamp(self):
+        for check in (
+            "Tools/check-release-assets.sh",
+            "Tools/check-archive.py",
+            "./Tools/check-installers.ps1",
+        ):
+            with self.subTest(check=check):
+                check_workflows.problems.clear()
+                data = self.workflow()
+                for job in data["jobs"].values():
+                    for step in job.get("steps") or []:
+                        if check in str(step.get("run") or ""):
+                            step["if"] = "${{ false }}"
+                self.assert_fails(data, "after its verification steps")
+
+    def test_a_commented_verification_command_does_not_count_before_the_stamp(self):
+        for job_name, check in (
+            ("verify", "Tools/check-release-assets.sh"),
+            ("verify-windows", "Tools/check-archive.py"),
+            ("verify-windows", "./Tools/check-installers.ps1"),
+        ):
+            with self.subTest(job=job_name, check=check):
+                check_workflows.problems.clear()
+                data = self.workflow()
+                step = next(
+                    step
+                    for step in data["jobs"][job_name]["steps"]
+                    if check in str(step.get("run") or "")
+                )
+                step["run"] = "\n".join(
+                    "# " + line if check in line else line
+                    for line in step["run"].splitlines()
+                )
+                self.assert_fails(data, "after its verification steps")
+
+    def test_a_quoted_mention_of_a_verification_command_does_not_count(self):
+        for job_name, check in (
+            ("verify", "Tools/check-release-assets.sh"),
+            ("verify-windows", "Tools/check-archive.py"),
+            ("verify-windows", "./Tools/check-installers.ps1"),
+        ):
+            with self.subTest(job=job_name, check=check):
+                check_workflows.problems.clear()
+                data = self.workflow()
+                step = next(
+                    step
+                    for step in data["jobs"][job_name]["steps"]
+                    if check in str(step.get("run") or "")
+                )
+                step["run"] = "printf '%s\\n' '" + check + "'"
+                self.assert_fails(data, "after its verification steps")
+
+    def test_a_comment_after_the_stamp_naming_a_check_passes(self):
+        data = self.workflow()
+        for job_name, check in (
+            ("verify", "Tools/check-release-assets.sh"),
+            ("verify-windows", "Tools/check-archive.py"),
+            ("verify-windows", "./Tools/check-installers.ps1"),
+        ):
+            data["jobs"][job_name]["steps"].append(
+                {"name": "note", "run": "printf '%s\\n' '# " + check + "'"}
+            )
+        self.assertEqual(self.failures(data), [])
 class CopilotSetupStepsRule(unittest.TestCase):
     def setUp(self):
         check_workflows.problems.clear()
@@ -6387,9 +6477,9 @@ class MainHealthNewestReportRule(unittest.TestCase):
     covered by nothing in this file even though the workflow carried them. Each step is now
     dropped one of the four pinned lines in turn, and the rule must name that step.
 
-    The pass closer reads the opening sentence under `body`, and the three other steps
-    read it under `issue_body`, because each composes a body of its own in `$body`. Neither
-    reads comments, so a participant cannot veto an update or a close.
+    Every step reads the writer id from the opening sentence only: the pass closer under
+    `body`, the three steps that compose a body of their own under `issue_body`. Comments
+    are not read, so quoted check-run links or participant comments cannot veto a close.
     """
 
     LABEL = ".github/workflows/main-health-audit.yml"
@@ -6458,17 +6548,17 @@ class MainHealthNewestReportRule(unittest.TestCase):
         )
 
     @unittest.skipUnless(HAVE_YAML, PATTERN)
-    def test_each_closing_step_carries_one_of_the_two_reads(self):
-        # The read is the opening sentence's writer id, never a scan of every run URL or
-        # comment: quoted details can name other runs and a comment cannot veto an update.
-        forms = check_workflows.BODY_WRITER_FORMS
-        for name in self.STEPS:
+    def test_each_closing_step_carries_the_newest_report_read(self):
+        pass_closer = self.step(self.shipped(), self.STEPS[0])["run"]
+        self.assertEqual(pass_closer.count(check_workflows.BODY_WRITER), 1)
+        self.assertNotIn(check_workflows.ISSUE_COMMENTS, pass_closer)
+        for name in self.STEPS[1:]:
             with self.subTest(step=name):
                 run = self.step(self.shipped(), name)["run"]
-                self.assertEqual(
-                    len([form for form in forms if form in run]),
-                    1,
-                )
+                self.assertEqual(run.count(check_workflows.BODY_WRITER_KEPT), 1)
+                self.assertNotIn(check_workflows.ISSUE_COMMENTS_KEPT, run)
+                forms = check_workflows.BODY_WRITER_FORMS
+                self.assertEqual(len([form for form in forms if form in run]), 1)
 
     @unittest.skipUnless(HAVE_YAML, PATTERN)
     def test_the_dispatcher_guard_does_not_read_comments(self):
@@ -6484,15 +6574,30 @@ class MainHealthNewestReportRule(unittest.TestCase):
 
     @unittest.skipUnless(HAVE_YAML, PATTERN)
     def test_a_step_that_stops_reading_the_newest_report_fails(self):
-        forms = check_workflows.BODY_WRITER_FORMS
         for name in self.STEPS:
             with self.subTest(step=name):
                 data = self.shipped()
                 step = self.step(data, name)
-                self.without(
-                    step,
-                    [form for form in forms if form in step["run"]],
+                self.without(step, check_workflows.BODY_WRITER_FORMS)
+                self.assertIn(
+                    f"the step {name!r} does not read the newest run",
+                    "\n".join(self.failures(data)),
                 )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_a_step_that_reads_the_body_and_comments_instead_fails(self):
+        for name in self.STEPS:
+            with self.subTest(step=name):
+                data = self.shipped()
+                step = self.step(data, name)
+                run = step["run"]
+                for body_form, last_form in (
+                    (check_workflows.BODY_WRITER, check_workflows.ISSUE_LAST_RUN),
+                    (check_workflows.BODY_WRITER_KEPT, check_workflows.ISSUE_LAST_RUN_KEPT),
+                ):
+                    if body_form in run:
+                        step["run"] = run.replace(body_form, last_form, 1)
+                        break
                 self.assertIn(
                     f"the step {name!r} does not read the newest run",
                     "\n".join(self.failures(data)),
@@ -6510,42 +6615,6 @@ class MainHealthNewestReportRule(unittest.TestCase):
                 )
 
     @unittest.skipUnless(HAVE_YAML, PATTERN)
-    def test_a_step_that_reads_issue_comments_without_paging_fails(self):
-        # The pass closer keeps the comments in `comments`; the other three keep them in
-        # `issue_comments`. Only the first name was dropped by a test, so a step that
-        # stopped paging under the second name was held by no test at all.
-        for name in self.STEPS[1:]:
-            with self.subTest(step=name):
-                data = self.shipped()
-                self.without(self.step(data, name), [check_workflows.ISSUE_COMMENTS_KEPT])
-                self.assertIn(
-                    f"the step {name!r} reads the issue's comments with a call that does "
-                    "not page them",
-                    "\n".join(self.failures(data)),
-                )
-
-    @unittest.skipUnless(HAVE_YAML, PATTERN)
-    def test_a_step_that_reads_other_authors_issue_comments_fails(self):
-        # The three steps that compose a body of their own keep the comments in
-        # `issue_comments`. Replacing its filtered call with the unfiltered one lets a
-        # participant's comment steer the close, and the rule must name each step.
-        for name in self.STEPS[1:]:
-            with self.subTest(step=name):
-                data = self.shipped()
-                step = self.step(data, name)
-                before = step["run"]
-                step["run"] = before.replace(
-                    check_workflows.ISSUE_COMMENTS_KEPT,
-                    check_workflows.ISSUE_COMMENTS_UNFILTERED_KEPT,
-                )
-                self.assertNotEqual(step["run"], before)
-                self.assertIn(
-                    f"the step {name!r} reads comments from accounts other than "
-                    "`github-actions[bot]`",
-                    "\n".join(self.failures(data)),
-                )
-
-    @unittest.skipUnless(HAVE_YAML, PATTERN)
     def test_a_step_that_closes_without_comparing_fails(self):
         for name in self.STEPS:
             with self.subTest(step=name):
@@ -6553,6 +6622,94 @@ class MainHealthNewestReportRule(unittest.TestCase):
                 self.without(self.step(data, name), [check_workflows.ISSUE_NEWER_REPORT])
                 self.assertIn(
                     f"the step {name!r} closes the issue without comparing that run",
+                    "\n".join(self.failures(data)),
+                )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_each_close_path_reads_its_issue_independently(self):
+        for name in self.STEPS:
+            data = self.shipped()
+            lines = self.step(data, name)["run"].splitlines()
+            close_lines = [
+                index
+                for index, line in enumerate(lines)
+                if "gh issue close" in line and not line.lstrip().startswith("#")
+            ]
+            self.assertTrue(close_lines, name)
+            for close_index in close_lines:
+                with self.subTest(step=name, close=close_index):
+                    check_workflows.problems.clear()
+                    data = self.shipped()
+                    step = self.step(data, name)
+                    lines = step["run"].splitlines()
+                    earlier = [
+                        index
+                        for index in range(close_index)
+                        if 'read_runs "$number"' in lines[index]
+                    ]
+                    self.assertTrue(earlier, name)
+                    step["run"] = "\n".join(
+                        line for index, line in enumerate(lines) if index != earlier[-1]
+                    )
+                    self.assertIn(
+                        f"the step {name!r} closes an issue without reading its report "
+                        "after the lookup",
+                        "\n".join(self.failures(data)),
+                    )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_a_close_after_the_newer_guard_fails(self):
+        data = self.shipped()
+        step = self.step(data, self.STEPS[0])
+        close = '    gh issue close "$number" --comment "$comment"\n'
+        self.assertIn(close, step["run"])
+        run = step["run"].replace(close, "", 1)
+        guard_at = run.index(check_workflows.ISSUE_NEWER_REPORT)
+        fi = "\n  fi\n"
+        fi_at = run.index(fi, guard_at) + len(fi)
+        step["run"] = run[:fi_at] + close + run[fi_at:]
+        self.assertIn(
+            "outside the branch that keeps a newer report",
+            "\n".join(self.failures(data)),
+        )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_a_skipped_edit_in_an_edit_step_fails(self):
+        names = [
+            step.get("name")
+            for job in self.shipped()["jobs"].values()
+            for step in job.get("steps") or []
+            if any(
+                "gh issue edit" in line and not line.lstrip().startswith("#")
+                for line in str(step.get("run") or "").splitlines()
+            )
+        ]
+        self.assertTrue(names)
+        for name in names:
+            with self.subTest(step=name):
+                check_workflows.problems.clear()
+                data = self.shipped()
+                step = next(
+                    step
+                    for job in data["jobs"].values()
+                    for step in job.get("steps") or []
+                    if step.get("name") == name
+                )
+                lines = step["run"].splitlines()
+                at = next(
+                    index
+                    for index, line in enumerate(lines)
+                    if "gh issue edit" in line and not line.lstrip().startswith("#")
+                )
+                indent = lines[at][: len(lines[at]) - len(lines[at].lstrip())]
+                lines[at : at + 1] = [
+                    indent + 'if [ "$open" != "$list" ]; then',
+                    lines[at],
+                    indent + "fi",
+                ]
+                step["run"] = "\n".join(lines)
+                self.assertIn(
+                    "skips the body update when the findings match",
                     "\n".join(self.failures(data)),
                 )
 
@@ -11094,6 +11251,39 @@ class DispatcherIssueRule(unittest.TestCase):
                 "dispatcher-watch.log",
             )
         )
+
+    def test_quoted_diagnostics_mentioning_a_write_do_not_count(self):
+        for script in (
+            "printf '%s\\n' 'tee dispatcher-watch.log'",
+            "printf '%s\\n' '> dispatcher-watch.log'",
+            'printf "%s\\n" "tee dispatcher-watch.log"',
+            'printf "%s\\n" "> dispatcher-watch.log"',
+        ):
+            with self.subTest(script=script):
+                self.assertFalse(
+                    check_workflows.writes_path(script, "dispatcher-watch.log")
+                )
+
+    def test_quoted_real_writes_pass(self):
+        for script in (
+            'tee "dispatcher-watch.log"',
+            "printf '%s\\n' data > 'dispatcher-watch.log'",
+            'printf data 2> "dispatcher-watch.log"',
+        ):
+            with self.subTest(script=script):
+                self.assertTrue(
+                    check_workflows.writes_path(script, "dispatcher-watch.log")
+                )
+
+    def test_quoted_suffixed_writes_fail(self):
+        for script in (
+            'tee "dispatcher-watch.log".tmp',
+            "printf data > 'dispatcher-watch.log'.tmp",
+        ):
+            with self.subTest(script=script):
+                self.assertFalse(
+                    check_workflows.writes_path(script, "dispatcher-watch.log")
+                )
 
     def test_quoted_log_paths_pass(self):
         data = self.shipped()

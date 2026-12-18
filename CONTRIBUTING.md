@@ -595,8 +595,8 @@ back-to-back, and `Tools/check-workflows.py` holds both inputs, both staged line
 title choice and the cleanup in place.
 
 The pin, ruleset and verify-release audits hold the same second title, for the same reason
-in their own form: they comment a body onto the open issue rather than replacing it, and a
-drill reaches that reporter. With one title, a `simulate_failure` dispatch — or, on the
+in their own form: they replace the body of the open issue rather than commenting on it,
+and a drill reaches that reporter. With one title, a `simulate_failure` dispatch — or, on the
 ruleset audit, any of its four drills — while a finding was open added its canned reading to
 the thread that finding is repaired from, and a drill that ran with nothing open filed the
 finding's issue under drill text a later real failure then commented on. Each chooses
@@ -989,9 +989,10 @@ the body on every newer failure, even when the findings match: the body names th
 wrote it, and the closer reads that run id, so skipping the edit would leave an older run
 id in the body and let a delayed passing run close the issue over a newer failure.
 `Tools/check-workflows.py` names the form in each audit's `SCHEDULED_AUDITS` entry, holds
-each reporter to it and fails the other one, and rejects the specific comparison text
-fragments pinned as `ISSUE_FINDINGS_LINE` and `ISSUE_BODY_DIFFERS`, though an equivalent
-comparison written another way is not detected; none should drift into the other's way
+each reporter to it and fails the other one, and rejects a report whose body refresh sits
+inside an `if [ "$open" != "$<name>" ]; then` comparison guard such as the pinned
+`ISSUE_BODY_DIFFERS` line or the deadline and pull-request `$list` comparison, though an
+otherwise different comparison is not detected; none should drift into the other's way
 of writing without a test saying so.
 `Tools/test_check_main_health.py` pins the audit itself offline.
 
