@@ -814,22 +814,29 @@ jobs:
       # dispatch, and GitHub records no account on it. The Worker therefore sends the input
       # `dispatched_by: main-health-dispatch`, the top-level `run-name` appends
       # `[main-health-dispatch]` only for that value, and `Tools/check-dispatcher.py` counts
-      # only runs whose `display_title` carries the marker. A hand press leaves the input
-      # empty and never counts, however many times it is pressed; one marked dispatch inside
-      # the bound is a clear, because it says the Worker is asking for runs again.
+      # only runs whose `display_title` carries the marker. A hand press that leaves the
+      # input empty never counts, however many times it is pressed; one marked dispatch
+      # inside the bound is a clear, because it says the Worker is asking for runs again.
+      # A maintainer can type the marker into a manual dispatch, and the Worker uses a
+      # maintainer's fine-grained PAT, so the marker proves what was sent, not who sent
+      # it; a dedicated Worker identity is required before it can be treated as proof.
       # This read and the issue step below run after a failed audit too, and neither is
       # gated on `success()`: a red tip and a stopped timer are two faults, and the audit's
       # own issue names only the first. A run that finds both files both issues. A failed
       # audit never closes the dispatcher issue, so a late failing run cannot end a newer
       # stall finding; the close also reads the issue body and keeps it when a newer run
-      # id is named there.
+      # id is named there. A failed checkout leaves no reader script, so the read is
+      # skipped rather than adding a second failed step; the issue step then sees no log
+      # and keeps any open issue open.
       - name: Judge whether the dispatcher is still starting this workflow
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -o pipefail
-          python3 Tools/check-dispatcher.py 2>&1 | tee dispatcher-watch.log
+          if [ -f Tools/check-dispatcher.py ]; then
+            python3 Tools/check-dispatcher.py 2>&1 | tee dispatcher-watch.log
+          fi
 
       # The finding step's filing branch is the one a settled `main` never reaches, so it
       # carries a drill of its own: this stages the log that step reads. A dispatch-only

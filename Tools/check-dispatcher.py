@@ -20,9 +20,12 @@ GitHub records no account on it, so the runs alone cannot say who asked. The wor
 `run-name` marks a dispatch whose `dispatched_by` input is `main-health-dispatch`, which
 is the value the Worker sends; the Worker's runs carry the title
 `Main health [main-health-dispatch]`, and every other dispatch carries a title without
-it. Only runs with that title count here, so a maintainer press, a drill, or any number of
-presses cannot clear a finding. One marked dispatch inside the bound is a clear: the
-marker says the Worker started it, so the timer is asking for runs again. Before the
+it. Only runs with that title count here, so a hand press that leaves the input empty, a
+drill, or any number of such presses cannot clear a finding. A maintainer can type the
+marker into a manual dispatch, and the Worker uses a maintainer's fine-grained PAT, so the
+marker proves what was sent, not who sent it; a dedicated Worker identity is required
+before it can be treated as proof. One marked dispatch inside the bound is a clear: the
+marker says the Worker is asking for runs again. Before the
 first marked run exists, a recent unmarked dispatch leaves the answer unknown rather than
 reporting a stop: it could be an older Worker without the marker or a hand dispatch, and
 neither can establish the Worker's new history. Once a marked run exists, hand dispatches
@@ -139,8 +142,9 @@ def started_of(run):
 def from_worker(run):
     """Whether a run carries the run-name the Worker's dispatch input gives it.
 
-    A hand dispatch leaves the input empty and gets the plain title, so it never counts as
-    a Worker run however recently it started.
+    A hand dispatch that leaves the input empty gets the plain title, so it never counts as
+    a Worker run however recently it started. A maintainer can set the input by hand, so
+    this title is an attribution marker, not a cryptographic proof of origin.
     """
     return run.get("display_title") == WORKER_TITLE
 

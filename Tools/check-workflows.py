@@ -1786,7 +1786,14 @@ def close_path_problems(
         for match in re.finditer(re.escape(form), script)
     )
     if not lookup_positions:
-        # The lookup rule already reports a closer with no lookup at all.
+        if any(
+            ISSUE_CLOSE_COMMAND in line and not line.lstrip().startswith("#")
+            for line in script.splitlines()
+        ):
+            return [
+                "closes an issue without the pinned lookup, so its close path cannot be "
+                "checked"
+            ]
         return []
     problems = []
     offset = 0
@@ -1795,7 +1802,12 @@ def close_path_problems(
             at = offset + line.find(ISSUE_CLOSE_COMMAND)
             earlier = [p for p in lookup_positions if p < at]
             if not earlier:
-                if ISSUE_LIST_COMMAND not in script[:at]:
+                if ISSUE_LIST_COMMAND in script[:at]:
+                    problems.append(
+                        "closes an issue without the pinned lookup before it, so its close "
+                        "path cannot be checked"
+                    )
+                else:
                     problems.append(
                         "closes an issue before looking it up, so it can close an issue it never read"
                     )
@@ -1825,29 +1837,15 @@ def close_path_problems(
                         )
                     else:
                         path_start = enclosing_branch_start(script, guard_at)
-                        path_between = script[path_start:guard_at]
-                        read_runs = re.search(
-                            r'\bread_runs[ \t]+"\$number"', path_between
-                        )
-                        body = re.search(
-                            r'\b(?:body|issue_body)=\$\(gh issue view "\$number" --json body',
-                            path_between,
-                        )
+                        path_between = script[max(path_start, earlier[-1]) : guard_at]
+                        read_runs = executable_read_runs(path_between) > 0
+                        body = executable_body_read(path_between)
+                        reported = executable_assignment(path_between, "reported")
                         if any(form in BODY_WRITER_FORMS for form in writer_forms):
-                            inline = body is not None and any(
-                                carries(path_between, form) for form in writer_forms
-                            )
+                            inline = body and reported
                         else:
-                            comments = re.search(
-                                r'\b(?:comments|issue_comments)=\$\(gh api --paginate .*?'
-                                r'/issues/\$number/comments',
-                                path_between,
-                            )
-                            reported = (
-                                ISSUE_LAST_RUN in path_between
-                                or ISSUE_LAST_RUN_KEPT in path_between
-                            )
-                            inline = body is not None and comments is not None and reported
+                            comments = executable_comments_read(path_between)
+                            inline = body and comments and reported
                         if not (read_runs or inline):
                             problems.append(
                                 "closes an issue without reading its report after the lookup, so a newer "
@@ -2099,25 +2097,30 @@ def branch_tail(script, marker):
 
 
 def enclosing_branch_start(script, marker_at):
-    """Offset just after the innermost branch opener whose body holds `marker_at`."""
+    """Offset just after the innermost open branch opener whose body holds `marker_at`."""
     line_start = script.rfind("\n", 0, marker_at) + 1
-    line_end = script.find("\n", line_start)
-    marker_line = script[line_start : line_end if line_end >= 0 else len(script)]
-    marker_indent = len(marker_line) - len(marker_line.lstrip(" \t"))
+    lines = script[:line_start].splitlines(keepends=True)
+    if not lines:
+        return 0
+    stack = []
     offset = 0
-    found = None
-    for line in script[:line_start].splitlines(keepends=True):
-        stripped = line.lstrip(" \t")
-        if stripped and not stripped.startswith("#"):
-            indent = len(line) - len(stripped)
-            if indent < marker_indent:
-                text = stripped.rstrip()
-                if re.match(r"^(?:if|elif)\b.*\bthen$", text) or re.match(
-                    r"^else$", text
-                ):
-                    found = offset + len(line)
+    for line, masked, changes in zip(
+        lines, masked_lines(lines, "bash"), branch_depth_changes(lines)
+    ):
+        stripped = masked.lstrip(" \t")
+        indent = len(masked) - len(stripped)
+        text = stripped.rstrip()
+        if re.match(r"^(?:if|elif)\b.*\bthen$", text) or re.match(r"^else$", text):
+            if text.startswith("elif") or text.startswith("else"):
+                if stack and stack[-1][0] == indent:
+                    stack[-1] = (indent, offset + len(line))
+            else:
+                stack.append((indent, offset + len(line)))
+        for change in changes:
+            if change == -1 and stack:
+                stack.pop()
         offset += len(line)
-    return found if found is not None else 0
+    return stack[-1][1] if stack else 0
 
 
 def branch_tail_at(script, marker_at):
@@ -5260,6 +5263,20 @@ def check_dispatcher_issue(label, data, sources=None):
         )
     else:
         require_runs_after_failure(label, reader, "the read of the timer", non_dispatch)
+        reader_run = str(reader.get("run") or "")
+        guard_marker = "[ -f Tools/check-dispatcher.py ]"
+        guard_at = reader_run.find(guard_marker)
+        invocation = reader_runner.search(reader_run)
+        guarded = False
+        if guard_at >= 0 and invocation is not None and guard_at < invocation.start():
+            body = branch_body(reader_run[guard_at:], guard_marker)
+            guarded = body is not None and reader_runner.search(body) is not None
+        if not guarded:
+            fail(
+                f"{label}: the read of the timer does not check that "
+                "Tools/check-dispatcher.py exists before invoking Python, so a failed "
+                "checkout adds another failed step"
+            )
     drill = next(
         (
             step
@@ -5318,13 +5335,31 @@ def check_dispatcher_issue(label, data, sources=None):
                 "names is written by nothing and `gh` reads a name that is not there"
             )
     log_path = argument_value(block, "--log")
-    if log_path and reader is not None and not writes_path(str(reader.get("run") or ""), log_path):
+    def reader_command(command):
+        words = command_words(command)
+        if not words:
+            return False
+        base = words[0].rsplit("/", 1)[-1].lower()
+        return (
+            (base.startswith("python") or base in ("sh", "bash", "dash"))
+            and "Tools/check-dispatcher.py" in words
+        )
+
+    def drill_command(command):
+        words = command_words(command)
+        return bool(words) and words[0] in ("printf", "echo", "cat")
+
+    if log_path and reader is not None and not pipeline_writes_path(
+        str(reader.get("run") or ""), log_path, reader_command
+    ):
         fail(
             f"{label}: the read of the timer does not write its output to {log_path!r}, "
             "the log the issue step passes as --log, so the issue step reads a log "
             "nothing wrote and reports no timer"
         )
-    if log_path and drill is not None and not writes_path(str(drill.get("run") or ""), log_path):
+    if log_path and drill is not None and not pipeline_writes_path(
+        str(drill.get("run") or ""), log_path, drill_command
+    ):
         fail(
             f"{label}: the drill that stages a stopped timer does not write "
             f"{log_path!r}, the log the issue step passes as --log, so the drill "
@@ -5455,11 +5490,18 @@ def check_dispatcher_issue(label, data, sources=None):
             "outside the branch that keeps a newer report, so an older audit can close a "
             "newer stall finding"
         )
-    elif closes and reporter.count('read_runs "$number"') < closes:
-        fail(
-            f"{label}: the step that reports a stopped dispatcher closes an issue without "
-            "reading its body first, so it cannot see a newer stall finding"
-        )
+    elif closes:
+        for problem in close_path_problems(
+            reporter,
+            lookups=(issue_lookup_for("DISPATCH_ISSUE"),),
+            writer_forms=ISSUE_LAST_RUN_FORMS,
+        ):
+            if "without reading" in problem or "without the pinned lookup" in problem:
+                fail(
+                    f"{label}: the step that reports a stopped dispatcher closes an issue "
+                    "without reading its body first, so it cannot see a newer stall finding"
+                )
+                break
 
 
 def passes_argument(script, argument):
@@ -5630,23 +5672,228 @@ def command_word_starts(tokens):
         command_start = False
 
 
+def executable_read_runs(script):
+    """Count executable `read_runs "$number"` calls, ignoring comments and diagnostics."""
+    tokens = shell_tokens(script)
+    count = 0
+    for index, word in command_word_starts(tokens):
+        if word != "read_runs":
+            continue
+        following = index + 1
+        if following < len(tokens) and tokens[following] == ("word", "$number"):
+            count += 1
+    return count
+
+
+def executable_assignment(script, name):
+    """Whether `name=$(...)` runs, not only appears in a comment or diagnostic."""
+    tokens = shell_tokens(script)
+    command_start = True
+    for kind, value in tokens:
+        if kind == "op":
+            if value in (";", "&&", "||", "|", "&", "(", ")", "{", "}", "\n", "`"):
+                command_start = True
+            continue
+        if not command_start:
+            continue
+        if value in (
+            "if", "elif", "while", "until", "then", "else", "do", "!", "command",
+            "exec", "env", "sudo", "nohup",
+        ):
+            continue
+        if value == name + "=$":
+            return True
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", value):
+            continue
+        command_start = False
+    return False
+
+
+def substitution_words(tokens, index):
+    """Words inside the `$(...)` starting at `tokens[index]`, or None."""
+    if index + 1 >= len(tokens) or tokens[index + 1] != ("op", "("):
+        return None
+    words = []
+    depth = 0
+    for kind, value in tokens[index + 1 :]:
+        if kind == "op" and value == "(":
+            depth += 1
+            continue
+        if kind == "op" and value == ")":
+            depth -= 1
+            if depth == 0:
+                return words
+            continue
+        if kind == "word":
+            words.append(value)
+    return None
+
+
+def executable_body_read(script):
+    """Whether `body` or `issue_body` is filled from the issue body in code."""
+    tokens = shell_tokens(script)
+    for index, (kind, value) in enumerate(tokens):
+        if kind != "word" or value not in ("body=$", "issue_body=$"):
+            continue
+        words = substitution_words(tokens, index)
+        if words is None:
+            continue
+        if (
+            words[:3] == ["gh", "issue", "view"]
+            and "$number" in words
+            and "--json" in words
+            and "body" in words
+        ):
+            return True
+    return False
+
+
+def executable_comments_read(script):
+    """Whether `comments` or `issue_comments` is filled from paged bot comments."""
+    tokens = shell_tokens(script)
+    for index, (kind, value) in enumerate(tokens):
+        if kind != "word" or value not in ("comments=$", "issue_comments=$"):
+            continue
+        words = substitution_words(tokens, index)
+        if words is None:
+            continue
+        if (
+            words[:2] == ["gh", "api"]
+            and "--paginate" in words
+            and any("/issues/$number/comments" in word for word in words)
+        ):
+            return True
+    return False
+
+
 def runs_script_path(script, path):
     """Whether `script` executes `path` as a command or interpreter argument."""
     tokens = shell_tokens(script)
-    interpreters = {"python", "python3", "sh", "bash", "dash", "pwsh", "powershell"}
+    interpreters = {"sh", "bash", "dash", "pwsh", "powershell"}
     for index, word in command_word_starts(tokens):
         if word == path:
             return True
-        if word.rsplit("/", 1)[-1].lower() in interpreters:
-            following = index + 1
-            while following < len(tokens) and tokens[following][0] == "word":
-                argument = tokens[following][1]
-                if argument.startswith("-"):
+        base = word.rsplit("/", 1)[-1].lower()
+        if not base.startswith("python") and base not in interpreters:
+            continue
+        following = index + 1
+        while following < len(tokens) and tokens[following][0] == "word":
+            argument = tokens[following][1]
+            if argument == path:
+                return True
+            if not argument.startswith("-"):
+                break
+            if base.startswith("python"):
+                if argument in ("-c", "-m", "-V", "--version", "-h", "--help", "-"):
+                    return False
+                if argument in ("-W", "-X", "--check-hash-based-pycs"):
+                    following += 2
+                    continue
+                if argument.startswith(("-W", "-X")):
                     following += 1
                     continue
-                if argument == path:
-                    return True
-                break
+                if re.match(r"^-[A-Za-z]+$", argument) and any(
+                    flag in argument[1:] for flag in "cmVh"
+                ):
+                    return False
+                following += 1
+                continue
+            if base in ("sh", "bash", "dash"):
+                if argument in ("-c", "-s", "--version", "--help", "-"):
+                    return False
+                if argument in ("-o", "+o"):
+                    following += 2
+                    continue
+                following += 1
+                continue
+            lowered = argument.lower()
+            if lowered in ("-c", "-command", "-version", "-help", "-?"):
+                return False
+            if lowered == "-file":
+                following += 1
+                if following < len(tokens) and tokens[following][0] == "word":
+                    return tokens[following][1] == path
+                return False
+            following += 1
+        return False
+    return False
+
+
+def command_words(command):
+    """Words of one simple command, without leading shell keywords or assignments."""
+    words = []
+    for kind, value in command:
+        if kind != "word":
+            continue
+        if not words and (
+            value in (
+                "if", "elif", "while", "until", "then", "else", "do", "!", "command",
+                "exec", "env", "sudo", "nohup",
+            )
+            or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", value)
+        ):
+            continue
+        words.append(value)
+    return words
+
+
+def command_writes_path(command, path):
+    """Whether one simple command's tokens write to `path`."""
+    words = command_words(command)
+    if not words:
+        return False
+    for index, (kind, value) in enumerate(command):
+        if kind == "op" and value in (">", ">>", ">|", "&>"):
+            if (
+                index + 1 < len(command)
+                and command[index + 1][0] == "word"
+                and command[index + 1][1] == path
+            ):
+                return True
+    if words[0] == "tee":
+        following = 1
+        while following < len(words) and words[following].startswith("-"):
+            following += 1
+        if following < len(words) and words[following] == path:
+            return True
+    return False
+
+
+def pipeline_writes_path(script, path, matches_command):
+    """Whether a pipeline with a matching command writes to `path`."""
+    tokens = shell_tokens(script)
+    pipelines = []
+    pipeline = []
+    command = []
+
+    def end_command():
+        nonlocal command
+        if command:
+            pipeline.append(command)
+            command = []
+
+    def end_pipeline():
+        nonlocal pipeline
+        end_command()
+        if pipeline:
+            pipelines.append(pipeline)
+            pipeline = []
+
+    for kind, value in tokens:
+        if kind == "op":
+            if value == "|":
+                end_command()
+                continue
+            if value in (";", "&&", "||", "&", "\n", "(", ")", "{", "}", "`"):
+                end_pipeline()
+                continue
+        command.append((kind, value))
+    end_pipeline()
+    for pipeline in pipelines:
+        if any(matches_command(cmd) for cmd in pipeline) and any(
+            command_writes_path(cmd, path) for cmd in pipeline
+        ):
+            return True
     return False
 
 

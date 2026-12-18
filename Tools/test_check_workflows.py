@@ -552,6 +552,18 @@ DISPATCH_ISSUE='Audit issue'
             self.assertEqual(closed_uncovered.returncode, 0, closed_uncovered.stderr)
             self.assertIn("commented #2", closed_uncovered.stdout)
             self.assertIn("created alert", closed_uncovered.stdout)
+            self.assertEqual(
+                (pathlib.Path(directory) / "created-title").read_text(encoding="utf-8").strip(),
+                "Verify release: v1.2.3 failed verification",
+            )
+            follow_up = report(directory, "failure", linux="250", alert=False)
+            self.assertEqual(follow_up.returncode, 0, follow_up.stderr)
+            self.assertIn("commented #2", follow_up.stdout)
+            self.assertNotIn("created alert", follow_up.stdout)
+            self.assertEqual(
+                (pathlib.Path(directory) / "listed-title").read_text(encoding="utf-8").strip(),
+                "Verify release: v1.2.3 failed verification",
+            )
 
         with tempfile.TemporaryDirectory() as directory:
             first = report(directory, alert=False, fail_journal_patch=True)
@@ -5217,6 +5229,35 @@ class ScheduledAuditRule:
             [],
         )
 
+    def test_interpreter_flags_that_do_not_run_the_script_fail(self):
+        path = self.AUDIT["script"]
+        for run in (
+            f"python3 --version {path}",
+            f"python3 -V {path}",
+            f"python3 -c 'print(1)' {path}",
+            f"python3 -m module {path}",
+            f"python3 -h {path}",
+            f"python3 --help {path}",
+            f"python3 - {path}",
+            f"sh -c 'echo' {path}",
+            f"bash -s {path}",
+            f"pwsh -Command 'echo' {path}",
+        ):
+            with self.subTest(run=run):
+                self.assertFalse(check_workflows.runs_script_path(run, path))
+
+    def test_interpreter_flags_that_keep_running_the_script_pass(self):
+        path = self.AUDIT["script"]
+        for run in (
+            f"python3 -u -B {path}",
+            f"python3 -W ignore {path}",
+            f"python3 -X utf8 {path}",
+            f"bash -o pipefail {path}",
+            f"pwsh -NoProfile -File {path}",
+        ):
+            with self.subTest(run=run):
+                self.assertTrue(check_workflows.runs_script_path(run, path))
+
     def test_a_dropped_issue_step_fails(self):
         self.assert_fails(
             self.workflow(env=self.token(), reporter=False),
@@ -6674,6 +6715,78 @@ class MainHealthNewestReportRule(unittest.TestCase):
         )
 
     @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_a_commented_out_read_runs_call_fails(self):
+        data = self.shipped()
+        step = self.step(data, self.STEPS[0])
+        lines = step["run"].splitlines()
+        for index, line in enumerate(lines):
+            if 'read_runs "$number"' in line:
+                lines[index] = line.replace('read_runs "$number"', '# read_runs "$number"')
+                break
+        step["run"] = "\n".join(lines)
+        self.assertIn(
+            "closes an issue without reading its report after the lookup",
+            "\n".join(self.failures(data)),
+        )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_a_commented_out_inline_body_read_fails(self):
+        script = (
+            "          " + check_workflows.ISSUE_LOOKUP + "\n"
+            '          if [ -n "$number" ]; then\n'
+            '            # body=$(gh issue view "$number" --json body --jq \'.body\')\n'
+            "            reported=$(printf '%s\\n' \"$body\" | head -1 | grep -oE "
+            "'on run https?://[^ ]*actions/runs/[0-9]+' | grep -o 'actions/runs/[0-9]*' "
+            "| awk -F/ '{print $NF}' || true)\n"
+            "            " + check_workflows.ISSUE_NEWER_REPORT + "\n"
+            "              echo keep\n"
+            "            else\n"
+            '              gh issue close "$number"\n'
+            "            fi\n"
+            "          fi\n"
+        )
+        problems = check_workflows.close_path_problems(
+            script, writer_forms=check_workflows.BODY_WRITER_FORMS
+        )
+        self.assertTrue(any("without reading" in problem for problem in problems), problems)
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_a_closed_sibling_read_does_not_satisfy_the_close_path(self):
+        script = (
+            "          " + check_workflows.ISSUE_LOOKUP + "\n"
+            "          if true; then\n"
+            '            read_runs "$number"\n'
+            "          fi\n"
+            "          case $action in\n"
+            "            close)\n"
+            '              if [ -n "$number" ]; then\n'
+            "                " + check_workflows.ISSUE_NEWER_REPORT + "\n"
+            "                  echo keep\n"
+            "                else\n"
+            '                  gh issue close "$number"\n'
+            "                fi\n"
+            "              fi\n"
+            "              ;;\n"
+            "          esac\n"
+        )
+        problems = check_workflows.close_path_problems(script)
+        self.assertTrue(any("without reading" in problem for problem in problems), problems)
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_a_column_zero_guard_does_not_search_before_the_lookup(self):
+        script = (
+            'read_runs "$number"\n'
+            + check_workflows.ISSUE_LOOKUP + "\n"
+            + check_workflows.ISSUE_NEWER_REPORT + "\n"
+            "  echo keep\n"
+            "else\n"
+            '  gh issue close "$number"\n'
+            "fi\n"
+        )
+        problems = check_workflows.close_path_problems(script)
+        self.assertTrue(any("without reading" in problem for problem in problems), problems)
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
     def test_a_skipped_edit_in_an_edit_step_fails(self):
         names = [
             step.get("name")
@@ -7933,8 +8046,46 @@ class DeadlineEscalationRule(unittest.TestCase):
         step = self.escalator(data)
         step["run"] = step["run"].replace("--limit 1000", "--limit 30")
         problems = self.failures(data)
-        self.assertEqual(len(problems), 1, problems)
-        self.assertIn("--limit 1000", problems[0])
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("--limit 1000", "\n".join(problems))
+        self.assertIn("without the pinned lookup", "\n".join(problems))
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_respelled_lookup_cannot_hide_a_close_outside_the_guard(self):
+        data = self.shipped()
+        step = self.escalator(data)
+        step["run"] = step["run"].replace(
+            "--state open --limit 1000", "--limit 1000 --state open", 1
+        )
+        lines = step["run"].splitlines()
+        close_at = next(
+            index for index, line in enumerate(lines) if "gh issue close" in line
+        )
+        close_line = lines.pop(close_at)
+        lines.insert(close_at + 1, close_line)
+        step["run"] = "\n".join(lines)
+        problems = self.failures(data)
+        self.assertIn("closes an issue without the pinned lookup", "\n".join(problems))
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_commented_out_read_runs_call_fails(self):
+        data = self.shipped()
+        step = self.escalator(data)
+        lines = step["run"].splitlines()
+        close_at = next(
+            index for index, line in enumerate(lines) if "gh issue close" in line
+        )
+        for index in range(close_at - 1, -1, -1):
+            if 'read_runs "$number"' in lines[index]:
+                lines[index] = lines[index].replace(
+                    'read_runs "$number"', '# read_runs "$number"'
+                )
+                break
+        step["run"] = "\n".join(lines)
+        self.assertIn(
+            "closes an issue without reading its report after the lookup",
+            "\n".join(self.failures(data)),
+        )
 
     @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
     def test_a_lookup_for_another_author_fails(self):
@@ -7944,8 +8095,9 @@ class DeadlineEscalationRule(unittest.TestCase):
             "app/github-actions", "some-other-user", 1
         )
         problems = self.failures(data)
-        self.assertEqual(len(problems), 1, problems)
-        self.assertIn("name the author", problems[0])
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("name the author", "\n".join(problems))
+        self.assertIn("without the pinned lookup before it", "\n".join(problems))
 
     @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
     def test_a_step_without_a_token_fails(self):
@@ -8017,8 +8169,9 @@ class PullRequestBodyRule(unittest.TestCase):
             "app/github-actions", "some-other-user", 1
         )
         problems = self.failures(data)
-        self.assertEqual(len(problems), 1, problems)
-        self.assertIn("name the author", problems[0])
+        self.assertEqual(len(problems), 3, problems)
+        self.assertIn("name the author", "\n".join(problems))
+        self.assertIn("without the pinned lookup before it", "\n".join(problems))
 
 
 class CloserClaimRule(unittest.TestCase):
@@ -11159,10 +11312,72 @@ class DispatcherIssueRule(unittest.TestCase):
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("does not write its output to 'dispatcher-watch.log'", problems[0])
 
+    def test_a_reader_with_an_unrelated_write_to_the_log_fails(self):
+        data = self.shipped()
+        step = next(
+            step
+            for job in data["jobs"].values()
+            for step in job.get("steps") or []
+            if "Tools/check-dispatcher.py" in str(step.get("run") or "")
+        )
+        step["run"] = step["run"].replace(
+            "tee dispatcher-watch.log",
+            "tee timer.log; : > dispatcher-watch.log",
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not write its output to 'dispatcher-watch.log'", problems[0])
+
+    def test_a_reader_without_the_script_guard_fails(self):
+        data = self.shipped()
+        step = next(
+            step
+            for job in data["jobs"].values()
+            for step in job.get("steps") or []
+            if "Tools/check-dispatcher.py" in str(step.get("run") or "")
+        )
+        step["run"] = (
+            "set -o pipefail\n"
+            "python3 Tools/check-dispatcher.py 2>&1 | tee dispatcher-watch.log"
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not check that Tools/check-dispatcher.py exists", problems[0])
+
+    def test_a_reader_guard_after_the_invocation_fails(self):
+        data = self.shipped()
+        step = next(
+            step
+            for job in data["jobs"].values()
+            for step in job.get("steps") or []
+            if "Tools/check-dispatcher.py" in str(step.get("run") or "")
+        )
+        step["run"] = (
+            "set -o pipefail\n"
+            "python3 Tools/check-dispatcher.py 2>&1 | tee dispatcher-watch.log\n"
+            "if [ -f Tools/check-dispatcher.py ]; then\n"
+            "  true\n"
+            "fi"
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not check that Tools/check-dispatcher.py exists", problems[0])
+
     def test_a_drill_writing_another_log_path_fails(self):
         data = self.shipped()
         step = self.drill(data)
         step["run"] = step["run"].replace("> dispatcher-watch.log", "> timer.log")
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not write 'dispatcher-watch.log'", problems[0])
+
+    def test_a_drill_with_an_unrelated_write_to_the_log_fails(self):
+        data = self.shipped()
+        step = self.drill(data)
+        step["run"] = step["run"].replace(
+            "> dispatcher-watch.log",
+            "> timer.log; : > dispatcher-watch.log",
+        )
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("does not write 'dispatcher-watch.log'", problems[0])
@@ -11377,8 +11592,9 @@ class DispatcherIssueRule(unittest.TestCase):
             "app/github-actions", "some-other-user", 1
         )
         problems = self.failures(data)
-        self.assertEqual(len(problems), 1, problems)
-        self.assertIn("name the author", problems[0])
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("name the author", "\n".join(problems))
+        self.assertIn("without reading its body first", "\n".join(problems))
 
     def test_a_step_that_does_not_run_the_script_fails(self):
         data = self.shipped()
@@ -11575,6 +11791,24 @@ class DispatcherIssueRule(unittest.TestCase):
         data = self.shipped()
         step = self.step(data)
         step["run"] = step["run"].replace('read_runs "$number"', "")
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("without reading its body first", problems[0])
+
+    def test_a_commented_out_read_runs_call_in_a_close_branch_fails(self):
+        data = self.shipped()
+        step = self.step(data)
+        lines = step["run"].splitlines()
+        close_at = next(
+            index for index, line in enumerate(lines) if line.strip() == "close)"
+        )
+        for index in range(close_at + 1, len(lines)):
+            if 'read_runs "$number"' in lines[index]:
+                lines[index] = lines[index].replace(
+                    'read_runs "$number"', '# read_runs "$number"'
+                )
+                break
+        step["run"] = "\n".join(lines)
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("without reading its body first", problems[0])
