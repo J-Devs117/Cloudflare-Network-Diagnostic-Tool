@@ -97,6 +97,47 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `Tools/test_request_line.py` pins a line of exactly the cap, one byte past it, and a
   multi-byte line whose byte count is past the cap while its character count is not, on
   both servers. The performance guide no longer says there is no cap.
+- `Tools/check-dispatcher.py`'s `stalled: ` line now takes the secret's name from
+  `infra/main-health-dispatch/src/index.js` instead of holding a copy of its own, so the
+  command it gives a reader cannot name a secret the Worker no longer reads. The copy was
+  the one an instruction is worst to get wrong: it prints exactly when a missing secret is
+  the fault. `Tools/test_check_dispatcher.py` holds the tool's source to that — it fails if
+  the name is written inside the tool again — and a code file built to read another name
+  moves the line with it.
+- `infra/main-health-dispatch/README.md` now names the account that holds the Worker as
+  fact, with its id and a link to that Worker's settings page, where step 1 carried a
+  `**[unconfirmed: …]**` marker before: nothing in the tree tied the id to this script, so
+  the step asked the reader to check the address bar. A read of the Workers API on
+  2026-12-13 answered with that account and `main-health-dispatch`, and no script of that
+  name sits in another account this login can see. The link opens the page the next four
+  steps reach by hand, under the account a multi-account login has to pick first.
+- `Tools/check-worker-account.py` fails when the account id in
+  `infra/main-health-dispatch/wrangler.toml` and any id the dispatch Worker's README names
+  part ways, and when the file pins none, since a copy edited on one side only leaves a
+  deploy, a link and a reader on different accounts with nothing saying so.
+  `Tools/test_check_worker_account.py` holds the rule to the tree as it is and to seven
+  trees that drift, including the value's two spellings, a key indented under a table and
+  a run of hex one character too long. `Tools/run-tests.py` discovers both by name.
+- `Tools/check-worker-secret.py` fails when the secret
+  `infra/main-health-dispatch/src/index.js` reads from `env` and the name the dispatch
+  Worker's README gives part ways, in the prose, in either `wrangler secret put` command,
+  or in the error line it quotes; that line is derived from the code's own `throw`, so a
+  reworded message fails there too. A rename on one side leaves every cron logging a name
+  the README never mentions, with its only record in Workers Logs.
+  `Tools/test_check_worker_secret.py` holds the rule to the tree as it is and to the trees
+  that drift, and `Tools/run-tests.py` discovers both by name. The two hand-written copies
+  of the name in `docs/Workers-Builds.md` and its `.artifact.md` twin are held to the same
+  binding in the paragraphs that name the Worker, and each note must name it there, so a
+  rename in the Worker cannot leave them stale; another placeholder such as Part G's
+  `API_TOKEN` sits in a paragraph that names no Worker and is left alone. The tests pin a
+  stale doc line, one stale copy among two, a doc with no name at all, an unrelated
+  credential beside a passing note and the real notes passing.
+- `infra/main-health-dispatch/wrangler.toml` now pins `account_id` to the account that
+  holds the Worker, so `npx wrangler deploy`, `npx wrangler secret put` and `npx wrangler
+  tail` reach it whatever account `wrangler login` picked, and a login with no access to
+  that account fails instead of writing to another one. The README's fallback steps drop
+  the paragraph that said the file sets no `account_id` and told a reader to compare
+  `npx wrangler whoami` or export `CLOUDFLARE_ACCOUNT_ID`.
 - Every audit's issue lookup now takes the author as well as the title: the pinned
   `ISSUE_LOOKUP` reads `--json number,title,author` and keeps the issue that
   `github-actions[bot]` filed, so an issue a participant files under an audit's title is
@@ -128,6 +169,16 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `Tools/test_check_workflows.py` pins all five declarations, gives its shared closer
   fixture the same three lines, and drops each of the four main-health steps' three lines
   in turn, which is 6 new cases beside the 4 that cover the rule itself.
+- Every audit closer now reads only issue comments written by `github-actions[bot]`, so a
+  participant with comment access can no longer add a run link that keeps a resolved
+  issue open or hides a genuine newer report. `ISSUE_COMMENTS` and
+  `ISSUE_COMMENTS_KEPT` pin the filtered comment read, and run ids longer than 18 digits
+  are ignored, so an oversized number in a link cannot become the newest report.
+  `Tools/check-workflows.py` now requires the only `/comments` line in a closer to be
+  the filtered pinned line, and `Tools/test_check_workflows.py` covers a second
+  unfiltered read, a commented-out filter beside one, the `issue_comments` variant, the
+  old unbounded read and the 18/19-digit boundary beside a newer run. `CONTRIBUTING.md`
+  describes the trusted comment read and the 18-digit cap.
 - `Tools/check-workflows.py` now holds a `body_compare` reporter's write inside the
   comparison: `gh issue edit` has to sit in the branch `if [ "$open" != "$findings" ]`
   opens, not only somewhere in the step, because a step can keep the comparison, leave its

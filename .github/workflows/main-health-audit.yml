@@ -453,7 +453,7 @@ jobs:
           read_runs() {
             body=$(gh issue view "$1" --json body --jq '.body')
             comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
-            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, "", n); if (n != "" && length(n) <= 18) print n}' | sort -n | tail -1 || true)
           }
           # A staged deadline log judged nothing either, so this step closes nothing at all:
           # the real audit issue and the deadline issue both stay as they are, and the next
@@ -557,7 +557,7 @@ jobs:
           read_runs() {
             issue_body=$(gh issue view "$1" --json body --jq '.body')
             issue_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
-            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, "", n); if (n != "" && length(n) <= 18) print n}' | sort -n | tail -1 || true)
           }
           escalated=$(grep '^escalate: ' main-health.log || true)
           # A walk that stopped short has not dated a streak past the deadline it stopped
@@ -693,7 +693,7 @@ jobs:
           read_runs() {
             issue_body=$(gh issue view "$1" --json body --jq '.body')
             issue_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
-            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, "", n); if (n != "" && length(n) <= 18) print n}' | sort -n | tail -1 || true)
           }
           stalled=$(grep '^stalled: ' pr-runs.log || true)
           state=$(sed -n 's/^state: \([a-z]*\).*/\1/p' pr-runs.log | head -1)
@@ -774,9 +774,10 @@ jobs:
       # Cloudflare Worker outside this repository, so a timer that stops leaves nothing in
       # this tree to read: this workflow's own cron keeps judging the tip of `main`, and
       # `Tools/check-audit-runs.py` keeps reading its last success, which that cron still
-      # refreshes. On 2026-12-12 the Worker's `GITHUB_DISPATCH_TOKEN` was never set, so
-      # every cron threw that error into Workers Logs and started no run, and nothing here
-      # said so. A run the dispatcher started is its own proof that the timer works, so
+      # refreshes. On 2026-12-12 the secret `infra/main-health-dispatch/src/index.js`
+      # reads was never set, so every cron threw that error into Workers Logs and started
+      # no run, and nothing here said so. A run the dispatcher started is its own proof
+      # that the timer works, so
       # this asks the API only on a run it did not start, and `Tools/check-dispatcher.py`
       # prints `stalled: ` when the newest dispatch is older than three hours — twelve
       # slots of its fifteen minutes — and `state: ` for whether this run could judge.
@@ -835,7 +836,7 @@ jobs:
           read_runs() {
             issue_body=$(gh issue view "$1" --json body --jq '.body')
             issue_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
-            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, "", n); if (n != "" && length(n) <= 18) print n}' | sort -n | tail -1 || true)
           }
           plan=$(sh Tools/dispatcher-issue.sh \
             --log dispatcher-watch.log \

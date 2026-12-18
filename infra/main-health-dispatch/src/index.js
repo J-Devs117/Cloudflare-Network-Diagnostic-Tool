@@ -11,8 +11,8 @@
 // and the throw is the line `wrangler tail` shows.
 //
 // The token is a fine-grained personal access token with `Actions: write` on the one
-// repository, read from the secret `GITHUB_DISPATCH_TOKEN`. Nothing here writes to the
-// repository itself.
+// repository, read from the one secret `dispatch` reads from `env`. Nothing here writes
+// to the repository itself.
 
 const OWNER = "hyrated117";
 const REPO = "Cloudflare-Network-Diagnostic-Tool";

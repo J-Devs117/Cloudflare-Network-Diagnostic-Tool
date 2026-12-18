@@ -6,10 +6,12 @@ with `workflow_dispatch` every fifteen minutes, because GitHub's own `schedule` 
 produces two runs a day rather than ninety-six. That timer lives outside GitHub, so a
 timer that stops leaves nothing in this tree: the audit's quarter-hourly `schedule` stays
 declared as the fallback, and `Tools/check-audit-runs.py` keeps reading the audit's last
-success, which the fallback still refreshes. A Worker whose `GITHUB_DISPATCH_TOKEN` is
-missing throws once per cron and answers nothing to the API, so the only place that fault
+success, which the fallback still refreshes. A Worker whose dispatch secret is missing
+throws once per cron and answers nothing to the API, so the only place that fault
 was recorded was its own Workers Logs — a row nobody reads, on a dashboard in a second
-Cloudflare account.
+Cloudflare account. The stalled line names that secret by reading
+`infra/main-health-dispatch/src/index.js`, so the instruction it gives cannot name a secret
+the Worker no longer reads.
 
 So this asks the Actions API the one question that fault changes: when did a
 `workflow_dispatch` run of `main-health-audit.yml` on `main` last begin? The Worker's
@@ -44,11 +46,13 @@ Usage:
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+from pathlib import Path
 
 # The repository the Worker dispatches into. Named rather than read from the context,
 # because the same default is what a reader runs by hand.
@@ -72,6 +76,17 @@ MIN_DISPATCHES = 2
 PAGE = 20
 # The shape GitHub writes both timestamps in.
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
+# The Worker's own code, which is where the secret's name is read: the stalled line tells a
+# reader what to type, and a name written here would be a second copy that a rename in the
+# Worker leaves behind.
+CODE_NAME = "infra/main-health-dispatch/src/index.js"
+CODE = Path(__file__).resolve().parent.parent / CODE_NAME
+# The binding the Worker reads: `env.NAME`. Only the first is taken, since one Worker here
+# has one secret to set.
+BINDING = re.compile(r"\benv\.([A-Za-z_$][\w$]*)")
+# What `verdict(binding=...)` is given when the name is to be read from the code, so that a
+# `None` it is handed can mean a code that names no secret.
+FROM_CODE = object()
 # Where the runner shows a file of Markdown on the run's own page: the log is read by
 # whoever finds the run, this is the half that outlives it.
 STEP_SUMMARY = "GITHUB_STEP_SUMMARY"
@@ -79,6 +94,16 @@ STEP_SUMMARY = "GITHUB_STEP_SUMMARY"
 # no more than that: the next cron is an hour away, which is the retry that matters.
 TRIES = 3
 PAUSE = 2.0
+
+
+def binding_name(code=CODE):
+    """The secret the Worker reads, or None when its code names none this can read."""
+    try:
+        text = code.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    found = BINDING.search(text)
+    return found.group(1) if found else None
 
 
 def stamp_of(value):
@@ -162,14 +187,15 @@ def runs_of(body):
     return [run for run in runs if isinstance(run, dict)]
 
 
-def verdict(runs, now, bound_hours):
+def verdict(runs, now, bound_hours, binding=FROM_CODE):
     """(state, line) for the dispatches read: True clears, False files, None judges nothing.
 
     The bound is exclusive — a dispatch exactly `bound_hours` old still counts — so the
     first age that fails is the one a test can pin from both sides. A clear also needs
     two dispatches inside the bound, because one is what a press or a drill leaves and the
     runs carry no account to tell that press from the timer. `None` is a run that judged
-    neither way: it files nothing and closes nothing.
+    neither way: it files nothing and closes nothing. `binding` is the name the stalled line
+    gives: the default reads it from the Worker's code, and None is a code that names none.
     """
     if not runs:
         return False, (
@@ -186,18 +212,32 @@ def verdict(runs, now, bound_hours):
     age = (now - moment).total_seconds() / 3600.0
     at = moment.strftime(STAMP)
     if age > bound_hours:
+        name = binding_name() if binding is FROM_CODE else binding
+        if name:
+            setting = (
+                f"then set the secret with `npx wrangler secret put {name}`, the name "
+                f"{CODE_NAME} reads (infra/main-health-dispatch/README.md names both "
+                "ways)"
+            )
+        else:
+            setting = (
+                f"then set the secret to the name {CODE_NAME} gives it, which this check "
+                "cannot read (infra/main-health-dispatch/README.md names both ways)"
+            )
         return False, (
             f"main-health-dispatch has not started {WORKFLOW} on {BRANCH} for {age:.1f}h: "
             f"the newest {EVENT} run of it there began at {at}, more than the "
             f"{bound_hours:g}h bound. A Worker whose secret is missing throws once per "
-            "cron and answers nothing, and that line is only in its Workers Logs: run "
-            "`npx wrangler tail main-health-dispatch`, or read Workers & Pages, that "
-            "Worker, then Logs, and set the secret with `npx wrangler secret put "
-            "GITHUB_DISPATCH_TOKEN` (infra/main-health-dispatch/README.md names both "
-            "ways). The audit's own cron still judges main, so nothing here is unjudged; "
-            "the quarter-hour timer is what stopped. One press of **Run workflow** also "
-            "leaves a dispatch here, so this line can be a press that arrived long before "
-            "the timer did, and that press hides the stop until it is older than the bound"
+            "cron and answers nothing, and the binding the live Worker reads is in its "
+            "Workers Logs: run `npx wrangler tail main-health-dispatch`, or read "
+            "Workers & Pages, that Worker, then Logs. Read the failing error line and "
+            "confirm the binding the live Worker reads before you write a secret, "
+            "especially after a rename or rollback; "
+            f"{setting}. The audit's own cron still judges main, so "
+            "nothing here is unjudged; the quarter-hour timer is what stopped. One press "
+            "of **Run workflow** also leaves a dispatch here, so this line can be a press "
+            "that arrived long before the timer did, and that press hides the stop until "
+            "it is older than the bound"
         )
     inside = 0
     for run in runs:

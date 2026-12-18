@@ -879,9 +879,9 @@ DRILL_PASS_CLAIM = "A run that passes closes this issue."
 # Every step that closes an issue therefore reads the newest run the issue's body and the
 # comments `github-actions[bot]` wrote, and closes only when that run is not newer than its
 # own — main-health's four closing steps as well as each audit's pass closer. `unread` is
-# what goes wrong without the read, `unauthored` without limiting comments to the bot,
-# `uncompared` without an id to compare against, and `unguarded` without the comparison
-# itself.
+# what goes wrong without the read, `unpaged` when the comments read is not paged,
+# `unauthored` without limiting comments to the bot, `uncompared` without an id to compare
+# against, and `unguarded` without the comparison itself.
 NEWEST_RUN = {
     "unread": (
         "does not read the newest run the issue's body and comments name, so it cannot "
@@ -1514,9 +1514,14 @@ ISSUE_LOOKUP = (
 # already checks the issue author, but a participant can comment on that issue, and a run
 # link in their comment must not steer the close. The read and the guard it feeds are
 # pinned whole, because a closer that dropped either would close a report it never read.
+# Run ids longer than 18 digits are ignored, so an oversized number in a link cannot
+# become the newest report. A closer may have exactly one `/comments` line, and it must
+# be the pinned filtered read, so a second unfiltered read or a commented-out filter
+# cannot hide an unfiltered read beside it.
 ISSUE_LAST_RUN = (
     "reported=$(printf '%s\\n%s\\n' \"$body\" \"$comments\" | grep -o "
-    "'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)"
+    "'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, \"\", n); "
+    "if (n != \"\" && length(n) <= 18) print n}' | sort -n | tail -1 || true)"
 )
 # The same read for a step that writes a body of its own: main-health's deadline,
 # pull-request and dispatcher steps compose the text they file in `$body`, so their read
@@ -1524,7 +1529,8 @@ ISSUE_LAST_RUN = (
 # One read or the other, never neither: both name the newest run the same way.
 ISSUE_LAST_RUN_KEPT = (
     "reported=$(printf '%s\\n%s\\n' \"$issue_body\" \"$issue_comments\" | grep -o "
-    "'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)"
+    "'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, \"\", n); "
+    "if (n != \"\" && length(n) <= 18) print n}' | sort -n | tail -1 || true)"
 )
 ISSUE_LAST_RUN_FORMS = (ISSUE_LAST_RUN, ISSUE_LAST_RUN_KEPT)
 # The comments read that feeds it, pinned whole as well. `gh issue view --json comments`
@@ -1625,6 +1631,22 @@ def newest_run_problems(script, newest, who):
         problems.append(f"{who} {newest['unpaged']}")
     if authored_missing:
         problems.append(f"{who} {newest['unauthored']}")
+    elif reads:
+        read_form = next(
+            (form for form in ISSUE_LAST_RUN_FORMS if carries(script, form)), None
+        )
+        expected = (
+            ISSUE_COMMENTS if read_form == ISSUE_LAST_RUN else ISSUE_COMMENTS_KEPT
+        )
+        fetches = [
+            line.strip() for line in script.splitlines() if "/comments" in line
+        ]
+        if fetches != [expected]:
+            problems.append(
+                f"{who} {newest['unauthored']} — its comment read must be exactly "
+                "one `/comments` line, the pinned filtered line, and its script "
+                f"has {len(fetches)} such line(s)"
+            )
     for forms, key in NEWEST_RUN_PINS:
         if not any(carries(script, form) for form in forms):
             problems.append(f"{who} {newest[key]}")
