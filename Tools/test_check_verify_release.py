@@ -21,7 +21,8 @@ passing — without a `Validate` run saying so:
 - `--max-releases` limits which releases are judged, newest first, so an older unverified
   release past the limit is neither judged nor failed;
 - releases and runs are read page by page, so a green run on the second page of runs
-  verifies the release rather than reading as missing;
+  verifies the release rather than reading as missing, and a runs list still full at the
+  page limit is not judged rather than reported as having no run for the tag;
 - a release with no readable `published_at`, a release with no tag, and an answer with no
   run list are not judged and not silently skipped;
 - a refusal fails the audit with the reason instead of a traceback, a rate-limited 403 is
@@ -711,6 +712,23 @@ class Pages(Audit, unittest.TestCase):
 
         self.assertEqual(0, status, err)
         self.assertIn("ok release v0.9.0", out)
+
+    def test_a_run_history_full_at_the_page_limit_is_not_judged(self):
+        # The tag filter runs in this script, so a full last page does not prove that no
+        # run for the tag exists past it: the read fails closed instead of saying none ran.
+        filler = runs(
+            *[run(LATER, "failure", number=1000 + index) for index in range(verify.PAGE_SIZE)]
+        )
+        answers = [("/releases", releases(release()))]
+        answers += [
+            (f"page={page}", filler)
+            for page in range(verify.MAX_PAGES, 0, -1)
+        ]
+        status, out, err, _server = self.report(answers)
+
+        self.assertEqual(1, status, out)
+        self.assertIn("which is the page limit", err)
+        self.assertEqual("", out)
 
 
 class Unreadable(Audit, unittest.TestCase):

@@ -417,6 +417,25 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- `Tools/check-workflows.py` now rejects an explicit `concurrency.queue: null` alongside
+  values other than `single` or `max`, so the actionlint suppression for the newer key
+  cannot hide an invalid value; `Tools/test_check_workflows.py` pins the null case.
+- `.github/workflows/key-drift-audit.yml` now serializes its audit job with a shared
+  concurrency group, `cancel-in-progress: false` and `queue: max`, as the other four
+  issue-writing audits do, so overlapping runs cannot both miss the open issue and file
+  duplicate audit issues.
+- `.github/workflows/verify-release.yml` now falls back to the report time for a failure
+  marker when any failed verification job recorded no finish timestamp, even when the
+  other failed job recorded one; `Tools/check-workflows.py` holds the interval selection
+  to that shape.
+- `Tools/check-verify-release.py` now fails closed when the runs list still returns a full
+  page at the ten-page limit instead of reading the capped history as having no run for
+  the tag; `Tools/test_check_verify_release.py` pins the failure.
+- `Tools/test_ruleset_audit_issue.py` now asserts that the failure marker is the final
+  standalone line of the issue body, not text embedded in log output.
+- `CONTRIBUTING.md` and `docs/Architecture.md` now split the release reconciliation rules
+  into titled paragraphs and say a verification run created in the publish's own second
+  counts, as `Tools/check-verify-release.py` implements and its tests pin.
 - `Tools/check-pr-runs.py` now reads each stalled pull request's merge state and names
   merge conflicts with `main` as the fault to fix first: GitHub does not start
   `pull_request` workflows while a branch has conflicts, so the finding says to merge

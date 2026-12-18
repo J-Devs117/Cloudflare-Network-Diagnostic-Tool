@@ -79,8 +79,15 @@ jobs:
       # onto the issue that finding is reported in. So a drill files under a title of its
       # own, chosen in the step below before it looks the issue up.
       AUDIT_DRILL_ISSUE: 'Workflow key audit: a drill of the audit issue steps (nothing was judged)'
-    # No concurrency group: a dispatch and a scheduled run are not two attempts at one
-    # commit, and neither cancels the other.
+    # Serialize runs that write the audit issue: the failure step lists and comments or
+    # creates, and the passing step lists, comments and closes, so two overlapping runs
+    # could both see no open issue and file duplicates. `cancel-in-progress: false` lets
+    # a write in progress finish and `queue: max` retains pending runs instead of
+    # replacing the single pending slot. One group covers real and drill titles.
+    concurrency:
+      group: key-drift-audit-issue
+      cancel-in-progress: false
+      queue: max
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

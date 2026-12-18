@@ -358,27 +358,39 @@ jobs:
           # failed job started downloading and the latest time one finished. A later pass
           # supersedes this failure only if its earliest start is after this latest finish,
           # so a pass delayed after its download cannot close the alert over older bytes.
-          # When no failed job recorded a finish, the report time is the only observation,
-          # even if the other job recorded a timestamp.
+          # When any failed job recorded no finish, the report time is the only
+          # observation, even if the other job recorded a timestamp.
           started_at=''
           observed_at=''
-          if [ "${{ needs.verify.result }}" != 'success' ] && [ -n "${VERIFY_STARTED_AT:-}" ]; then
-            if [ -z "$started_at" ] || [ "$VERIFY_STARTED_AT" -lt "$started_at" ]; then
-              started_at=$VERIFY_STARTED_AT
+          unobserved=''
+          if [ "${{ needs.verify.result }}" != 'success' ]; then
+            if [ -n "${VERIFY_STARTED_AT:-}" ]; then
+              if [ -z "$started_at" ] || [ "$VERIFY_STARTED_AT" -lt "$started_at" ]; then
+                started_at=$VERIFY_STARTED_AT
+              fi
+            fi
+            if [ -n "${VERIFY_OBSERVED_AT:-}" ]; then
+              observed_at=$VERIFY_OBSERVED_AT
+            else
+              unobserved='true'
             fi
           fi
-          if [ "${{ needs.verify.result }}" != 'success' ] && [ -n "${VERIFY_OBSERVED_AT:-}" ]; then
-            observed_at=$VERIFY_OBSERVED_AT
-          fi
-          if [ "${{ needs.verify-windows.result }}" != 'success' ] && [ -n "${WINDOWS_STARTED_AT:-}" ]; then
-            if [ -z "$started_at" ] || [ "$WINDOWS_STARTED_AT" -lt "$started_at" ]; then
-              started_at=$WINDOWS_STARTED_AT
+          if [ "${{ needs.verify-windows.result }}" != 'success' ]; then
+            if [ -n "${WINDOWS_STARTED_AT:-}" ]; then
+              if [ -z "$started_at" ] || [ "$WINDOWS_STARTED_AT" -lt "$started_at" ]; then
+                started_at=$WINDOWS_STARTED_AT
+              fi
+            fi
+            if [ -n "${WINDOWS_OBSERVED_AT:-}" ]; then
+              if [ -z "$observed_at" ] || [ "$WINDOWS_OBSERVED_AT" -gt "$observed_at" ]; then
+                observed_at=$WINDOWS_OBSERVED_AT
+              fi
+            else
+              unobserved='true'
             fi
           fi
-          if [ "${{ needs.verify-windows.result }}" != 'success' ] && [ -n "${WINDOWS_OBSERVED_AT:-}" ]; then
-            if [ -z "$observed_at" ] || [ "$WINDOWS_OBSERVED_AT" -gt "$observed_at" ]; then
-              observed_at=$WINDOWS_OBSERVED_AT
-            fi
+          if [ -n "$unobserved" ]; then
+            observed_at=''
           fi
           if [ -z "$observed_at" ]; then
             observed_at=$(date -u +%s)

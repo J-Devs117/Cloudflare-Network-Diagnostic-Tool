@@ -1742,23 +1742,35 @@ RELEASE_DOWNLOAD_STEP_LINES = (
 RELEASE_FAILURE_OBSERVED_LINES = (
     "started_at=''",
     "observed_at=''",
-    'if [ "${{ needs.verify.result }}" != \'success\' ] && [ -n "${VERIFY_STARTED_AT:-}" ]; then',
+    "unobserved=''",
+    'if [ "${{ needs.verify.result }}" != \'success\' ]; then',
+    'if [ -n "${VERIFY_STARTED_AT:-}" ]; then',
     'if [ -z "$started_at" ] || [ "$VERIFY_STARTED_AT" -lt "$started_at" ]; then',
     "started_at=$VERIFY_STARTED_AT",
     "fi",
     "fi",
-    'if [ "${{ needs.verify.result }}" != \'success\' ] && [ -n "${VERIFY_OBSERVED_AT:-}" ]; then',
+    'if [ -n "${VERIFY_OBSERVED_AT:-}" ]; then',
     "observed_at=$VERIFY_OBSERVED_AT",
+    "else",
+    "unobserved='true'",
     "fi",
-    'if [ "${{ needs.verify-windows.result }}" != \'success\' ] && [ -n "${WINDOWS_STARTED_AT:-}" ]; then',
+    "fi",
+    'if [ "${{ needs.verify-windows.result }}" != \'success\' ]; then',
+    'if [ -n "${WINDOWS_STARTED_AT:-}" ]; then',
     'if [ -z "$started_at" ] || [ "$WINDOWS_STARTED_AT" -lt "$started_at" ]; then',
     "started_at=$WINDOWS_STARTED_AT",
     "fi",
     "fi",
-    'if [ "${{ needs.verify-windows.result }}" != \'success\' ] && [ -n "${WINDOWS_OBSERVED_AT:-}" ]; then',
+    'if [ -n "${WINDOWS_OBSERVED_AT:-}" ]; then',
     'if [ -z "$observed_at" ] || [ "$WINDOWS_OBSERVED_AT" -gt "$observed_at" ]; then',
     "observed_at=$WINDOWS_OBSERVED_AT",
     "fi",
+    "else",
+    "unobserved='true'",
+    "fi",
+    "fi",
+    'if [ -n "$unobserved" ]; then',
+    "observed_at=''",
     "fi",
 )
 RELEASE_RESOLUTION_OBSERVED_LINES = (
@@ -2941,10 +2953,11 @@ def check_keys(label, data):
                     "setting is dropped and the concurrency block reaches GitHub without it"
                 )
         queue = block.get("queue")
-        if queue is not None and queue not in ("single", "max"):
+        if "queue" in block and queue not in ("single", "max"):
             fail(
                 f"{label}: {where} sets concurrency.queue to {queue!r}; GitHub accepts "
-                "only `single` (one pending job) or `max` (up to 100 pending jobs)"
+                "only `single` (one pending job) or `max` (up to 100 pending jobs), and "
+                "an explicit null is neither"
             )
         if queue == "max" and block.get("cancel-in-progress") is True:
             fail(

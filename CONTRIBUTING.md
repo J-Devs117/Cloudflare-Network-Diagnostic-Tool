@@ -1335,17 +1335,22 @@ newest closed issue with the same title when none is open. A separate `reconcile
 the only writer of open and closed. It needs the report job and uses
 `if: ${{ !cancelled() && needs.report.result == 'success' }}` so a failed verification job
 does not skip reconciliation after the report succeeds, while a rejected failure write
-stops reconciliation before an older resolution can close the issue. It has a concurrency
-group keyed on a SHA-256 hash of the exact tag published by
+stops reconciliation before an older resolution can close the issue.
+
+**The reconciliation queue.** It has a concurrency group keyed on a SHA-256 hash of the
+exact tag published by
 the report job with `cancel-in-progress: false` and `queue: max`, so tags that differ only
 in case do not share a reconciliation queue and one reconciliation per tag changes state
 at a time. `queue: max` retains up to 100 pending reconciles in that group instead of
 replacing the single pending slot, so a later same-tag verification cannot cancel a
 pending reconcile and hide its green workflow conclusion from the release audit. For a
 tag that has an issue, every report and resolution is recorded before the reconcile job
-queues. Both verification jobs record their download interval inside the download step:
-`started_at` immediately before `gh release download` and `observed_at` immediately after
-it, whether the download succeeds or fails, and on failure the step exits with the
+queues.
+
+**Download intervals and ordering.** Both verification jobs record their download interval
+inside the download step: `started_at` immediately before `gh release download` and
+`observed_at` immediately after it, whether the download succeeds or fails, and on failure
+the step exits with the
 download's status. A timestamp taken in a later step could be delayed after the download
 and make older bytes look newer, while a start recorded only before the download could
 make a delayed failure look older than a pass. Failure markers carry the failed jobs'
@@ -1362,41 +1367,51 @@ two. Legacy markers without a time order by run id and then run attempt with tim
 an untimed legacy failure assigned time zero is superseded by a timed resolution even when
 the failure's download finished later, and a later reconcile leaves that failure closed. A
 marker with only `at=` uses that time as its start and is compared before run ids, so
-run id and attempt decide only when both markers have no time. When no failed job recorded
-a timestamp the failure falls back to the report time, even if the other job did; a pass
-falls back only when neither job recorded one. Because reporters append comments outside
-that per-tag queue, reconcile rereads every open issue before its close loop and keeps an
+run id and attempt decide only when both markers have no time. When any failed job recorded
+no timestamp, the failure falls back to the report time, even if the other job recorded
+one; a pass falls back only when neither job recorded one.
+
+**History reads and races.** Because reporters append comments outside that per-tag
+queue, reconcile rereads every open issue before its close loop and keeps an
 issue open when a failure appeared that the resolution does not establish as older. A
 failure appended after that reread and before the close can still land on a closed thread;
 a later successful reconcile reopens the issue holding the latest failure only if no
 recorded pass supersedes it. A pass that finds no issue records no resolution,
 so a delayed older failure can create an issue that stays open until a newer pass records
-one. The read counts failure reports
-marked `<!-- failure-report: <run url> attempt=<n> from=<epoch> at=<epoch> -->` and
+one.
+
+**Marker and author filters.** The read counts failure reports marked
+`<!-- failure-report: <run url> attempt=<n> from=<epoch> at=<epoch> -->` and
 resolutions marked `<!-- resolution: <run url> attempt=<n> from=<epoch> at=<epoch> -->`
 separately, keeps only the exact
 app logins on the lookups and the comment read, and fails closed when any body, state or
 comments request fails. The open and closed issue lookups enumerate every issue in each state
 through `gh api --paginate`, drop pull requests, and keep only the exact title and app
-logins, so the read is not bounded by `gh issue list --limit 1000`. The top-level
-concurrency group stays per run so verification and report runs are never replaced while
-they wait. The same read-and-reopen rule holds every audit named in `REOPENING_AUDITS` —
+logins, so the read is not bounded by `gh issue list --limit 1000`.
+
+**Concurrency and shared audit rules.** The top-level concurrency group stays per run so
+verification and report runs are never replaced while they wait. The same read-and-reopen
+rule holds every audit named in `REOPENING_AUDITS` —
 `pin-audit.yml`, `ruleset-audit.yml`, `main-health-audit.yml`,
 `verify-release-audit.yml` and `key-drift-audit.yml` — because the race is the same one:
 each close there is followed by the read again and the reopen. The pin, ruleset,
-verify-release and main-health audits serialize their audit job with a shared group,
-`cancel-in-progress: false` and `queue: max`: their body guard reads the issue body before
-it edits it and GitHub has no conditional edit, so overlapping runs cannot both read the
-same body and let the older edit replace the newer findings. One group covers real and
-drill titles in all four audits, so a drill cannot replace a pending real audit, and
-`queue: max` retains up to 100 pending runs instead of letting a later run replace the
-single pending slot. `verify-release.yml` uses the per-tag serialized `reconcile` job
-described above instead, so a stale read cannot outlive a completed resolution. When a
+verify-release-audit, main-health and key-drift audits serialize their audit job with a
+shared group, `cancel-in-progress: false` and `queue: max`: the body guard reads the issue
+body before it edits it and GitHub has no conditional edit, so overlapping runs cannot
+both read the same body and let the older edit replace the newer findings; the same
+serialization keeps key-drift's lookup and comment-or-create from racing two failures
+into duplicate issues. One group covers real and drill titles in all five audits, so a
+drill cannot replace a pending real audit, and `queue: max` retains up to 100 pending runs
+instead of letting a later run replace the single pending slot. `verify-release.yml` uses
+the per-tag serialized `reconcile` job described above instead, so a stale read cannot
+outlive a completed resolution. When a
 passing verification finds no open issue, its record step writes the resolution comment
 on the newest closed issue with the same title, so a delayed failure whose download
 finished before that pass started sees the pass and stays closed. A failure whose
 download finished later can leave the issue open or reopen it during reconciliation.
-`Tools/check-workflows.py` fails a `verify-release.yml` that drops the reporter, the
+
+**Checker coverage.** `Tools/check-workflows.py` fails a `verify-release.yml` that drops
+the reporter, the
 `always()` job or its two guards, either verification job name from direct `needs`,
 `issues: write`, the title, the tag, a token or repository, pipefail, either asset, the
 digest comparison, the paginated lookup, the cap, the verification jobs' `started_at`

@@ -106,7 +106,9 @@ API = "https://api.github.com/repos/{repo}"
 TIMEOUT = 30
 # One page of releases or runs, and how many pages are walked at most. The ceiling is what
 # keeps a repository that keeps answering full pages from looping forever; ten pages is a
-# thousand releases, far past any list this repository is likely to hold.
+# thousand releases, far past any list this repository is likely to hold. A runs list that
+# still holds a full page at the ceiling fails closed: the tag title is filtered here, so a
+# capped answer cannot prove that no run for the tag exists on a page not read.
 PAGE_SIZE = 100
 MAX_PAGES = 10
 # How many published releases are judged unless `--max-releases` says otherwise. Each one
@@ -345,6 +347,12 @@ def runs_after(repo, published, tag, token=None, read=None):
             )
         if len(chunk) < PAGE_SIZE:
             break
+    else:
+        raise ReadError(
+            f"the API answered with at least {MAX_PAGES * PAGE_SIZE} runs of {VERIFIER} "
+            f"since {published.strftime(STAMP)}, which is the page limit; a run for {tag} "
+            "may be on a page this audit did not read, so no release was judged"
+        )
     return found
 
 

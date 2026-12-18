@@ -429,7 +429,7 @@ say here still runs, and a check added tomorrow needs no entry here to run.
 - `.github/workflows/verify-release-audit.yml` — runs `Tools/check-verify-release.py`
   daily and on demand with the job's own `GITHUB_TOKEN`, asking for every published
   release's `verify-release.yml` runs and failing a release with none for its exact tag
-  (matched through `display_title` from the top-level `run-name`), created after its
+  (matched through `display_title` from the top-level `run-name`), created at or after its
   publish, that concluded `success` or whose two verification jobs passed. It is the half
   `release.yml` cannot report: `gh workflow run` asks GitHub for a run and never learns
   whether one was created, so a refused dispatch, a red verifier or a release published

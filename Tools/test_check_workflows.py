@@ -11599,6 +11599,13 @@ class KeyRule(unittest.TestCase):
             "sets concurrency.queue to 'all'",
         )
 
+    def test_an_explicit_null_concurrency_queue_fails(self):
+        job = self.job(concurrency={"group": "probe-group", "queue": None})
+        self.assert_fails(
+            self.workflow(jobs={"probe": job}),
+            "sets concurrency.queue to None",
+        )
+
     def test_queue_max_with_cancel_in_progress_true_fails(self):
         job = self.job(
             concurrency={
