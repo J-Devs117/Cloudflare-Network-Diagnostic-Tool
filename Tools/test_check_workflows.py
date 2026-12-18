@@ -3294,8 +3294,6 @@ class ScheduledAuditRule:
         return (
             read_runs_definition()
             + "\n"
-            + check_workflows.ISSUE_COMMENTS
-            + "\n"
             + check_workflows.ISSUE_RUN_ID
             + "\n"
             + 'read_runs "$number"\n'
