@@ -1394,6 +1394,69 @@ class PinRule(unittest.TestCase):
         self.assertIn("job 'call'", problems[0])
 
 
+class CheckoutCredentialsRule(unittest.TestCase):
+    def setUp(self):
+        check_workflows.problems.clear()
+
+    def failures(self, *steps):
+        data = {"jobs": {"probe": {"runs-on": "ubuntu-latest", "steps": list(steps)}}}
+        quiet(check_workflows.check_checkout_credentials, "probe.yml", data)
+        return check_workflows.problems
+
+    def checkout(self, **settings):
+        step = {"uses": f"actions/checkout@{SHA}"}
+        if settings:
+            step["with"] = settings
+        return step
+
+    def test_a_cleared_checkout_passes(self):
+        self.assertEqual(self.failures(self.checkout(**{"persist-credentials": False})), [])
+
+    def test_a_checkout_with_no_with_block_fails(self):
+        problems = self.failures(self.checkout())
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("persist-credentials: false", problems[0])
+
+    def test_a_with_block_holding_another_key_still_fails(self):
+        problems = self.failures(self.checkout(**{"fetch-depth": 0}))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("persist-credentials", problems[0])
+
+    def test_a_checkout_that_keeps_the_token_fails(self):
+        problems = self.failures(self.checkout(**{"persist-credentials": True}))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("expected", problems[0])
+
+    def test_a_quoted_false_fails(self):
+        # The action reads the input as text, so `'false'` is not the boolean this rule
+        # holds; failing it keeps one spelling of the key in the tree.
+        problems = self.failures(self.checkout(**{"persist-credentials": "false"}))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("'false'", problems[0])
+
+    def test_another_action_passes(self):
+        self.assertEqual(self.failures({"uses": f"actions/setup-node@{SHA}"}), [])
+
+    def test_a_called_workflow_is_not_a_checkout(self):
+        data = {"jobs": {"call": {"uses": "./.github/workflows/core-checks.yml"}}}
+        quiet(check_workflows.check_checkout_credentials, "probe.yml", data)
+        self.assertEqual(check_workflows.problems, [])
+
+    @unittest.skipUnless(HAVE_YAML, "reading the shipped workflows needs PyYAML")
+    def test_the_shipped_workflows_pass(self):
+        import yaml
+
+        root = pathlib.Path(__file__).resolve().parent.parent / ".github" / "workflows"
+        for path in sorted(root.glob("*.yml")):
+            check_workflows.problems.clear()
+            quiet(
+                check_workflows.check_checkout_credentials,
+                path.name,
+                yaml.safe_load(path.read_text(encoding="utf-8")),
+            )
+            self.assertEqual(check_workflows.problems, [], path.name)
+
+
 class ActionAllowlistRule(unittest.TestCase):
     def setUp(self):
         check_workflows.problems.clear()

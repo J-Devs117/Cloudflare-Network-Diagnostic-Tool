@@ -148,6 +148,15 @@ class ChecksumRule(ArchiveCase):
             "checksum mismatch",
         )
 
+    def test_tampered_archive_fails(self):
+        archive = self.build(pack_files())
+        sums = self.sums(archive)
+        # The bytes change after SHA256SUMS was written, as a replaced upload would.
+        self.build(pack_files(server="this.version = '1.2.3';\n// tampered\n"), name=PACK)
+        self.assert_rule(
+            check_archive.checksum, (archive, sums, True), False, "checksum mismatch"
+        )
+
     def test_malformed_sums_fails(self):
         archive = self.build(pack_files())
         sums = self.root / "SHA256SUMS"
@@ -328,6 +337,21 @@ class Gate(ArchiveCase):
         completed = self.run_tool(archive, "--expect-checksum")
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertIn("checksum: matches SHA256SUMS", completed.stdout)
+
+    def test_expected_checksum_mismatch_fails(self):
+        archive = self.build(pack_files())
+        self.sums(archive, digest="0" * 64)
+        completed = self.run_tool(archive, "--expect-checksum")
+        self.assertEqual(completed.returncode, 1)
+        self.assertIn("checksum mismatch", completed.stderr)
+
+    def test_tampered_archive_fails_the_gate(self):
+        archive = self.build(pack_files())
+        self.sums(archive)
+        self.build(pack_files(server="this.version = '1.2.3';\n// tampered\n"), name=PACK)
+        completed = self.run_tool(archive, "--expect-checksum")
+        self.assertEqual(completed.returncode, 1)
+        self.assertIn("checksum mismatch", completed.stderr)
 
     def test_junk_archive_fails_before_the_version_check(self):
         files = pack_files()

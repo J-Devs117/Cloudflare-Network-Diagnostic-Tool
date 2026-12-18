@@ -3,7 +3,7 @@
 unpinned code, drop half of a command without saying so, discard a command's failure,
 cancel a run that is waiting for a runner, or hold a step no job reads.
 
-All 30 checks are about failures GitHub reports as nothing at all.
+All 31 checks are about failures GitHub reports as nothing at all.
 Keys: a workflow file is a set of mappings — the top level, each job, each step, the
 filter under each `on` event and a job's `strategy` — and GitHub reads a fixed set of keys
 in each. A key outside that set is not a syntax error: the file parses, the workflow
@@ -95,6 +95,15 @@ names nothing it can execute, so a step's must be a directory under `.github/` h
 `action.yml` and a job's must be an existing reusable workflow under
 `.github/workflows/` — resolved first, since a path that climbs out with `..` is written
 like an allowed one.
+
+Checkout credentials: unless `persist-credentials: false` is set, `actions/checkout`
+leaves the token it cloned with where Git's configuration for the clone can read it —
+since v6 in a file under `$RUNNER_TEMP` that `.git/config` includes — and every later
+step in the job can use it. No job here pushes, tags or opens a pull request with that
+token, so it is standing access that nothing asks for. Every checkout must therefore
+clear it, and the value must be written out, because the default is the token. A workflow
+that does need to push passes the token to that one step itself, and every checkout keeps
+`persist-credentials: false`; the checker has no exception.
 
 Continuations: a pwsh line break is a backtick and a POSIX one is a backslash, and
 either must be the last character on the line. Whitespace after it ends the line
@@ -2718,6 +2727,57 @@ def check_pins(label, data):
                 "passed"
             )
     print(f"ok {label}: {pinned} action/image reference(s) pinned")
+
+
+def checkout_steps(data):
+    """Yield (where, step) for every `actions/checkout` step in a workflow."""
+    for job_name, job in (data.get("jobs") or {}).items():
+        if not isinstance(job, dict):
+            continue
+        for number, step in enumerate(job.get("steps") or [], 1):
+            if not isinstance(step, dict):
+                continue
+            uses = step.get("uses")
+            if isinstance(uses, str) and uses.split("@", 1)[0].strip().lower() == (
+                "actions/checkout"
+            ):
+                yield f"job {job_name!r} step {number}", step
+
+
+def check_checkout_credentials(label, data):
+    """Fail on a checkout that leaves the job's token in the clone.
+
+    `actions/checkout` leaves the token it cloned with where Git's configuration for the
+    clone can read it — in a file under `$RUNNER_TEMP` that `.git/config` includes since
+    v6 — for every later step. Every job here reads its tree and stops:
+    none pushes, tags or opens a pull request with that token, so it is access nothing
+    asked for, held where a later step or a script it runs can use it. The key has to be
+    written out rather than left to the default, because the default is the token.
+    """
+    before = len(problems)
+    checked = 0
+    for where, step in checkout_steps(data):
+        checked += 1
+        settings = step.get("with")
+        if not isinstance(settings, dict):
+            settings = {}
+        value = settings.get("persist-credentials", MISSING)
+        if value is False:
+            continue
+        if value is MISSING:
+            fail(
+                f"{label}: {where} runs actions/checkout without "
+                "`persist-credentials: false`, so the token it cloned with stays where "
+                "Git can read it for every later step; a job that only reads its tree "
+                "holds the credential for nothing"
+            )
+        else:
+            fail(
+                f"{label}: {where} sets `persist-credentials: {value!r}`; expected "
+                "`false`, the only value that clears the token after the clone"
+            )
+    if len(problems) == before:
+        print(f"ok {label}: {checked} checkout(s) clear the job token")
 
 
 def local_uses_problem(value, step, root):
@@ -6774,6 +6834,7 @@ def main():
         check_timeouts(label, data)
         check_needs_guards(label, data)
         check_pins(label, data)
+        check_checkout_credentials(label, data)
         check_allowed_actions(label, data)
         check_piped_status(label, data)
         run_block_count += check_continuations(label, data)

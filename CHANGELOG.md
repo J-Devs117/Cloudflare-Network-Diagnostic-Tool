@@ -13,6 +13,36 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 ## [Unreleased]
 
+### Security
+- Node's `CNDT_DEBUG` diagnostic now escapes remote text to one ASCII line and caps it
+  at 1024 characters, matching Python. Python keeps at most one fallback diagnostic
+  worker when `select` cannot check stderr, so a full pipe cannot add one thread per
+  failed request. Documentation and the workflow checker now name the debug scope, the
+  DoH fallback message and the checkout v6+ credential file accurately.
+- Python's `CNDT_DEBUG` diagnostic for a failed `doh_test` is now escaped to one ASCII
+  line and written by `write_debug()`, so it cannot change the reply or stall the
+  session. The exception text can quote a malformed status line a remote endpoint sent;
+  escaping keeps it one record. A closed stderr pipe used to raise `BrokenPipeError`
+  out of the handler, and the dispatcher answered `-32602` instead of the `Request
+  failed` tool result. A full stderr pipe nobody drained could block the reply and
+  every later request. A descriptor `select` reports unwritable is skipped; where
+  `select` cannot check it, a daemon thread tries the write and is joined for 50 ms.
+- `CNDT_DOH_TEST_ORIGIN` now grants nothing unless `CNDT_ENV=test` is also set, so a
+  deployment's stray environment cannot open a loopback DoH origin. Both servers check it
+  in `doh_test_origin()`/`dohTestOrigin()`, and every fixture session now sets both.
+- A `doh_test` request that never completes answers `Request failed` instead of the
+  transport's own text, which named the endpoint, the certificate and the platform. The
+  timeout, incomplete-body, resolver and blocked-target messages are unchanged, and the
+  detail is written to stderr only when `CNDT_DEBUG` is set.
+- `Tools/test_check_archive.py` now pins a tampered artefact, after `SHA256SUMS` is
+  written, and an invalid checksum at the gate's CLI, beside the valid case.
+- `Tools/check-workflows.py` now fails an `actions/checkout` step that does not set
+  `persist-credentials: false`, so a new workflow cannot leave the job's token where
+  every later step can read it. `Tools/test_check_workflows.py`
+  covers a cleared checkout, a missing `with:`, another key alone, a truthy value and a
+  quoted `'false'`, and holds every shipped workflow to the rule. Eight workflows kept
+  the token until this change. This takes the workflow-check count from 30 to 31.
+
 ### Added
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
   `infra/main-health-dispatch/` last started it with `workflow_dispatch`, and files one
@@ -49,7 +79,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   green and nothing under it happens. It also reports a mapping that writes one key twice
   at the line of the repeat, because the loader keeps the last and drops the first
   without a word. `Tools/test_check_workflows.py` covers each level, the repeated keys
-  and the shipped workflows. This takes the workflow-check count from 27 to 30.
+  and the shipped workflows. This adds three workflow checks.
 - `Tools/check-workflows.py` now holds the keys under `on:` and under a job's `strategy` to
   the same rule. A misspelled event (`pull_requests:`), a filter GitHub does not read
   (`pull_request: {branch: main}`), a `workflow_dispatch` input key, a `workflow_call`
@@ -90,6 +120,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
   keeps other accounts, or a limited-integer comparison fails `Validate`, and
   `Tools/test_check_workflows.py` gives its closer fixture the four lines and drops each
   one in turn.
+- `docs/Architecture.md` now records the hosting decision: the MCP servers run locally
+  over stdio and are not hosted. A proposed HTTP endpoint that would expose the same
+  tools was not placed on Vercel. The note gives the four reasons — this repository
+  already deploys a Worker there, an account already answers `/api/dns`, `/api/ssl`,
+  `/api/http` and `/api/health`, network-bound tools fit the free plan's CPU limit, and
+  Vercel's Hobby plan is for non-commercial use only — and the `trace_route` gap that
+  applies to either host.
 - Both servers cap one request line at 1 MiB of UTF-8 bytes. Python's
   `for line in sys.stdin` and Node's growing buffer read until a newline arrived, so one
   client could make either process hold a line of any size. A longer line now gets one
@@ -1496,7 +1533,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   which are clean today so any finding fails the job. `shellcheck` is installed in the
   job from its pinned release tarball and checked against the asset's SHA-256, so the
   runner image cannot move it
-- `Tools/check-workflows.py` plus a `Validate` step, asserting the 30 rules that fail
+- `Tools/check-workflows.py` plus a `Validate` step, asserting the 31 rules that fail
   silently on GitHub. It fails when `ci.yml`, `codeql.yml`, `dependency-review.yml` or
   `security-scan.yml` puts a `branches`/`branches-ignore` filter back on `pull_request` or
   drops the trigger (a filter only matches a listed base branch, so it skips a pull request
