@@ -128,9 +128,11 @@ entries have been removed. The first version in this repository is `1.0.0`.
   untimed legacy failure is assigned time zero, so a timed resolution supersedes it even
   when the failure's download finished later, and a later reconcile leaves that failure
   closed. A new `reconcile` job
-  needs the report job, runs under `if: success()` so a rejected failure write stops
-  reconciliation before an older resolution can close the issue, and has a concurrency
-  group keyed on a SHA-256 hash of the exact tag published by the report job with
+  needs the report job, runs under
+  `if: ${{ !cancelled() && needs.report.result == 'success' }}` so a rejected failure
+  write stops reconciliation before an older resolution can close the issue and a failed
+  verification job does not skip reconciliation after the report succeeds, and has a
+  concurrency group keyed on a SHA-256 hash of the exact tag published by the report job with
   `cancel-in-progress: false` and `queue: max`; tags that differ only in case do not share
   a queue, and up to 100 pending reconciles for a tag wait instead of replacing one
   another. Its issue lookups use paginated REST API reads instead of

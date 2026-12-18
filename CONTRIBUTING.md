@@ -1331,9 +1331,11 @@ so the report is not left open over a release that is fine again. Neither report
 changes issue state: the failure reporter records its report as a comment or a new issue,
 and the passing step records a tag-scoped resolution comment on the open issue, or on the
 newest closed issue with the same title when none is open. A separate `reconcile` job is
-the only writer of open and closed. It needs the report job, uses `if: success()` so a
-rejected failure write stops reconciliation before an older resolution can close the
-issue, and has a concurrency group keyed on a SHA-256 hash of the exact tag published by
+the only writer of open and closed. It needs the report job and uses
+`if: ${{ !cancelled() && needs.report.result == 'success' }}` so a failed verification job
+does not skip reconciliation after the report succeeds, while a rejected failure write
+stops reconciliation before an older resolution can close the issue. It has a concurrency
+group keyed on a SHA-256 hash of the exact tag published by
 the report job with `cancel-in-progress: false` and `queue: max`, so tags that differ only
 in case do not share a reconciliation queue and one reconciliation per tag changes state
 at a time. `queue: max` retains up to 100 pending reconciles in that group instead of
@@ -1433,8 +1435,10 @@ of those older reports after a release passes:
 
 1. Run `verify-release.yml` for the tag and confirm both `verify` and `verify-windows`
    concluded `success` on the same run URL.
-2. Close the old untagged issue by hand, with a comment that names that passing run URL
-   and ends with the line `<!-- resolution: <run url> -->`.
+2. Read the old untagged issue body and every comment first, and find every tag named
+   there. Keep the issue open while any tag named there lacks a passing run. Close it by
+   hand only when each tag named there has a passing run, with a comment that names that
+   passing run URL and ends with the line `<!-- resolution: <run url> -->`.
 3. Do not add the untagged title back to the closer: one title shared by every release
    let a pass on one tag close another tag's report.
 

@@ -1968,6 +1968,13 @@ RELEASE_CLOSE_RECHECK_LINES = (
     'done <<< "$open_numbers"',
     'if [ -n "$blocked" ]; then',
 )
+# The close loop must close each issue in `open_numbers`, not only the primary one:
+# replacing the loop with `gh issue close "$number"` leaves another open report open.
+RELEASE_CLOSE_EACH_LINES = (
+    "while IFS= read -r open_number; do",
+    'gh issue close "$open_number"',
+    'done <<< "$open_numbers"',
+)
 ISSUE_LEGACY_REPORT = (
     "^(Verifying .* (failed|was drilled) on run|"
     "The key audit (failed|was drilled) on run|"
@@ -3644,9 +3651,10 @@ def check_verify_report(label, data):
 
     The title carries the tag, so one release's failure files a report of its own and a
     pass on another release cannot close it. The reconcile job runs only after the report
-    job succeeds (`if: success()`): if a failure report write is rejected, the recorded
-    history lacks the current finding, and an `always()` guard would let reconciliation
-    apply an older resolution and close the open issue. The closer also reads the newest
+    job succeeds, with `if: ${{ !cancelled() && needs.report.result == 'success' }}`: a
+    failed verification job does not skip reconciliation after the report it reached
+    succeeds, while a rejected failure report write still stops reconciliation before an
+    older resolution can close the open issue. The closer also reads the newest
     run the report's body and comments name and closes only when that run is not newer
     than its own, since an older verification of the same tag can finish after a newer one
     has reported a failure, and the report that failure left behind must stay open.
@@ -4047,6 +4055,73 @@ def check_verify_report(label, data):
             "drilled branch and the failure marker only in the real-failure branch, so "
             "a drill can be counted as a genuine failure or a real failure can be ignored"
         )
+    body_file = ""
+    for command in ("gh issue comment", "gh issue create"):
+        uses = [
+            match.group(1)
+            for line in script.splitlines()
+            if line.strip().startswith(command)
+            for match in [BODY_FILE_USE.search(line)]
+            if match is not None
+        ]
+        if len(uses) != 1:
+            return fail(
+                f"{label}: the failure report does not submit one body file to both "
+                "`gh issue comment` and `gh issue create`, so one path can post a body "
+                "without the attempt marker"
+            )
+        if body_file and uses[0] != body_file:
+            return fail(
+                f"{label}: the failure report submits different body files to `gh "
+                f"issue comment` and `gh issue create` ({body_file!r} and {uses[0]!r}), "
+                "so one path can post a body without the attempt marker"
+            )
+        body_file = uses[0]
+    lines = script.splitlines()
+    marker_at = [
+        index
+        for index, line in enumerate(lines)
+        if RELEASE_REPORT_MARKER_FORMAT in line
+        or RELEASE_DRILL_MARKER_FORMAT in line
+    ]
+    post_at = [
+        index
+        for index, line in enumerate(lines)
+        if line.strip().startswith(("gh issue comment", "gh issue create"))
+    ]
+    group_at = next(
+        (
+            index
+            for index in range(min(marker_at, default=-1), -1, -1)
+            if lines[index].strip() == "{"
+        ),
+        -1,
+    )
+    body_at = next(
+        (
+            index
+            for index in range(max(marker_at, default=-1) + 1, len(lines))
+            if re.fullmatch(
+                r"\}\s*>\s*[\"']?" + re.escape(body_file) + r"[\"']?",
+                lines[index].strip(),
+            )
+        ),
+        -1,
+    )
+    if (
+        len(marker_at) != 2
+        or not post_at
+        or group_at < 0
+        or body_at < 0
+        or not group_at < marker_at[0] < body_at < min(post_at)
+        or not group_at < marker_at[1] < body_at
+    ):
+        return fail(
+            f"{label}: the failure report does not submit the attempt marker in "
+            f"`{body_file}`: it prints the failure and drill markers without writing "
+            f"them into a group redirected to `{body_file}` before `gh` reads it, so "
+            "the submitted body can carry no attempt marker"
+        )
     failure_fallback = lines_span(script, RELEASE_FALLBACK_LINES)
     if script.count(RELEASE_OBSERVED_AT) != 1 or failure_fallback is None:
         return fail(
@@ -4285,12 +4360,18 @@ def check_verify_report(label, data):
             f"'{name}', so it can run before the failure or resolution is recorded"
         )
     reconcile_guard = str(reconcile_job.get("if") or "").strip()
-    if reconcile_guard not in ("success()", "${{ success() }}"):
+    if reconcile_guard not in (
+        "!cancelled() && needs.report.result == 'success'",
+        "${{ !cancelled() && needs.report.result == 'success' }}",
+    ):
         return fail(
             f"{label}: reconcile job '{reconcile_name}' must run only after report job "
-            f"'{name}' succeeds (`if: success()`), not {reconcile_guard!r}; an "
-            "`always()` guard lets it apply an older resolution and close an issue after "
-            "the current failure report failed to save"
+            f"'{name}' succeeds, with `if: "
+            "${{ !cancelled() && needs.report.result == 'success' }}`, not "
+            f"{reconcile_guard!r}; `success()` also checks a failed verification job "
+            "and skips reconciliation after the report that failure filed, while "
+            "`always()` lets it apply an older resolution and close an issue after the "
+            "current failure report failed to save"
         )
     concurrency = reconcile_job.get("concurrency")
     if not isinstance(concurrency, dict):
@@ -4444,10 +4525,17 @@ def check_verify_report(label, data):
             "download start must follow every failure's latest download finish"
         )
     close_branch = branch_body(resolution_branch, 'if [ -n "$open_numbers" ]; then')
-    if close_branch is None or not has_active_command(close_branch, 'gh issue close "'):
+    close_lines = "\n".join(
+        line.strip() for line in (close_branch or "").splitlines()
+    )
+    closes_each = "\n".join(RELEASE_CLOSE_EACH_LINES) in close_lines
+    if close_branch is None or not closes_each:
         return fail(
             f"{label}: the reconcile step does not close each open issue in the newer "
-            "resolution branch with an active command line"
+            "resolution branch with an active command line for each number in "
+            "`$open_numbers`; it must loop over `open_numbers` and run `gh issue close "
+            "\"$open_number\"`, so replacing the loop with `gh issue close \"$number\"` "
+            "leaves another open report open"
         )
     blocked_else = branch_else_body(close_branch, 'if [ -n "$blocked" ]; then')
     if (
@@ -5890,18 +5978,23 @@ past 65,536 characters is refused with a 422 that files nothing.
                     "check cannot compare observation times"
                 )
             older_body = branch_else_body(script, ISSUE_BODY_OLDER_GUARD)
-            if older_body is not None:
-                if ISSUE_BODY_DIFFERS not in older_body:
-                    fail(
-                        f"{label}: the failure report puts the findings comparison outside "
-                        "the branch that admits an older body, so a newer body can be replaced"
-                    )
-                elif ISSUE_BODY_MARKER_ABSENT not in older_body:
-                    fail(
-                        f"{label}: the failure report records a matching run outside the "
-                        "branch that admits an older body, so an older run can replace a "
-                        "newer body"
-                    )
+            if older_body is None:
+                fail(
+                    f"{label}: the failure report has no `else` branch on its freshness "
+                    "guard, so the findings comparison is not held inside the branch "
+                    "that admits an older body and a newer body can be replaced"
+                )
+            elif ISSUE_BODY_DIFFERS not in older_body:
+                fail(
+                    f"{label}: the failure report puts the findings comparison outside "
+                    "the branch that admits an older body, so a newer body can be replaced"
+                )
+            elif ISSUE_BODY_MARKER_ABSENT not in older_body:
+                fail(
+                    f"{label}: the failure report records a matching run outside the "
+                    "branch that admits an older body, so an older run can replace a "
+                    "newer body"
+                )
             comparison = branch_body(script, ISSUE_BODY_DIFFERS)
             if comparison is not None and f"issue {refresh}" not in comparison:
                 fail(

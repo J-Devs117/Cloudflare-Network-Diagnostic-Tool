@@ -1818,11 +1818,13 @@ class VerifyReportRule(unittest.TestCase):
                 check_workflows.RELEASE_TITLE_JSON,
                 check_workflows.RELEASE_ISSUE_LOOKUP,
                 check_workflows.RELEASE_ISSUE_MISS_LOGINS,
+                "{",
                 'if [ "$drilled" = \'true\' ]; then',
                 "  " + check_workflows.RELEASE_DRILL_MARKER_LINE,
                 "else",
                 "  " + check_workflows.RELEASE_FAILURE_MARKER_LINE,
                 "fi",
+                "} > verify-report-issue.md",
                 'if [ -n "$number" ]; then',
                 '  gh issue comment "$number" --body-file verify-report-issue.md',
                 "else",
@@ -1976,7 +1978,7 @@ class VerifyReportRule(unittest.TestCase):
     def reconcile_job(self):
         return {
             "needs": ["report"],
-            "if": "success()",
+            "if": "${{ !cancelled() && needs.report.result == 'success' }}",
             "concurrency": {
                 "group": check_workflows.RECONCILE_GROUP,
                 "cancel-in-progress": False,
@@ -2497,17 +2499,25 @@ class VerifyReportRule(unittest.TestCase):
         )
 
     def test_a_second_failure_marker_writer_outside_its_branch_fails(self):
-        guard = "fi\nif [ -n \"$number\" ]; then"
+        guard = "fi\n} > verify-report-issue.md\nif [ -n \"$number\" ]; then"
         script = self.filing().replace(
             guard,
             "fi\n  "
             + check_workflows.RELEASE_FAILURE_MARKER_LINE
-            + "\nif [ -n \"$number\" ]; then",
+            + "\n} > verify-report-issue.md\nif [ -n \"$number\" ]; then",
             1,
         )
         self.assertNotEqual(script, self.filing())
         self.assert_fails(
             self.workflow(filing=script), "each marker must have exactly one writer"
+        )
+
+    def test_a_failure_marker_printed_only_to_stdout_fails(self):
+        script = self.filing().replace("} > verify-report-issue.md\n", "", 1)
+        self.assertNotEqual(script, self.filing())
+        self.assert_fails(
+            self.workflow(filing=script),
+            "does not submit the attempt marker",
         )
 
     def test_a_marker_without_the_download_start_fails(self):
@@ -2846,6 +2856,8 @@ class VerifyReportRule(unittest.TestCase):
             "always()",
             "${{ always() }}",
             "failure()",
+            "success()",
+            "${{ success() }}",
             "success() || failure()",
         ):
             with self.subTest(guard=guard):
@@ -2980,6 +2992,21 @@ class VerifyReportRule(unittest.TestCase):
     def test_a_reconcile_step_without_a_close_fails(self):
         reconcile = self.reconcile().replace(
             '        gh issue close "$open_number"\n', "        true\n", 1
+        )
+        self.assertNotEqual(reconcile, self.reconcile())
+        self.assert_fails(
+            self.workflow(reconcile=reconcile),
+            "does not close each open issue in the newer resolution branch",
+        )
+
+    def test_a_reconcile_step_that_closes_only_the_primary_issue_fails(self):
+        close_loop = (
+            '      while IFS= read -r open_number; do\n'
+            '        gh issue close "$open_number"\n'
+            '      done <<< "$open_numbers"\n'
+        )
+        reconcile = self.reconcile().replace(
+            close_loop, '      gh issue close "$number"\n', 1
         )
         self.assertNotEqual(reconcile, self.reconcile())
         self.assert_fails(
@@ -4296,6 +4323,28 @@ class ScheduledAuditRule:
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run="\n".join(lines))),
             "puts the findings comparison outside the branch that admits an older body",
+        )
+
+    def test_a_report_without_an_else_on_the_older_guard_fails(self):
+        lines = self.reporter()["run"].splitlines()
+        guard = next(
+            i
+            for i, line in enumerate(lines)
+            if check_workflows.ISSUE_BODY_OLDER_GUARD in line
+        )
+        indent = lines[guard][: len(lines[guard]) - len(lines[guard].lstrip())]
+        guard_else = next(
+            i for i in range(guard + 1, len(lines)) if lines[i] == indent + "else"
+        )
+        guard_fi = next(
+            i for i in range(guard_else + 1, len(lines)) if lines[i] == indent + "fi"
+        )
+        lines[guard_else] = indent + "fi"
+        del lines[guard_fi]
+        run = "\n".join(lines)
+        self.assert_fails(
+            self.workflow(env=self.token(), reporter=self.reporter(run=run)),
+            "has no `else` branch on its freshness guard",
         )
 
     def test_a_dropped_close_step_fails(self):
@@ -6126,6 +6175,28 @@ gh() {
             "run 100 closes issue #42: resolution 102 is newer than failure 101\n"
             "close: 42\n",
         )
+
+    def test_newer_resolution_closes_every_open_issue(self):
+        issue_map = {
+            "42": {"body": self.report("99", at=10), "state": "OPEN"},
+            "43": {"body": self.report("98", at=10), "state": "OPEN"},
+        }
+        comment_map = {
+            "42": self.comment_pages(
+                [[("app/github-actions", self.resolution("102", at=200))]]
+            ),
+            "43": self.comment_pages(
+                [[("app/github-actions", self.resolution("103", at=300))]]
+            ),
+        }
+        result = self.output(
+            "reconcile",
+            issues=[self.issue(42), self.issue(43)],
+            issue_map=issue_map,
+            comment_map=comment_map,
+            run_id="100",
+        )
+        self.assertIn("close: 42\nclose: 43\n", result)
 
     def test_reconcile_keeps_an_open_issue_open_for_a_failure_appended_before_close(self):
         pages = [[

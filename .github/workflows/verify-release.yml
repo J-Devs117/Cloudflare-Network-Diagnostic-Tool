@@ -484,15 +484,16 @@ jobs:
   # job is the only writer of issue state, serialized per tag: `queue: max` retains up to
   # 100 pending reconcile jobs in the tag's group instead of replacing the single pending
   # slot, so a later same-tag run cannot cancel a pending reconcile and hide the earlier
-  # workflow run's green conclusion from the scheduled audit. It runs only when the report
-  # job succeeds: if a failure report could not be saved, the recorded history lacks the
-  # current findings, and reconciling from it could apply an older resolution and close the
-  # open issue. The top-level group stays per run so verification and report runs are never
-  # replaced while they wait.
+  # workflow run's green conclusion from the scheduled audit. It runs only after the report
+  # job succeeds, with `!cancelled() && needs.report.result == 'success'`: a failed
+  # verification job does not skip reconciliation after the report it reached succeeds,
+  # while a rejected failure report write still stops reconciliation before it could apply
+  # an older resolution and close the open issue. The top-level group stays per run so
+  # verification and report runs are never replaced while they wait.
   reconcile:
     name: Reconcile the tag issue state
     needs: report
-    if: success()
+    if: ${{ !cancelled() && needs.report.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
