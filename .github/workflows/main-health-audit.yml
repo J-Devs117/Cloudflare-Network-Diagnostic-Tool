@@ -452,8 +452,8 @@ jobs:
           run_id=${{ github.run_id }}
           read_runs() {
             body=$(gh issue view "$1" --json body --jq '.body')
-            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[].body')
-            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
+            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, "", n); if (n != "" && length(n) <= 18) print n}' | sort -n | tail -1 || true)
           }
           # A staged deadline log judged nothing either, so this step closes nothing at all:
           # the real audit issue and the deadline issue both stay as they are, and the next
@@ -556,8 +556,8 @@ jobs:
           run_id=${{ github.run_id }}
           read_runs() {
             issue_body=$(gh issue view "$1" --json body --jq '.body')
-            issue_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[].body')
-            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+            issue_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
+            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, "", n); if (n != "" && length(n) <= 18) print n}' | sort -n | tail -1 || true)
           }
           escalated=$(grep '^escalate: ' main-health.log || true)
           # A walk that stopped short has not dated a streak past the deadline it stopped
@@ -692,8 +692,8 @@ jobs:
           run_id=${{ github.run_id }}
           read_runs() {
             issue_body=$(gh issue view "$1" --json body --jq '.body')
-            issue_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[].body')
-            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+            issue_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
+            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, "", n); if (n != "" && length(n) <= 18) print n}' | sort -n | tail -1 || true)
           }
           stalled=$(grep '^stalled: ' pr-runs.log || true)
           state=$(sed -n 's/^state: \([a-z]*\).*/\1/p' pr-runs.log | head -1)
@@ -835,8 +835,8 @@ jobs:
           run_id=${{ github.run_id }}
           read_runs() {
             issue_body=$(gh issue view "$1" --json body --jq '.body')
-            issue_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[].body')
-            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+            issue_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
+            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, "", n); if (n != "" && length(n) <= 18) print n}' | sort -n | tail -1 || true)
           }
           plan=$(sh Tools/dispatcher-issue.sh \
             --log dispatcher-watch.log \

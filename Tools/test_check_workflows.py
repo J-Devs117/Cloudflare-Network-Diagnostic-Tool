@@ -2584,6 +2584,8 @@ class ScheduledAuditRule:
             "if": "success()",
             "run": run
             or ("set -o pipefail\n" if pipefail else "")
+            + check_workflows.ISSUE_BOT_COMMENTS
+            + "\n"
             + check_workflows.ISSUE_LAST_RUN
             + "\n"
             + check_workflows.ISSUE_RUN_ID
@@ -3170,11 +3172,14 @@ class ScheduledAuditRule:
         and `assert_fails` holds each case to one problem.
         """
         return (
-            check_workflows.ISSUE_LAST_RUN
+            check_workflows.ISSUE_BOT_COMMENTS
+            + "\n"
+            + check_workflows.ISSUE_LAST_RUN
             + "\n"
             + check_workflows.ISSUE_RUN_ID
             + "\n"
-            + 'if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then\n'
+            + check_workflows.ISSUE_NEWER_REPORT
+            + "\n"
             + '  printf \'a newer run reported, so the issue stays open\\n\'\n'
             + "else\n"
             + close
@@ -3615,7 +3620,12 @@ class KeyAuditNewestReportRule(unittest.TestCase):
         """A closer that reads the newest run and compares it, as far as the flags say."""
         run = ""
         if read:
-            run += check_workflows.ISSUE_LAST_RUN + "\n"
+            run += (
+                check_workflows.ISSUE_BOT_COMMENTS
+                + "\n"
+                + check_workflows.ISSUE_LAST_RUN
+                + "\n"
+            )
         run += LOOKUP + '\nif [ -n "$number" ]; then\n'
         if guard:
             run += (
@@ -3650,6 +3660,109 @@ class KeyAuditNewestReportRule(unittest.TestCase):
                 for problem in problems
             ),
             problems,
+        )
+
+    def unfiltered_comments(self, name="comments"):
+        return (
+            f"{name}=$(gh api --paginate "
+            '"repos/${{ github.repository }}/issues/$1/comments" --jq \'.[].body\')'
+        )
+
+    def test_a_closer_that_reads_every_authors_comments_fails(self):
+        run = self.close().replace(
+            check_workflows.ISSUE_BOT_COMMENTS,
+            self.unfiltered_comments(),
+            1,
+        )
+        problems = self.problems_for(self.closer(run))
+        self.assertTrue(any("every author" in problem for problem in problems), problems)
+
+    def test_a_second_unfiltered_comment_read_after_the_filtered_one_fails(self):
+        run = self.close() + "\n" + self.unfiltered_comments() + "\n"
+        problems = self.problems_for(self.closer(run))
+        self.assertTrue(any("every author" in problem for problem in problems), problems)
+
+    def test_a_commented_filter_does_not_cover_an_unfiltered_read(self):
+        run = self.close().replace(
+            check_workflows.ISSUE_BOT_COMMENTS,
+            "# "
+            + check_workflows.ISSUE_BOT_COMMENTS
+            + "\n"
+            + self.unfiltered_comments(),
+            1,
+        )
+        problems = self.problems_for(self.closer(run))
+        self.assertTrue(any("every author" in problem for problem in problems), problems)
+
+    def test_the_issue_comments_variant_is_held_to_one_filtered_read(self):
+        kept = self.close().replace(
+            check_workflows.ISSUE_BOT_COMMENTS,
+            check_workflows.ISSUE_BOT_COMMENTS_KEPT,
+            1,
+        ).replace(
+            check_workflows.ISSUE_LAST_RUN,
+            check_workflows.ISSUE_LAST_RUN_KEPT,
+            1,
+        )
+        self.assertFalse(
+            [
+                problem
+                for problem in self.problems_for(self.closer(kept))
+                if "every author" in problem
+            ]
+        )
+        unfiltered = kept.replace(
+            check_workflows.ISSUE_BOT_COMMENTS_KEPT,
+            self.unfiltered_comments("issue_comments"),
+            1,
+        )
+        problems = self.problems_for(self.closer(unfiltered))
+        self.assertTrue(any("every author" in problem for problem in problems), problems)
+
+    def test_a_closer_that_keeps_the_unbounded_read_fails(self):
+        old = (
+            "reported=$(printf '%s\\n%s\\n' \"$body\" \"$comments\" | grep -o "
+            "'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)"
+        )
+        run = self.close().replace(check_workflows.ISSUE_LAST_RUN, old, 1)
+        problems = self.problems_for(self.closer(run))
+        self.assertTrue(
+            any("does not read the newest run" in problem for problem in problems), problems
+        )
+
+    def newest_from(self, body, comments):
+        script = (
+            f"body='{body}'\ncomments='{comments}'\n"
+            + check_workflows.ISSUE_LAST_RUN
+            + '\nprintf "%s" "$reported"\n'
+        )
+        run = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            encoding="utf-8",
+            text=True,
+            check=True,
+        )
+        return run.stdout
+
+    def test_run_ids_over_eighteen_digits_are_ignored(self):
+        self.assertEqual(
+            self.newest_from(
+                "actions/runs/1240",
+                "actions/runs/3300 actions/runs/" + "9" * 24,
+            ),
+            "3300",
+        )
+        self.assertEqual(
+            self.newest_from(
+                "actions/runs/3300",
+                "actions/runs/" + "9" * 19,
+            ),
+            "3300",
+        )
+        self.assertEqual(
+            self.newest_from("", "actions/runs/" + "9" * 18),
+            "9" * 18,
         )
 
     def test_every_audit_declares_the_newest_report(self):

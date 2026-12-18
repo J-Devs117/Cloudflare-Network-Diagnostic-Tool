@@ -877,14 +877,19 @@ DRILL_PASS_CLAIM = "A run that passes closes this issue."
 # A pass proves only its own checkout: an older run can finish after a newer one has
 # already reported a failure, and a closer that closes there takes the newer report away.
 # Every step that closes an issue therefore reads the newest run the issue's body and
-# comments name, and closes only when that run is not newer than its own — main-health's
-# four closing steps as well as each audit's pass closer. `unread` is what goes wrong
-# without the read, `uncompared` without an id to compare against, and `unguarded` without
-# the comparison itself.
+# trusted comments name, and closes only when that run is not newer than its own —
+# main-health's four closing steps as well as each audit's pass closer. `unread` is what
+# goes wrong without the read, `unfiltered` when it reads comments from every author,
+# `uncompared` without an id to compare against, and `unguarded` without the comparison
+# itself.
 NEWEST_RUN = {
     "unread": (
         "does not read the newest run the issue's body and comments name, so it cannot "
         "tell a fault it repaired from one a newer run reported"
+    ),
+    "unfiltered": (
+        "reads comments from every author, so a participant can change which report "
+        "decides closure"
     ),
     "uncompared": (
         "compares the newest report with no id of its own, so the guard reads an empty "
@@ -1503,9 +1508,25 @@ ISSUE_LOOKUP = (
 # run id only grows, so the newest id the issue names says whether anything was written
 # since this run started. The read and the guard it feeds are pinned whole, because a
 # closer that dropped either would close a report it never read.
+#
+# Only comments by `github-actions[bot]` are read: a participant with comment access can
+# add a run link to the issue, and reading every author's comments lets that comment keep
+# the issue open or make a newer real report disappear. The issue body is trusted already
+# because ISSUE_LOOKUP checks the issue's author. Run ids longer than 18 digits are ignored:
+# `[ -gt ]` compares signed 64-bit integers, and an oversized number would make the test
+# fail inside `if` and run the close branch over a real report.
+ISSUE_BOT_COMMENTS = (
+    'comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" '
+    "--jq '.[] | select(.user.login == \"github-actions[bot]\") | .body')"
+)
+ISSUE_BOT_COMMENTS_KEPT = (
+    'issue_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" '
+    "--jq '.[] | select(.user.login == \"github-actions[bot]\") | .body')"
+)
 ISSUE_LAST_RUN = (
     "reported=$(printf '%s\\n%s\\n' \"$body\" \"$comments\" | grep -o "
-    "'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)"
+    "'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, \"\", n); "
+    "if (n != \"\" && length(n) <= 18) print n}' | sort -n | tail -1 || true)"
 )
 # The same read for a step that writes a body of its own: main-health's deadline,
 # pull-request and dispatcher steps compose the text they file in `$body`, so their read
@@ -1513,7 +1534,8 @@ ISSUE_LAST_RUN = (
 # One read or the other, never neither: both name the newest run the same way.
 ISSUE_LAST_RUN_KEPT = (
     "reported=$(printf '%s\\n%s\\n' \"$issue_body\" \"$issue_comments\" | grep -o "
-    "'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)"
+    "'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, \"\", n); "
+    "if (n != \"\" && length(n) <= 18) print n}' | sort -n | tail -1 || true)"
 )
 ISSUE_LAST_RUN_FORMS = (ISSUE_LAST_RUN, ISSUE_LAST_RUN_KEPT)
 # The id that guard compares against, kept in a shell variable: compared as the expression
@@ -5282,6 +5304,26 @@ past 65,536 characters is refused with a 422 that files nothing.
             ):
                 if not any(form in script for form in forms):
                     fail(f"{label}: {who} {lost}")
+            read_form = next(
+                (form for form in ISSUE_LAST_RUN_FORMS if form in script), None
+            )
+            if read_form is not None:
+                expected = (
+                    ISSUE_BOT_COMMENTS
+                    if read_form == ISSUE_LAST_RUN
+                    else ISSUE_BOT_COMMENTS_KEPT
+                )
+                fetches = [
+                    line.strip()
+                    for line in script.splitlines()
+                    if "/comments" in line
+                ]
+                if fetches != [expected]:
+                    fail(
+                        f"{label}: {who} {newest['unfiltered']} — its comment read must "
+                        "be exactly one `/comments` line, the pinned filtered line, and "
+                        f"its script has {len(fetches)} such line(s)"
+                    )
     if len(problems) == before:
         print(
             f"ok {label}: {audit['summary']}, with its own token, reporting its "

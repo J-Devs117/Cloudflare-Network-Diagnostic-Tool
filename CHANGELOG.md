@@ -156,6 +156,17 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `Tools/test_check_workflows.py` pins all five declarations, gives its shared closer
   fixture the same three lines, and drops each of the four main-health steps' three lines
   in turn, which is 6 new cases beside the 4 that cover the rule itself.
+- Every audit closer now reads only issue comments written by `github-actions[bot]`, so a
+  participant with comment access can no longer add a run link that keeps a resolved
+  issue open or hides a genuine newer report. `ISSUE_BOT_COMMENTS` and
+  `ISSUE_BOT_COMMENTS_KEPT` pin the filtered comment read, and the body read ignores a
+  run id longer than 18 digits, which `[ -gt ]` cannot compare and which previously made
+  the condition fail and run the close branch over a newer report.
+  `Tools/check-workflows.py` now requires the only `/comments` line in a closer to be
+  the filtered pinned line, and `Tools/test_check_workflows.py` covers a second
+  unfiltered read, a commented-out filter beside one, the `issue_comments` variant, the
+  old unbounded read and the 18/19-digit boundary beside a newer run. `CONTRIBUTING.md`
+  describes the trusted comment read and the 18-digit cap.
 - `Tools/check-workflows.py` now holds a `body_compare` reporter's write inside the
   comparison: `gh issue edit` has to sit in the branch `if [ "$open" != "$findings" ]`
   opens, not only somewhere in the step, because a step can keep the comparison, leave its
