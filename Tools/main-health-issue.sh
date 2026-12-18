@@ -13,6 +13,7 @@
 # asked for to sitting inside that branch rather than anywhere in the body.
 #
 #     sh Tools/main-health-issue.sh --log PATH --run-url URL --trigger WORD
+#         [--attempt N] [--observed-at EPOCH]
 #         [--simulate_failure BOOL] [--simulate_drift BOOL] [--simulate_partial BOOL]
 #
 # `--trigger` is how the run that filed the issue was started — `scheduled`, `push-triggered`
@@ -37,12 +38,14 @@ body_dir=$(dirname "$0")
 log=''
 run_url=''
 trigger=''
+attempt=1
+observed_at=0
 simulate_failure=false
 simulate_drift=false
 simulate_partial=false
 
 usage() {
-    printf 'usage: %s --log PATH --run-url URL --trigger WORD [--simulate_failure BOOL] [--simulate_drift BOOL] [--simulate_partial BOOL]\n' "${0##*/}" >&2
+    printf 'usage: %s --log PATH --run-url URL --trigger WORD [--attempt N] [--observed-at EPOCH] [--simulate_failure BOOL] [--simulate_drift BOOL] [--simulate_partial BOOL]\n' "${0##*/}" >&2
     exit 2
 }
 
@@ -58,6 +61,12 @@ while [ "$#" -gt 0 ]; do
             ;;
         --run-url)
             run_url=$option_value
+            ;;
+        --attempt)
+            attempt=$option_value
+            ;;
+        --observed-at)
+            observed_at=$option_value
             ;;
         --trigger)
             trigger=$option_value
@@ -82,6 +91,18 @@ done
 # Without it every branch would have to choose a trigger, and the one it used to choose was
 # "scheduled": a workflow that stopped passing it would file a false one rather than fail.
 [ -n "$trigger" ] || usage
+case $attempt in
+    '' | *[!0-9]*)
+        printf '%s: --attempt takes digits, not %s\n' "${0##*/}" "$attempt" >&2
+        exit 2
+        ;;
+esac
+case $observed_at in
+    '' | *[!0-9]*)
+        printf '%s: --observed-at takes digits, not %s\n' "${0##*/}" "$observed_at" >&2
+        exit 2
+        ;;
+esac
 
 # A drill's value is the input a dispatch renders, so anything else is a mistake in the
 # workflow rather than a false: reading `trueish` as off would file a drilled run's issue as
@@ -163,4 +184,4 @@ detail=$(printf '%s\n' "$detail" | sh "$body_dir/cap-issue-body.sh") || exit 1
 printf '%s\n\n' "$opening"
 printf '%s\n' "$detail" | sed 's/^/    /'
 printf '\n%s\n' "$closing"
-printf '<!-- failure-report: %s -->\n' "$run_url"
+printf '<!-- failure-report: %s attempt=%s at=%s -->\n' "$run_url" "$attempt" "$observed_at"

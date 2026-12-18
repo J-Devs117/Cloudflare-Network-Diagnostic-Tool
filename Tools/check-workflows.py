@@ -939,6 +939,14 @@ NEWEST_RUN = {
         "compares the newest report with no id of its own, so the guard reads an empty "
         "value and every numeric test against it fails"
     ),
+    "unattempted": (
+        "compares the newest report without this run's attempt, so a rerun of the same "
+        "run id cannot be ordered against it"
+    ),
+    "unkeyed": (
+        "does not define is_newer to compare observation time, run id and attempt, so "
+        "a rerun of an older run id cannot be ordered against a later observation"
+    ),
     "unguarded": (
         "closes the issue without comparing that run with this one, so a run that "
         "finished after a newer revision reported takes that report away"
@@ -1942,7 +1950,29 @@ ISSUE_MISS_LOGINS_DEADLINE = issue_miss_logins("DEADLINE_ISSUE")
 # report of a newer failure. A run id is a 10- or 11-digit number, so the read keeps plain
 # decimal values of no more than 18 digits — under the largest 64-bit integer — and drops
 # a leading zero, which a shell can read as an invalid octal number.
-ISSUE_REPORTED_RANGE = "length($NF) <= 18 && $NF !~ /^0/"
+ISSUE_REPORTED_RANGE = "length(run) <= 18 && run !~ /^0/"
+ISSUE_FIELD_RANGE = "length(part) <= 18 && part !~ /^0/"
+# Every failure and resolution marker names its run URL, attempt and observation time.
+# This awk turns each matching line into `at run attempt`, defaulting an older marker that
+# holds only a URL to at=0 and attempt=1, and validates each numeric field the way the read
+# validates run ids: 18 digits at most, no leading zero, so Bash can compare it. The caller
+# sorts the triples numerically and keeps the last, so the newest marker wins by observation
+# time, then run id, then attempt.
+ISSUE_TUPLE_AWK = (
+    "awk '{"
+    "if (match($0, /actions\\/runs\\/[0-9]+/)) {"
+    "run=substr($0, RSTART+13, RLENGTH-13);"
+    "if (" + ISSUE_REPORTED_RANGE + ") {"
+    "attempt=1; at=0;"
+    "if (match($0, / attempt=[0-9]+/)) { part=substr($0, RSTART+9, RLENGTH-9); "
+    "if (" + ISSUE_FIELD_RANGE + ") attempt=part }"
+    "if (match($0, / at=[0-9]+/)) { part=substr($0, RSTART+4, RLENGTH-4); "
+    "if (part == \"0\" || (" + ISSUE_FIELD_RANGE + ")) at=part }"
+    "print at, run, attempt"
+    "}"
+    "}"
+    "}'"
+)
 # A close comment from a passing run names that run's URL too, as a failure report does.
 # Only a failure report may keep or reopen the issue, so every failure report carries this
 # marker around the run URL it names, and the read keeps only the URL inside it. The marker
@@ -1999,24 +2029,41 @@ ISSUE_LEGACY_REPORT = (
 # The start of the read, whatever body it reads. The forms below pin the whole line; this
 # marker is what tells a read that lacks the range from a step with no read at all, so the
 # rule names the right one.
-ISSUE_LAST_RUN_READ = "reported=$(printf '%s"
-ISSUE_LAST_RESOLUTION_READ = "resolved=$(printf '%s"
+ISSUE_LAST_RUN_READ = "reported_key=$(printf '%s"
+ISSUE_LAST_RESOLUTION_READ = "resolved_key=$(printf '%s"
+ISSUE_LAST_RUN_SPLIT = "; resolved_key="
+ISSUE_KEY_PARSE = (
+    "reported_at=${reported_key%% *}; reported=${reported_key#* }; "
+    "reported_attempt=${reported##* }; reported=${reported% *}; "
+    "resolved_at=${resolved_key%% *}; resolved=${resolved_key#* }; "
+    "resolved_attempt=${resolved##* }; resolved=${resolved% *}"
+)
+
+
+def issue_report_key(body, comments):
+    source = f"printf '%s\\n%s\\n' \"${body}\" \"${comments}\""
+    selection = (
+        f"awk '(NR == 1 && /{ISSUE_LEGACY_BODY}/) || /{ISSUE_REPORT_MARKER}/ || "
+        f"/{ISSUE_LEGACY_REPORT}/'"
+    )
+    return (
+        f"reported_key=$({source} | {selection} | {ISSUE_TUPLE_AWK} | "
+        "sort -n -k1,1 -k2,2 -k3,3 | tail -1 || true)"
+    )
+
+
+def issue_resolution_key(body, comments):
+    source = f"printf '%s\\n%s\\n' \"${body}\" \"${comments}\""
+    return (
+        f"resolved_key=$({source} | awk '/{ISSUE_RESOLUTION_MARKER}/' | "
+        f"{ISSUE_TUPLE_AWK} | sort -n -k1,1 -k2,2 -k3,3 | tail -1 || true)"
+    )
 
 
 def issue_last_run(body, comments):
-    source = f"printf '%s\\n%s\\n' \"${body}\" \"${comments}\""
-    reports = (
-        f"reported=$({source} | awk '(NR == 1 && /{ISSUE_LEGACY_BODY}/) || "
-        f"/{ISSUE_REPORT_MARKER}/ || /{ISSUE_LEGACY_REPORT}/ {{ print }}' | "
-        "grep -o 'actions/runs/[0-9]*' | "
-        f"awk -F/ '{ISSUE_REPORTED_RANGE} {{print $NF}}' | sort -n | tail -1 || true)"
-    )
-    resolutions = (
-        f"resolved=$({source} | grep -o '{ISSUE_RESOLUTION_MARKER}' | "
-        "grep -o 'actions/runs/[0-9]*' | "
-        f"awk -F/ '{ISSUE_REPORTED_RANGE} {{print $NF}}' | sort -n | tail -1 || true)"
-    )
-    return reports + "; " + resolutions
+    reports = issue_report_key(body, comments)
+    resolutions = issue_resolution_key(body, comments)
+    return reports + "; " + resolutions + "; " + ISSUE_KEY_PARSE
 
 
 ISSUE_LAST_RUN = issue_last_run("body", "comments")
@@ -2027,10 +2074,38 @@ ISSUE_LAST_RUN_FORMS = (ISSUE_LAST_RUN, ISSUE_LAST_RUN_KEPT)
 # itself, the value is what shellcheck reads as an invalid number, and an unquoted expansion
 # there is the one place the step could compare the wrong thing.
 ISSUE_RUN_ID = "run_id=${{ github.run_id }}"
+ISSUE_RUN_ATTEMPT = "run_attempt=${{ github.run_attempt }}"
 # The time this run observed what it judged, set before the audit step and carried with
 # every failure marker, so a fresh observation from a rerun of an older run id can update
 # the issue while a delayed older observation still cannot replace a newer one.
 ISSUE_OBSERVED_AT = "observed_at=${OBSERVED_AT:-$(date +%s)}"
+# Compare two markers by observation time when both carry one, and by run id and attempt
+# otherwise. Older markers without a time or attempt stay ordered by run id and count as
+# attempt 1. The shared helper keeps reruns of an older run id from being judged by that
+# id alone after a later observation, while a same-second tie still orders by id and
+# attempt.
+ISSUE_NEWER_FUNCTION = (
+    "is_newer() {",
+    'local a_at="${1:-0}" a_run="${2:-0}" a_attempt="${3:-1}" b_at="${4:-0}" b_run="${5:-0}" b_attempt="${6:-1}"',
+    'if [ "$a_at" -gt 0 ] && [ "$b_at" -gt 0 ]; then',
+    '[ "$a_at" -gt "$b_at" ] || { [ "$a_at" -eq "$b_at" ] && { [ "$a_run" -gt "$b_run" ] || { [ "$a_run" -eq "$b_run" ] && [ "$a_attempt" -gt "$b_attempt" ]; }; }; }',
+    "else",
+    '[ "$a_run" -gt "$b_run" ] || { [ "$a_run" -eq "$b_run" ] && [ "$a_attempt" -gt "$b_attempt" ]; }',
+    "fi",
+    "}",
+)
+ISSUE_NEWER_REPORT_TEST = (
+    'is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" '
+    '"${observed_at:-0}" "$run_id" "${run_attempt:-1}" && '
+    '{ [ -z "$resolved" ] || is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" '
+    '"${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }'
+)
+ISSUE_RESOLVED_NEWER = (
+    'if [ -n "$resolved" ] && is_newer "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}" '
+    '"${observed_at:-0}" "$run_id" "${run_attempt:-1}" && '
+    '{ [ -z "$reported" ] || ! is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" '
+    '"${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then'
+)
 ISSUE_RUN_MARKER = (
     'run_marker="<!-- failure-report: $run_url attempt=${{ github.run_attempt }} '
     'at=$observed_at -->"'
@@ -2063,22 +2138,24 @@ ISSUE_READ_AFTER_CLOSE_LINES = (
 ISSUE_RECONCILE_CALL = 'reconcile_issue "$number"'
 ISSUE_RECONCILE_LINES = (
     "reconcile_issue() {",
+    *ISSUE_NEWER_FUNCTION,
     "read_reconcile_runs() {",
     'body=$(gh issue view "$1" --json body --jq \'.body\') || return 1',
     'comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq \'.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body\') || return 1',
-    'reported=$(printf \'%s\\n%s\\n\' "$body" "$comments" | awk \'(NR == 1 && /^(The .*audit|Verifying )/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* (failed|was drilled) on run|The key audit (failed|was drilled) on run|The .* key audit (failed|was drilled) on run)/ { print }\' | grep -o \'actions/runs/[0-9]*\' | awk -F/ \'length($NF) <= 18 && $NF !~ /^0/ {print $NF}\' | sort -n | tail -1 || true)',
-    'resolved=$(printf \'%s\\n%s\\n\' "$body" "$comments" | grep -o \'^<!-- resolution: [^>]*-->$\' | grep -o \'actions/runs/[0-9]*\' | awk -F/ \'length($NF) <= 18 && $NF !~ /^0/ {print $NF}\' | sort -n | tail -1 || true)',
+    issue_report_key("body", "comments"),
+    issue_resolution_key("body", "comments"),
+    ISSUE_KEY_PARSE,
     "}",
     'state=$(gh issue view "$1" --json state --jq \'.state\') || exit 1',
     'if [ "$state" = "CLOSED" ]; then',
     'read_reconcile_runs "$1" || exit 1',
-    'if [ -n "$resolved" ] && [ "$resolved" -gt "$run_id" ] && { [ -z "$reported" ] || [ "$reported" -le "$resolved" ]; }; then',
+    ISSUE_RESOLVED_NEWER,
     'printf \'run %s already resolved issue #%s after this failure started, so it stays closed\\n\' "$resolved" "$1"',
     "else",
     'gh issue reopen "$1"',
     "# A pass can record its resolution between the read above and this reopen.",
     'read_reconcile_runs "$1" || exit 1',
-    'if [ -n "$resolved" ] && [ "$resolved" -gt "$run_id" ] && { [ -z "$reported" ] || [ "$reported" -le "$resolved" ]; }; then',
+    ISSUE_RESOLVED_NEWER,
     'gh issue close "$1"',
     "# A failure can be reported between the read above and this close, so read",
     "# again after closing and reopen the issue when a newer failure is there.",
@@ -2090,7 +2167,7 @@ ISSUE_RECONCILE_LINES = (
     'gh issue reopen "$1" || return 1',
     'gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it." || return 1',
     "return 1",
-    'elif [ -n "$reported" ] && [ "$reported" -gt "$run_id" ] && { [ -z "$resolved" ] || [ "$reported" -gt "$resolved" ]; }; then',
+    'elif [ -n "$reported" ] && ' + ISSUE_NEWER_REPORT_TEST + '; then',
     'gh issue reopen "$1" || return 1',
     'gh issue comment "$1" --body "Run $reported reported on this issue while this pass was closing it, so it is open again." || return 1',
     "else",
@@ -2103,10 +2180,8 @@ ISSUE_RECONCILE_LINES = (
     "fi",
     "}",
 )
-ISSUE_NEWER_REPORT = (
-    'if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ] && '
-    '{ [ -z "$resolved" ] || [ "$reported" -gt "$resolved" ]; }; then'
-)
+ISSUE_NEWER_REPORT = 'if [ -n "$reported" ] && ' + ISSUE_NEWER_REPORT_TEST + '; then'
+ISSUE_NEWER_REPORT_ELIF = "elif" + ISSUE_NEWER_REPORT[2:]
 # A close cannot be conditional on what a read saw, so `verify-release.yml` reads the issue
 # again after closing it and reopens it on a newer run id, which puts back a report that
 # landed between the read and the close. The reporter has the other half of that race — a
@@ -2126,12 +2201,15 @@ ISSUE_REPORTER_COMMENTS = (
     ".user.login == \"app/github-actions\" or .user.login == \"github-actions\") | .body')"
 )
 ISSUE_REPORTER_RESOLVED = (
-    "resolved=$(printf '%s\\n' \"$resolution_comments\" | "
-    f"grep -o '{ISSUE_RESOLUTION_MARKER}' | grep -o 'actions/runs/[0-9]*' | "
-    f"awk -F/ '{ISSUE_REPORTED_RANGE} {{print $NF}}' | sort -n | tail -1 || true)"
+    "resolved_key=$(printf '%s\\n' \"$resolution_comments\" | "
+    f"awk '/{ISSUE_RESOLUTION_MARKER}/' | {ISSUE_TUPLE_AWK} | "
+    "sort -n -k1,1 -k2,2 -k3,3 | tail -1 || true); "
+    "resolved_at=${resolved_key%% *}; resolved=${resolved_key#* }; "
+    "resolved_attempt=${resolved##* }; resolved=${resolved% *}"
 )
 ISSUE_REPORTER_NEWER_RESOLUTION = (
-    'if [ -n "$resolved" ] && [ "$resolved" -gt "$run_id" ]; then'
+    'if [ -n "$resolved" ] && is_newer "${resolved_at:-0}" "$resolved" '
+    '"${resolved_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}"; then'
 )
 
 # Every audit whose steps close an issue reads the issue again after a close and reopens it
@@ -2272,7 +2350,7 @@ def newest_run_problems(script, messages):
     """Yield missing freshness checks in diagnostic order."""
     for line in script.splitlines():
         if ISSUE_LAST_RUN_READ in line and ISSUE_REPORTED_RANGE not in line.split(
-            "; resolved=", 1
+            ISSUE_LAST_RUN_SPLIT, 1
         )[0]:
             yield messages["unbounded"]
             break
@@ -2295,8 +2373,13 @@ def newest_run_problems(script, messages):
         yield messages["unread"]
     if ISSUE_RUN_ID not in script:
         yield messages["uncompared"]
+    if ISSUE_RUN_ATTEMPT not in script:
+        yield messages["unattempted"]
     if ISSUE_NEWER_REPORT not in script:
         yield messages["unguarded"]
+        return
+    if not has_lines(script, ISSUE_NEWER_FUNCTION):
+        yield messages["unkeyed"]
         return
 
     # Each lookup invalidates the previous read, including when a step handles a drill
@@ -2348,21 +2431,20 @@ ISSUE_BODY_READ = "issue_body=$(gh issue view \"$number\" --json body --jq '.bod
 ISSUE_OPEN_BODY = (
     "open=$(printf '%s\\n' \"$issue_body\" | sed -n 's/^    //p')"
 )
-ISSUE_BODY_RUN = (
-    "body_run=$(printf '%s\\n' \"$issue_body\" | awk 'NR == 1 || "
-    "/^<!-- failure-report: [^>]*-->$/ { print }' | grep -o 'actions/runs/[0-9]*' | "
-    "awk -F/ 'length($NF) <= 18 && $NF !~ /^0/ {print $NF}' | sort -n | tail -1 || true)"
+ISSUE_BODY_SELECTOR = "awk 'NR == 1 || /^<!-- failure-report: [^>]*-->$/ { print }'"
+ISSUE_BODY_KEY = (
+    'body_key=$(printf \'%s\\n\' "$issue_body" | '
+    + ISSUE_BODY_SELECTOR
+    + ' | '
+    + ISSUE_TUPLE_AWK
+    + ' | sort -n -k1,1 -k2,2 -k3,3 | tail -1 || true)'
 )
-ISSUE_BODY_AT = (
-    "body_at=$(printf '%s\\n' \"$issue_body\" | "
-    "awk '/^<!-- failure-report: [^>]*-->$/ { print }' | grep -o ' at=[0-9]*' | "
-    "awk -F= 'length($2) <= 18 && $2 !~ /^0/ {print $2}' | sort -n | tail -1 || true)"
-)
+ISSUE_BODY_RUN = "body_run=${body_key#* }; body_run=${body_run% *}"
+ISSUE_BODY_AT = "body_at=${body_key%% *}"
+ISSUE_BODY_ATTEMPT = "body_attempt=${body_key##* }"
 ISSUE_BODY_OLDER_GUARD = (
-    'if { [ -n "$body_at" ] && [ "$body_at" -gt "$observed_at" ]; } || '
-    '{ [ -n "$body_at" ] && [ "$body_at" -eq "$observed_at" ] && '
-    '[ -n "$body_run" ] && [ "$body_run" -gt "$run_id" ]; } || '
-    '{ [ -z "$body_at" ] && [ -n "$body_run" ] && [ "$body_run" -gt "$run_id" ]; }; then'
+    'if [ -n "$body_run" ] && is_newer "${body_at:-0}" "$body_run" "${body_attempt:-1}" '
+    '"${observed_at:-0}" "$run_id" "${run_attempt:-1}"; then'
 )
 ISSUE_BODY_DIFFERS = 'if [ "$open" != "$findings" ]; then'
 ISSUE_BODY_MARKER_ABSENT = (
@@ -5292,7 +5374,7 @@ def audit_body_script(label, body, entry, drill, drift, sources):
                 f"{label}: the step prints {body['fallback']!r} but not into {path}, so the "
                 "body it falls back to is never the one the issue commands read"
             )
-    for argument in ("--log", "--run-url"):
+    for argument in ("--log", "--run-url", "--attempt", "--observed-at"):
         if block and not passes_argument(block, argument):
             fail(
                 f"{label}: the step that reports a failure never passes {argument} a "
@@ -5460,6 +5542,8 @@ def check_dispatcher_issue(label, data, sources=None):
     for argument, what in (
         ("--log", "the log the run wrote, so nothing is judged at all"),
         ("--run-url", "the run, so the body names no run"),
+        ("--attempt", "the run attempt, so reruns of one run id cannot be ordered"),
+        ("--observed-at", "the observation time, so an older report cannot replace a newer one"),
     ):
         if not passes_argument(block, argument):
             fail(
@@ -5939,9 +6023,19 @@ past 65,536 characters is refused with a 422 that files nothing.
                 "so a rerun of an older run id cannot update a newer body",
             ),
             (
+                ISSUE_RUN_ATTEMPT,
+                "never records the run attempt it compares",
+                "so a rerun of the same run id cannot be ordered against the open body",
+            ),
+            (
                 ISSUE_RUN_MARKER,
                 "never builds its failure marker with the observation time",
                 "so freshness falls back to the original run id alone",
+            ),
+            (
+                ISSUE_BODY_KEY,
+                "never reads the newest report on the open issue as a triple",
+                "so the open body's time, run id and attempt cannot be compared together",
             ),
             (
                 ISSUE_BODY_RUN,
@@ -5952,6 +6046,11 @@ past 65,536 characters is refused with a 422 that files nothing.
                 ISSUE_BODY_AT,
                 "never reads when the open body's report was observed",
                 "so a delayed observation can replace a newer report",
+            ),
+            (
+                ISSUE_BODY_ATTEMPT,
+                "never reads the open body's run attempt",
+                "so a rerun of the same run id cannot be ordered against the open body",
             ),
             (
                 ISSUE_BODY_OLDER_GUARD,
@@ -5979,6 +6078,12 @@ past 65,536 characters is refused with a 422 that files nothing.
             if line not in script:
                 fail(f"{label}: the failure report {missing}, {cost}")
         if all(line in script for line, _, _ in fragments):
+            if not has_lines(script, ISSUE_NEWER_FUNCTION):
+                fail(
+                    f"{label}: the failure report does not define is_newer to compare "
+                    "observation time, run id and attempt, so a rerun of an older run id "
+                    "cannot be ordered against the open body"
+                )
             run_id_at = script.find(ISSUE_RUN_ID)
             guard_at = script.find(ISSUE_BODY_OLDER_GUARD)
             if run_id_at < 0 or run_id_at > guard_at:
@@ -7048,13 +7153,17 @@ past 65,536 characters is refused with a 422 that files nothing.
             elif (
                 ISSUE_BODY_READ not in escalating
                 or ISSUE_OBSERVED_AT not in escalating
+                or ISSUE_RUN_ATTEMPT not in escalating
                 or ISSUE_RUN_MARKER not in escalating
+                or ISSUE_BODY_KEY not in escalating
                 or ISSUE_BODY_RUN not in escalating
                 or ISSUE_BODY_AT not in escalating
+                or ISSUE_BODY_ATTEMPT not in escalating
                 or ISSUE_BODY_OLDER_GUARD not in escalating
                 or ISSUE_LIST_DIFFERS not in escalating
                 or ISSUE_LIST_MARKER_ABSENT not in escalating
                 or ISSUE_BODY_MARKER_COMMENT not in escalating
+                or not has_lines(escalating, ISSUE_NEWER_FUNCTION)
             ):
                 fail(
                     f"{label}: the escalation step does not record a repeated run or "
@@ -7208,13 +7317,17 @@ past 65,536 characters is refused with a 422 that files nothing.
             elif (
                 ISSUE_BODY_READ not in pr_run
                 or ISSUE_OBSERVED_AT not in pr_run
+                or ISSUE_RUN_ATTEMPT not in pr_run
                 or ISSUE_RUN_MARKER not in pr_run
+                or ISSUE_BODY_KEY not in pr_run
                 or ISSUE_BODY_RUN not in pr_run
                 or ISSUE_BODY_AT not in pr_run
+                or ISSUE_BODY_ATTEMPT not in pr_run
                 or ISSUE_BODY_OLDER_GUARD not in pr_run
                 or ISSUE_LIST_DIFFERS not in pr_run
                 or ISSUE_LIST_MARKER_ABSENT not in pr_run
                 or ISSUE_BODY_MARKER_COMMENT not in pr_run
+                or not has_lines(pr_run, ISSUE_NEWER_FUNCTION)
             ):
                 fail(
                     f"{label}: the step that files the pull-request issue does not record "

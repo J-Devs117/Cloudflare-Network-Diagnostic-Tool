@@ -347,18 +347,22 @@ it too, by `check_verify_report`. Every step that closes an issue also leaves it
 a newer run has written on it: it reads the newest run id the issue's body and comments
 name, since a run id only grows, and closes only when that run is not newer than itself, so
 a pass that finishes after a newer revision reported a failure cannot take that report away.
-Every scheduled audit's timed failure report ends with a line
-`<!-- failure-report: <run url> attempt=<n> at=<epoch> -->`: pin, ruleset and
-verify-release write that marker, and main-health writes it in its fallback body and in
-its deadline and pull-request bodies. Key-drift's failure report and main-health's normal
-composed body (`Tools/main-health-issue.sh`) end instead with
-`<!-- failure-report: <run url> -->`, with no attempt or time; the read accepts both.
-Every close comment ends with a line `<!-- resolution: <run url> -->`. The observation
-time is captured at the start of the audit step as `OBSERVED_AT` and carried in the timed
-failure marker. The read keeps
-failure markers and resolution markers apart, and a closer reopens only when the newest
-failure is newer than its own run and newer than the newest resolution. A newer pass
-therefore supersedes an older failure, and an ordinary passing comment changes nothing.
+Every scheduled audit's failure report ends with a line
+`<!-- failure-report: <run url> attempt=<n> at=<epoch> -->`: pin, ruleset, key-drift,
+verify-release and main-health write that marker, including main-health's fallback body,
+its deadline and pull-request bodies, and the bodies `Tools/main-health-issue.sh` and
+`Tools/dispatcher-issue.sh` compose. The read still accepts legacy markers without an
+attempt or time. Every close comment ends with a line
+`<!-- resolution: <run url> attempt=<n> at=<epoch> -->`; the read accepts the older
+URL-only form too. The observation time is captured at the start of the audit step as
+`OBSERVED_AT` and carried in the marker. The read keeps failure markers and resolution
+markers apart and compares the `(at, run_id, attempt)` triple: when both markers carry a
+time, the later time wins, with run id and attempt breaking a tie; when either lacks a
+time, run id and attempt decide instead. A missing attempt counts as 1 and a missing time
+as 0. A closer reopens only when the newest failure is newer than its own run and newer
+than the newest resolution. A newer pass therefore supersedes an older failure, a later
+attempt of the same run supersedes its earlier attempt, a rerun of an older run id with a
+later observation can update the issue, and an ordinary passing comment changes nothing.
 Reports from older workflow revisions carry no marker: the read also accepts a first line
 that starts an audit report or `Verifying`, and the opening lines of key-drift and
 verify-release failure comments. It
@@ -366,22 +370,25 @@ ignores indented diagnostics. `ISSUE_REPORT_MARKER`, `ISSUE_RESOLUTION_MARKER` a
 `ISSUE_LEGACY_*` pin these reads. The `comments` lookup pages through every comment and
 keeps only the three app logins, so a participant comment can neither keep nor reopen an
 issue and a report past the first hundred comments is still read. `ISSUE_LAST_RUN`,
-`ISSUE_RUN_ID`, `ISSUE_READ_RUNS` and `ISSUE_NEWER_REPORT` pin the read, the id it compares
-against, the call that runs the read and the guard, and each comparison needs the call
-after the lookup it reads: a closer that defines the reader and never calls it, or calls it
-only for the first issue it looks up, compares a value it never read. The read drops a
-value Bash cannot compare (`ISSUE_REPORTED_RANGE`), because a test that errors is false and
-the guard would close on it. All five `SCHEDULED_AUDITS` entries declare them with
+`ISSUE_RUN_ID`, `ISSUE_RUN_ATTEMPT`, `ISSUE_READ_RUNS`, `ISSUE_NEWER_FUNCTION` and
+`ISSUE_NEWER_REPORT` pin the read, the id and attempt it compares against, the call that
+runs the read, the shared comparison helper and the guard, and each comparison needs the
+call after the lookup it reads: a closer that defines the reader and never calls it, or
+calls it only for the first issue it looks up, compares a value it never read. The read
+drops a value Bash cannot compare (`ISSUE_REPORTED_RANGE`), because a test that errors is
+false and the guard would close on it. All five `SCHEDULED_AUDITS` entries declare them with
 `newest`, so an audit added without them fails `Validate`. The rule holds every step whose
 script can close an issue, `main-health-audit.yml`'s four included: its pass closer reads
 `$body` and `$comments`, and the three steps that compose a body of their own read it
 through `issue_body` and `issue_comments`, so the read never overwrites the body they file.
 Pin, ruleset and verify-release audit reporters, and main-health's deadline and pull-request
-steps, also compare observation times before run ids: the open body's newest `at=` is read
-as `body_at` and checked against `observed_at`, with a tie broken by `run_id`, and an
-untimed legacy body falls back to its `run_id`. A rerun of an older run id with a fresh
+steps, also compare observation times and attempts before run ids: the open body's newest
+failure marker is read as `(body_at, body_run, body_attempt)` and checked against
+`(observed_at, run_id, run_attempt)` through the same helper, and an untimed legacy body
+falls back to its run id with attempt 1. A rerun of an older run id with a fresh
 observation can therefore update the issue while an older observation cannot replace a
-newer report. `ISSUE_OBSERVED_AT`, `ISSUE_RUN_MARKER` and `ISSUE_BODY_AT` pin that metadata.
+newer report. `ISSUE_OBSERVED_AT`, `ISSUE_RUN_MARKER`, `ISSUE_BODY_KEY`, `ISSUE_BODY_RUN`,
+`ISSUE_BODY_AT` and `ISSUE_BODY_ATTEMPT` pin that metadata.
 Each close in the five audits named in `REOPENING_AUDITS` is followed by the same read again
 and a reopen when a newer failure supersedes the resolution: the read and the close are two
 calls, and a report that lands between them would otherwise close with the issue and stay
@@ -1076,7 +1083,8 @@ plus the drill issues, because a second finding filed as a comment sat below a b
 named only the first. The pin, ruleset and verify-release reporters each read the quoted
 lines in the open body and that body's newest failure marker. They rewrite the body only
 when the findings differ and no newer marker is there. When the findings match, the run
-records itself with a one-line `<!-- failure-report: <run url> -->` comment instead of
+records itself with a one-line
+`<!-- failure-report: <run url> attempt=<n> at=<epoch> -->` comment instead of
 rewriting the body, so an older run cannot replace newer findings while refreshing its
 marker, and a legacy unmarked body gains a marker on its next failure. Main-health's
 deadline and pull-request steps do the same for their bullet lists, and its main audit

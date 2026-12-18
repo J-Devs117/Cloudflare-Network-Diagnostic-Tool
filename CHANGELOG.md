@@ -242,14 +242,19 @@ entries have been removed. The first version in this repository is `1.0.0`.
   findings differ and no newer marker is there. A matching finding records its failure run
   as a one-line marker comment instead of rewriting the body, so an older run cannot
   replace newer findings while refreshing its marker. Main-health's deadline and
-  pull-request steps do the same for their bullet lists. The body guard compares
-  observation times first (`at=` on the open body's marker against this run's
-  `observed_at`) and falls back to run ids for untimed legacy bodies,
-  so a rerun of an older run id with a fresh observation can update the issue while an
-  older observation cannot replace a newer report. `ISSUE_BODY_AT`, `ISSUE_OBSERVED_AT`,
-  `ISSUE_RUN_MARKER`, `ISSUE_BODY_RUN`, `ISSUE_BODY_OLDER_GUARD`,
-  `ISSUE_BODY_MARKER_ABSENT` and `ISSUE_BODY_MARKER_COMMENT` pin these lines, and
-  `Tools/test_check_workflows.py` covers each.
+  pull-request steps do the same for their bullet lists. Failure and resolution markers
+  in all five scheduled audits now carry the run attempt and observation time, including
+  key-drift's failure marker. The shared reconciliation and close guards compare the
+  `(at, run_id, attempt)` triple: time decides first when both markers carry one, then run
+  id and attempt; untimed legacy markers fall back to run id and attempt. The body guard
+  reads the open body's marker as the same triple (`body_key`), so a rerun of an older run
+  id with a fresh observation can update the issue while an older observation cannot
+  replace a newer report, and a later attempt of the same run supersedes its earlier one.
+  `ISSUE_RUN_ATTEMPT`, `ISSUE_NEWER_FUNCTION`, `ISSUE_BODY_KEY`, `ISSUE_BODY_AT`,
+  `ISSUE_BODY_ATTEMPT`, `ISSUE_OBSERVED_AT`, `ISSUE_RUN_MARKER`, `ISSUE_BODY_RUN`,
+  `ISSUE_BODY_OLDER_GUARD`, `ISSUE_BODY_MARKER_ABSENT` and `ISSUE_BODY_MARKER_COMMENT` pin
+  these lines, and `Tools/test_check_workflows.py` covers each, including same-run higher
+  attempts and older run ids observed earlier.
 - `VerifyReleaseIssueBehavior` now writes its script to a UTF-8 temporary file and runs
   Bash with the ASCII path, so the em dash in the release title does not fail under
   `LC_ALL=C`.

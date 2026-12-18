@@ -144,9 +144,13 @@ CAP = (
 )
 
 def read_runs_helper():
-    """The closer read helper, with the post-close retry and its definitions."""
+    """The closer comparison helper, read helper, post-close retry and definitions."""
     return (
-        "read_runs() {\n"
+        "\n".join(check_workflows.ISSUE_NEWER_FUNCTION)
+        + "\n"
+        + check_workflows.ISSUE_RUN_ATTEMPT
+        + "\n"
+        + "read_runs() {\n"
         '  body=$(gh issue view "$1" --json body --jq \'.body\') || return 1\n'
         '  comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" '
         "--jq '.[] | " + check_workflows.ISSUE_APP_COMMENT_FILTER + "') || return 1\n"
@@ -177,6 +181,7 @@ def body_refresh(path):
         + "\n"
         f"findings=$(sed -n 's/^    //p' {path})\n"
         "run_id=${{ github.run_id }}\n"
+        "  " + check_workflows.ISSUE_RUN_ATTEMPT + "\n"
         "  " + check_workflows.ISSUE_OBSERVED_AT + "\n"
         "  " + check_workflows.ISSUE_RUN_MARKER + "\n"
         'if [ -z "$number" ]; then\n'
@@ -184,8 +189,10 @@ def body_refresh(path):
         "else\n"
         "  " + check_workflows.ISSUE_BODY_READ + "\n"
         "  " + check_workflows.ISSUE_OPEN_BODY + "\n"
+        "  " + check_workflows.ISSUE_BODY_KEY + "\n"
         "  " + check_workflows.ISSUE_BODY_RUN + "\n"
         "  " + check_workflows.ISSUE_BODY_AT + "\n"
+        "  " + check_workflows.ISSUE_BODY_ATTEMPT + "\n"
         "  " + check_workflows.ISSUE_BODY_OLDER_GUARD + "\n"
         "    printf 'a newer run already wrote this issue, so this body stays as it is\\n'\n"
         "  else\n"
@@ -5131,8 +5138,32 @@ class ReporterReconcileBehavior(unittest.TestCase):
             f"https://github.com/example/repo/actions/runs/{run_id} -->"
         )
 
+    @staticmethod
+    def timed_report(run_id, attempt, at):
+        return (
+            "<!-- failure-report: "
+            f"https://github.com/example/repo/actions/runs/{run_id} "
+            f"attempt={attempt} at={at} -->"
+        )
+
+    @staticmethod
+    def timed_resolution(run_id, attempt, at):
+        return (
+            "<!-- resolution: "
+            f"https://github.com/example/repo/actions/runs/{run_id} "
+            f"attempt={attempt} at={at} -->"
+        )
+
     def run_reconcile(
-        self, comments, state="CLOSED", fail_after_close=None, fail_at=None, fail_comment=False
+        self,
+        comments,
+        state="CLOSED",
+        fail_after_close=None,
+        fail_at=None,
+        fail_comment=False,
+        run_id=100,
+        run_attempt=1,
+        observed_at=0,
     ):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
@@ -5184,8 +5215,10 @@ gh() {
             script.write_text(
                 "set -o errexit\n"
                 "set -o pipefail\n"
-                "run_id=100\n"
-                'run_url="https://github.com/example/repo/actions/runs/100"\n'
+                f"run_id={run_id}\n"
+                f"run_attempt={run_attempt}\n"
+                f"observed_at={observed_at}\n"
+                f'run_url="https://github.com/example/repo/actions/runs/{run_id}"\n'
                 + stub
                 + self.helper
                 + "\nreconcile_issue 42\n",
@@ -5274,6 +5307,30 @@ gh() {
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(log, "reopen: 42\nclose: 42\nreopen: 42\n")
         self.assertNotIn("comment: ", log)
+
+    def test_a_resolution_observed_before_this_run_does_not_keep_it_closed(self):
+        # The marker time decides before the run id: a delayed resolution from run 200
+        # observed before this run's observation cannot keep the issue closed for run 100.
+        comments = [
+            [self.timed_resolution("200", 1, 400)],
+            [self.timed_resolution("200", 1, 400)],
+        ]
+        result, log = self.run_reconcile(
+            comments, run_id=100, run_attempt=1, observed_at=500
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(log, "reopen: 42\n")
+
+    def test_a_later_attempt_of_the_same_run_keeps_it_closed(self):
+        comments = [
+            [self.timed_resolution("100", 2, 500)],
+            [self.timed_resolution("100", 2, 500)],
+        ]
+        result, log = self.run_reconcile(
+            comments, run_id=100, run_attempt=1, observed_at=500
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(log, "")
 
     def test_a_transient_reread_failure_does_not_reopen_again(self):
         comments = [
@@ -5730,7 +5787,9 @@ class MainHealthNewestReportRule(unittest.TestCase):
     def test_a_step_that_ignores_successful_resolutions_fails(self):
         data = self.shipped()
         step = self.step(data, self.STEPS[0])
-        reported_only = check_workflows.ISSUE_LAST_RUN.split("; resolved=", 1)[0]
+        reported_only = check_workflows.ISSUE_LAST_RUN.split(
+            check_workflows.ISSUE_LAST_RUN_SPLIT, 1
+        )[0]
         step["run"] = step["run"].replace(check_workflows.ISSUE_LAST_RUN, reported_only)
         self.assertIn(
             "without also reading successful resolutions",
@@ -8674,6 +8733,7 @@ class KeyDriftClosedResolution(unittest.TestCase):
         script = closer["run"]
         for expression, value in (
             ("${{ github.run_id }}", "102"),
+            ("${{ github.run_attempt }}", "1"),
             ("${{ github.server_url }}", "https://github.com"),
             ("${{ github.repository }}", "example/repo"),
         ):
@@ -8714,8 +8774,22 @@ class KeyDriftClosedResolution(unittest.TestCase):
         comments = [line for line in lines if line.startswith("issue comment ")]
         self.assertTrue(any(line.startswith("issue comment 42 ") for line in comments), comments)
         self.assertTrue(any(line.startswith("issue comment 43 ") for line in comments), comments)
-        marker = "<!-- resolution: https://github.com/example/repo/actions/runs/102 -->"
-        self.assertEqual(text.count(marker), 2, text)
+        self.assertRegex(
+            text,
+            r"<!-- resolution: https://github\.com/example/repo/actions/runs/102 "
+            r"attempt=1 at=[0-9]+ -->",
+        )
+        self.assertEqual(
+            len(
+                re.findall(
+                    r"<!-- resolution: https://github\.com/example/repo/actions/runs/102 "
+                    r"attempt=1 at=[0-9]+ -->",
+                    text,
+                )
+            ),
+            2,
+            text,
+        )
         self.assertFalse([line for line in lines if line.startswith("issue close ")])
         self.assertFalse([line for line in lines if line.startswith("issue reopen ")])
 
