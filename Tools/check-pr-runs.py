@@ -327,34 +327,28 @@ def head_date(repo, sha, token=None):
         ) from error
 
 
-def audit(
-    repo,
-    token=None,
-    read_pulls=None,
-    read_runs=None,
-    read_head=None,
-    read_pull=None,
-    grace=GRACE_MINUTES,
-    at=None,
-):
+def audit(repo, token=None, options=None):
     """(open count, findings, early, unknown): what the open pull requests show.
 
-    The readers are parameters so the self-test can hand it an answer without the network.
-    A pull request is judged on the workflows its head started: a run of `ci.yml` and a run
-    of `pin-review.yml` are the gate working, and either one missing is the finding once
-    the head is past `grace`. A run held for approval counts as not started, since it
-    posts no check. A finding past the grace also reads the pull request's merge state, so
-    a branch with conflicts carries `conflict: True` for the repair wording. A head inside
-    the grace is `early` and reported as such, because failing there would be this check
-    racing GitHub. A read that fails for one pull request leaves that one `unknown` and
-    the rest judged, since a fault is not less real for a second read that could not
-    answer.
+    `options` holds the optional readers and timing: `read_pulls`, `read_runs`,
+    `read_head`, `read_pull`, `grace` and `at`. The readers are options so the self-test
+    can hand it an answer without the network. A pull request is judged on the workflows
+    its head started: a run of `ci.yml` and a run of `pin-review.yml` are the gate
+    working, and either one missing is the finding once the head is past `grace`. A run
+    held for approval counts as not started, since it posts no check. A finding past the
+    grace also reads the pull request's merge state, so a branch with conflicts carries
+    `conflict: True` for the repair wording. A head inside the grace is `early` and
+    reported as such, because failing there would be this check racing GitHub. A read
+    that fails for one pull request leaves that one `unknown` and the rest judged, since
+    a fault is not less real for a second read that could not answer.
     """
-    at = at or now()
-    read_pulls = read_pulls or open_pulls
-    read_runs = read_runs or runs_on
-    read_head = read_head or head_date
-    read_pull = read_pull or pull_details
+    options = options or {}
+    at = options.get("at") or now()
+    read_pulls = options.get("read_pulls") or open_pulls
+    read_runs = options.get("read_runs") or runs_on
+    read_head = options.get("read_head") or head_date
+    read_pull = options.get("read_pull") or pull_details
+    grace = options.get("grace", GRACE_MINUTES)
     findings = []
     early = []
     unknown = []
@@ -615,7 +609,7 @@ def main(arguments=None):
         print("state: incomplete")
         return 0
     count, findings, early, unknown = audit(
-        options.repo, token, grace=options.grace_minutes
+        options.repo, token, {"grace": options.grace_minutes}
     )
     return report(count, findings, early, unknown, grace=options.grace_minutes)
 
