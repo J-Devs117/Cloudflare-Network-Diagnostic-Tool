@@ -1592,6 +1592,12 @@ NEWEST_RUN_PINS = (
 )
 
 
+def carries(script, form):
+    """True when `form` is in `script` as a whole variable name, not the tail of a longer
+    one: `comments=$(...)` is not found inside `issue_comments=$(...)`."""
+    return re.search(r"(?<![A-Za-z0-9_])" + re.escape(form), script) is not None
+
+
 def newest_run_problems(script, newest, who):
     """What a closer lacks from the newest-report guard, in pin order."""
     lines = [line.strip() for line in script.splitlines()]
