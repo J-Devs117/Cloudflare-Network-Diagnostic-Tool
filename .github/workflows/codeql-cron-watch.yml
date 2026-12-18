@@ -202,14 +202,15 @@ jobs:
           # a long thread is the last one. Only comments from `github-actions[bot]` count,
           # because a participant can comment on the issue and must not steer its closure.
           # The guard compares digit strings by length first, then lexicographically, so an
-          # id past the numeric range cannot fail the test and fall through to closing. A
-          # read that fails stops the step, because an issue this step cannot read is not
-          # one it may close.
+          # id past the numeric range cannot fail the test and fall through to closing.
+          # Run ids longer than 18 digits are ignored, so an oversized link cannot become
+          # the newest report. A read that fails stops the step, because an issue this step
+          # cannot read is not one it may close.
           run_id=${{ github.run_id }}
           read_runs() {
             body=$(gh issue view "$1" --json body --jq '.body')
             comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
-            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, "", n); if (n != "" && length(n) <= 18) print n}' | sort -n | tail -1 || true)
           }
           if [ -n "$number" ]; then
             read_runs "$number"

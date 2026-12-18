@@ -169,11 +169,11 @@ class CloserGuard(unittest.TestCase):
         )
         self.assertIn("reported on issue #42", proc.stdout)
 
-    def test_a_much_longer_run_id_keeps_the_issue_open(self):
+    def test_a_longer_run_id_keeps_the_issue_open(self):
         proc, calls = self.run_closer(
             "ok codeql.yml's `schedule` last fired 20.0h ago "
             "(2026-12-17T21:00:00Z, success)\n",
-            comment_run="100000000000000000000",
+            comment_run="999999999999999999",
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertFalse(
@@ -184,7 +184,18 @@ class CloserGuard(unittest.TestCase):
         proc, calls = self.run_closer(
             "ok codeql.yml's `schedule` last fired 20.0h ago "
             "(2026-12-17T21:00:00Z, success)\n",
-            comment_run=99,
+            comment_run=119,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(
+            any(call.startswith("issue close 42") for call in calls), calls
+        )
+
+    def test_an_oversized_run_id_is_ignored(self):
+        proc, calls = self.run_closer(
+            "ok codeql.yml's `schedule` last fired 20.0h ago "
+            "(2026-12-17T21:00:00Z, success)\n",
+            comment_run="100000000000000000000",
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertTrue(

@@ -343,6 +343,27 @@ jobs:
           # over a release that verifies again.
           set -o pipefail
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
+          # A pass proves only its own checkout. An older verification of the same tag can
+          # finish after a newer one has reported a failure, and closing here would take
+          # that report away: every body and comment this workflow writes names the run
+          # that wrote it, and a run id only grows, so the newest id the issue names says
+          # whether anything was written since this run started. The comments are paged
+          # through rather than read from `gh issue view`, which answers with the first
+          # hundred: the newest report in a long thread is the last one. A read that fails
+          # stops the step, because an issue this step cannot read is not one it may close.
+          # This run's own id, kept in a shell variable: a comparison against the
+          # expression itself reads to shellcheck as an invalid number.
+          run_id=${{ github.run_id }}
+          read_runs() {
+            body=$(gh issue view "$1" --json body --jq '.body')
+            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
+            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, "", n); if (n != "" && length(n) <= 18) print n}' | sort -n | tail -1 || true)
+          }
           if [ -n "$number" ]; then
-            gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again as of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, so both jobs applied the release contract to the bytes GitHub serves. The next failure opens this again."
+            read_runs "$number"
+            if [ -n "$reported" ] && { [ "${#reported}" -gt "${#run_id}" ] || { [ "${#reported}" -eq "${#run_id}" ] && [[ "$reported" > "$run_id" ]]; }; }; then
+              printf 'run %s reported on issue #%s after this pass started, so the issue stays open\n' "$reported" "$number"
+            else
+              gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again as of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, so both jobs applied the release contract to the bytes GitHub serves. The next failure opens this again."
+            fi
           fi
