@@ -14,6 +14,14 @@ entries have been removed. The first version in this repository is `1.0.0`.
 ## [Unreleased]
 
 ### Added
+- `CNDT_DOH_TIMEOUT_MS`, `CNDT_TRACE_TIMEOUT_MS` and `CNDT_HEALTH_TIMEOUT_MS` set the
+  `doh_test`, `trace_route` and `health_score` bounds in whole milliseconds, from 100 to
+  120000, in place of fixed values. Unset, they keep 5000, 20000 and 3000, so nothing
+  changes for an existing config. Both servers read a value by the same rule; one they
+  reject keeps the default and writes a single, identical stderr line, so the server
+  still starts. `docs/Modules.md#timeouts` describes them, and
+  `Tools/test_timeout_config.py` holds the two parsers to each other and checks that a
+  short DoH or trace bound ends a stalled call on both servers.
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
   `infra/main-health-dispatch/` last started it with `workflow_dispatch`, and files one
   issue when that is older than three hours, rather than leaving the fault in the Worker's

@@ -43,9 +43,44 @@ DOH_BLOCKED_MESSAGE = "url must not target a loopback, private or link-local add
 # stream that ends before its last chunk. Node's stream reports both as `aborted`; one
 # message keeps the two servers' answers identical and says what happened.
 DOH_INCOMPLETE_MESSAGE = "DoH response ended before its body was complete"
+# Bounds every `CNDT_*_TIMEOUT_MS` setting must fall inside; server/index.js holds the same.
+TIMEOUT_MIN_MS = 100
+TIMEOUT_MAX_MS = 120000
+
+
+def timeout_setting(name, fallback, env=None):
+    """A timeout read from `name` in whole milliseconds, or `fallback` when unset or blank.
+
+    Only ASCII digits inside the bounds are accepted, and only spaces and tabs are trimmed,
+    so both runtimes read the same string the same way (`str.isdigit` would also accept
+    `²`). Anything else is reported once on stderr, in the same words server/index.js
+    uses, and the default is kept: a typo in a client config must not stop the server
+    starting, nor silently mean "no timeout".
+    """
+    raw = (os.environ if env is None else env).get(name, "").strip(" \t")
+    if not raw:
+        return fallback
+    if raw.isascii() and raw.isdigit() and TIMEOUT_MIN_MS <= int(raw) <= TIMEOUT_MAX_MS:
+        return int(raw)
+    sys.stderr.write(
+        f"{name} ignored: expected whole milliseconds from {TIMEOUT_MIN_MS} to "
+        f"{TIMEOUT_MAX_MS}; using {fallback}\n"
+    )
+    sys.stderr.flush()
+    return fallback
+
+
+def ms_to_seconds(ms):
+    """Seconds as the number Node's `ms / 1000` prints: `5` for 5000, `2.5` for 2500."""
+    return ms // 1000 if ms % 1000 == 0 else ms / 1000
+
+
 # The connect, status line, headers and body, after the name is resolved; see
 # read_with_deadline() and docs/Modules.md.
-DOH_TIMEOUT_SECONDS = 5
+DOH_TIMEOUT_SECONDS = ms_to_seconds(timeout_setting("CNDT_DOH_TIMEOUT_MS", 5000))
+TRACE_TIMEOUT_SECONDS = ms_to_seconds(timeout_setting("CNDT_TRACE_TIMEOUT_MS", 20000))
+# The TCP connect `health_score` makes to 1.1.1.1:443.
+HEALTH_TIMEOUT_SECONDS = ms_to_seconds(timeout_setting("CNDT_HEALTH_TIMEOUT_MS", 3000))
 # Where a caller-supplied URL must not lead: loopback, RFC1918/ULA private, link-local,
 # "this network", CGNAT, IPv4-mapped and NAT64 addresses. Listed explicitly, and mirrored
 # in server/index.js, so both servers refuse exactly the same targets (CWE-918).
@@ -210,7 +245,7 @@ def trace_candidates():
     """Commands to try, in order, as (executable, fixed arguments) pairs."""
     if sys.platform.startswith("win"):
         # Windows ships tracert rather than traceroute. -d skips reverse DNS and
-        # -h/-w bound a full run well inside the 20 second timeout.
+        # -h/-w bound a full run (at most about 14 seconds) inside the default timeout.
         return [("tracert", ["-d", "-h", "15", "-w", "300"])]
     # `--` ends option parsing, so the destination can never be read as a flag even if the
     # leading-dash check above it is ever relaxed.
@@ -372,7 +407,7 @@ def resolve_doh_host(host, port):
     lookup cannot reach a private target.
 
     `getaddrinfo` has no timeout of its own, so this lookup is bounded by the system
-    resolver, the way `dns_check` is. The request's five seconds start after it, so a
+    resolver, the way `dns_check` is. The request's deadline starts after it, so a
     resolver that never answers can hold the call for the resolver's own timeout — the one
     trade the peer check makes for dropping the resolver thread (docs/Modules.md).
     """
@@ -812,7 +847,7 @@ class DiagnosticServer:
                 # judged by the connection; see CheckedHTTPConnection and docs/Modules.md.
                 raise ValueError(DOH_BLOCKED_MESSAGE)
         # The deadline starts after the lookup: resolution is the system resolver's to
-        # bound, and the five seconds cover the connect, the status line, the headers and the
+        # bound, and the deadline covers the connect, the status line, the headers and the
         # body (docs/Modules.md).
         deadline = time.monotonic() + DOH_TIMEOUT_SECONDS
         guard = DeadlineGuard(deadline)
@@ -908,12 +943,12 @@ class DiagnosticServer:
                 try:
                     # UTF-8 explicitly: Node decodes the child as UTF-8, so the locale's
                     # preferred encoding must not decide what this server reports.
-                    completed = subprocess.run([resolved, *fixed_args, argument], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20, check=False)
+                    completed = subprocess.run([resolved, *fixed_args, argument], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TRACE_TIMEOUT_SECONDS, check=False)
                 except UnicodeEncodeError:
                     # A non-UTF-8 locale encodes argv with its own filesystem encoding,
                     # which cannot carry the U+FFFD above. Node writes UTF-8 bytes
                     # whatever the locale, so pass the same bytes it does.
-                    completed = subprocess.run([resolved, *fixed_args, argument.encode("utf-8")], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20, check=False)
+                    completed = subprocess.run([resolved, *fixed_args, argument.encode("utf-8")], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TRACE_TIMEOUT_SECONDS, check=False)
             except FileNotFoundError:
                 continue
             except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
@@ -926,7 +961,7 @@ class DiagnosticServer:
 
     def health_score(self):
         try:
-            with socket.create_connection(("1.1.1.1", 443), timeout=3):
+            with socket.create_connection(("1.1.1.1", 443), timeout=HEALTH_TIMEOUT_SECONDS):
                 reachable = True
         except OSError:
             reachable = False

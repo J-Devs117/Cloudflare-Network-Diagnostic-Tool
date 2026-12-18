@@ -37,7 +37,6 @@ exist in this repository:
 - Close the last difference the runtimes still impose: IDNA2003 vs UTS#46 for a few
   characters
 - Conformance tests for every tool plus malformed-input cases in CI
-- Clearer timeout configuration instead of fixed values
 
 ### Mid term
 

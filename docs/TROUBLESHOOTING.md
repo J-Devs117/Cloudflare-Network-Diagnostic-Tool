@@ -81,7 +81,8 @@ A tool that completes but fails returns a normal result with
 
 - `403`/`429` usually means rate limiting or a provider that expects `POST`; this
   tool always sends `GET` with `Accept: application/dns-json`.
-- `status: "error"` also covers TLS failures, the 5 second timeout, and a body that
+- `status: "error"` also covers TLS failures, the timeout (5 seconds unless
+  `CNDT_DOH_TIMEOUT_MS` sets it; see `docs/Modules.md#timeouts`), and a body that
   stops before it is complete, whether a `Content-Length` it does not fill, a chunked
   stream without its last chunk, or a connection the peer resets mid-body (reported as
   `DoH response ended before its body was complete`).
@@ -98,7 +99,8 @@ A tool that completes but fails returns a normal result with
 - On Linux/macOS, install one (`traceroute` or `iputils-tracepath`) to get results.
 - Windows runs `tracert -d -h 15 -w 300`: no reverse DNS, at most 15 hops, 300 ms
   per probe, so a run fits inside the 20 second timeout.
-- The command is bounded at 20 seconds; a slow path returns `status: "error"` with
+- The command is bounded at 20 seconds unless `CNDT_TRACE_TIMEOUT_MS` sets another
+  bound; a slow path returns `status: "error"` with
   the timeout message and no `returnCode`. Because Node runs it synchronously, later
   requests in the same session wait for it.
 - A run that completes returns `returnCode` and `output` on both servers, including a
