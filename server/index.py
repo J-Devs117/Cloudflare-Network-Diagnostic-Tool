@@ -87,6 +87,12 @@ def doh_timeout_message():
     return f"DoH request exceeded {DOH_TIMEOUT_SECONDS} seconds"
 
 
+# One fallback writer at a time: where `select` cannot check the descriptor, a worker
+# blocked on a full pipe must not gain another on every later failed request.
+_DEBUG_WORKER_LOCK = threading.Lock()
+_debug_worker = None
+
+
 def write_debug(message):
     """Write one escaped diagnostic line to stderr, or drop it.
 
@@ -132,11 +138,16 @@ def write_debug(message):
         except OSError:
             pass
 
-    worker = threading.Thread(target=write, daemon=True)
-    try:
-        worker.start()
-    except RuntimeError:
-        return
+    global _debug_worker
+    with _DEBUG_WORKER_LOCK:
+        if _debug_worker is not None and _debug_worker.is_alive():
+            return
+        worker = threading.Thread(target=write, daemon=True)
+        try:
+            worker.start()
+        except RuntimeError:
+            return
+        _debug_worker = worker
     worker.join(DEBUG_LOG_JOIN_SECONDS)
 
 

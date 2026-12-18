@@ -96,13 +96,14 @@ names nothing it can execute, so a step's must be a directory under `.github/` h
 `.github/workflows/` — resolved first, since a path that climbs out with `..` is written
 like an allowed one.
 
-Checkout credentials: `actions/checkout` writes the token it cloned with into
-`.git/config` unless `persist-credentials: false` is set, and every later step in the job
-can read it. No job here pushes, tags or opens a pull request with that token, so it is
-standing access that nothing asks for. Every checkout must therefore clear it, and the
-value must be written out, because the default is the token. A workflow that does need to
-push says so by passing the token to that one step itself, and the key stays on every
-other checkout.
+Checkout credentials: unless `persist-credentials: false` is set, `actions/checkout`
+leaves the token it cloned with where Git's configuration for the clone can read it —
+since v6 in a file under `$RUNNER_TEMP` that `.git/config` includes — and every later
+step in the job can use it. No job here pushes, tags or opens a pull request with that
+token, so it is standing access that nothing asks for. Every checkout must therefore
+clear it, and the value must be written out, because the default is the token. A workflow
+that does need to push passes the token to that one step itself, and every checkout keeps
+`persist-credentials: false`; the checker has no exception.
 
 Continuations: a pwsh line break is a backtick and a POSIX one is a backslash, and
 either must be the last character on the line. Whitespace after it ends the line
@@ -2724,8 +2725,9 @@ def checkout_steps(data):
 def check_checkout_credentials(label, data):
     """Fail on a checkout that leaves the job's token in the clone.
 
-    `actions/checkout` writes the token it cloned with into `.git/config` and leaves it
-    there for every later step. Every job in this repository reads its tree and stops:
+    `actions/checkout` leaves the token it cloned with where Git's configuration for the
+    clone can read it — in a file under `$RUNNER_TEMP` that `.git/config` includes since
+    v6 — for every later step. Every job here reads its tree and stops:
     none pushes, tags or opens a pull request with that token, so it is access nothing
     asked for, held where a later step or a script it runs can use it. The key has to be
     written out rather than left to the default, because the default is the token.
@@ -2743,9 +2745,9 @@ def check_checkout_credentials(label, data):
         if value is MISSING:
             fail(
                 f"{label}: {where} runs actions/checkout without "
-                "`persist-credentials: false`, so the token it cloned with stays in "
-                ".git/config for every later step; a job that only reads its tree holds "
-                "the credential for nothing"
+                "`persist-credentials: false`, so the token it cloned with stays where "
+                "Git can read it for every later step; a job that only reads its tree "
+                "holds the credential for nothing"
             )
         else:
             fail(

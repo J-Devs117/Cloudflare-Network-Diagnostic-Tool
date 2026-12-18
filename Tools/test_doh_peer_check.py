@@ -399,7 +399,6 @@ def check_node_tls_rebinding(module):
         expect(False, "node is on PATH for the Node TLS rebinding case", "node was not found")
         return
     listener, port = listen_once()
-    done = None
     try:
         with tempfile.TemporaryDirectory() as temporary:
             workdir = Path(temporary)
@@ -409,35 +408,10 @@ def check_node_tls_rebinding(module):
             env.pop("CNDT_DOH_TEST_ORIGIN", None)
             stub = (workdir / "node-dns-stub.cjs").as_posix()
             env["NODE_OPTIONS"] = " ".join(filter(None, (env.get("NODE_OPTIONS"), f'--require "{stub}"')))
-            request = {
-                "jsonrpc": "2.0",
-                "id": "node-tls-rebind",
-                "method": "tools/call",
-                "params": {"name": "doh_test", "arguments": {"url": f"https://{TLS_PEER_NAME}:{port}/host"}},
-            }
-            try:
-                # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
-                done = subprocess.run(
-                    [node, str(NODE_SERVER)],
-                    input=json.dumps(request) + "\n",
-                    capture_output=True,
-                    encoding="utf-8",
-                    text=True,
-                    env=env,
-                    timeout=30,
-                )
-            except subprocess.TimeoutExpired:
-                pass
+            answer, done = node_doh(node, env, "node-tls-rebind", f"https://{TLS_PEER_NAME}:{port}/host")
         accepted, received = drain_once(listener)
     finally:
         listener.close()
-    answers = []
-    for line in (done.stdout if done else "").splitlines():
-        try:
-            answers.append(json.loads(line))
-        except json.JSONDecodeError:
-            continue
-    answer = next((response for response in answers if response.get("id") == "node-tls-rebind"), None)
     error = (answer or {}).get("error") or {}
     expect(
         error.get("code") == -32602 and error.get("message") == module.DOH_BLOCKED_MESSAGE,
@@ -600,7 +574,11 @@ def check_doh_test_origin_allowed_in_test_env(module, port, fixture):
 
 
 def node_doh(node, env, request_id, url):
-    """Run the real Node server for one `doh_test` call and return its answer, or None."""
+    """Run the real Node server for one `doh_test` call.
+
+    Return `(answer, completed)`; `answer` is the matching response or None, and
+    `completed` is None when the server timed out so callers can still read stderr.
+    """
     request = {
         "jsonrpc": "2.0",
         "id": request_id,
@@ -619,15 +597,15 @@ def node_doh(node, env, request_id, url):
             timeout=30,
         )
     except subprocess.TimeoutExpired:
-        return None
-    for line in done.stdout.splitlines():
+        done = None
+    for line in (done.stdout if done else "").splitlines():
         try:
             answer = json.loads(line)
         except json.JSONDecodeError:
             continue
         if answer.get("id") == request_id:
-            return answer
-    return None
+            return answer, done
+    return None, done
 
 
 def check_node_test_origin_gate(module, port, fixture):
@@ -639,7 +617,7 @@ def check_node_test_origin_gate(module, port, fixture):
     origin = f"http://127.0.0.1:{port}"
     closed = dict(os.environ, CNDT_DOH_TEST_ORIGIN=origin)
     closed.pop("CNDT_ENV", None)
-    answer = node_doh(node, closed, "node-origin-closed", f"{origin}/host")
+    answer, _ = node_doh(node, closed, "node-origin-closed", f"{origin}/host")
     expect(
         ((answer or {}).get("error") or {}).get("message") == module.DOH_BLOCKED_MESSAGE,
         "the Node server refuses the fixture origin when CNDT_ENV is not test",
@@ -647,7 +625,7 @@ def check_node_test_origin_gate(module, port, fixture):
     )
     before = len(fixture.hits)
     opened = dict(closed, CNDT_ENV="test")
-    answer = node_doh(node, opened, "node-origin-open", f"{origin}/host")
+    answer, _ = node_doh(node, opened, "node-origin-open", f"{origin}/host")
     result = ((answer or {}).get("result") or {}).get("structuredContent") or {}
     expect(
         result.get("status") == "ok" and fixture.hits[before:] == ["/host"],

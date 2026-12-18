@@ -35,7 +35,8 @@ planned work in [docs/ROADMAP.md](./ROADMAP.md). AppMaker has its own
   found, `-32602` invalid parameters. Notifications never receive a response.
 - stdout carries protocol frames only. The servers make no logging calls, so
   stderr stays empty unless startup fails, or `CNDT_DEBUG` is set for a `doh_test`
-  that never completed.
+  that failed with an unexpected transport error; timeouts, DNS failures and
+  incomplete bodies print nothing.
 
 ## Tool dispatch
 
@@ -73,8 +74,9 @@ it was turned down for four reasons:
   reuse.
 - One toolchain: `wrangler`, one login, one set of secrets. Vercel adds a second account,
   a second token set and a second deploy path, and brings no tool the stack lacks.
-- Every tool waits on the network rather than the CPU, and Workers bill CPU time per
-  request, so the free plan's 10 ms limit is not the wall-clock bound Vercel's is.
+- The network-bound diagnostics wait on the network rather than the CPU, and Workers
+  bill CPU time per request, so the free plan's 10 ms limit is not the wall-clock bound
+  Vercel's is.
   Vercel's Hobby plan is also for non-commercial use only, and this repository has a
   `LICENSE` and a release process.
 

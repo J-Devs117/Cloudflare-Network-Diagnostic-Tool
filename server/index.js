@@ -16,6 +16,9 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set([PROTOCOL_VERSION]);
 const TRACE_TIMEOUT_MS = 20000;
 const MAX_DOH_BYTES = 65536;
 const MAX_RAW_CHARS = 4096;
+// A `CNDT_DEBUG` line is escaped and capped, so remote text stays one short ASCII line;
+// the same bound as server/index.py.
+const MAX_DEBUG_CHARS = 1024;
 // One request line, in UTF-8 bytes. A client that never sends a newline would otherwise
 // grow the line buffer until the process runs out of memory.
 const MAX_REQUEST_LINE = 1 << 20;
@@ -447,7 +450,12 @@ class DiagnosticServer {
       }
       // The detail stays out of the caller's answer: it names the endpoint, the
       // certificate and the platform. CNDT_DEBUG puts it on stderr for an operator.
-      if ((process.env.CNDT_DEBUG || '').trim()) log(`doh_test: ${error?.name || 'Error'}: ${error?.message || error}`);
+      if ((process.env.CNDT_DEBUG || '').trim()) {
+        const detail = `doh_test: ${error?.name || 'Error'}: ${error?.message || error}`
+          .replace(/[^\x20-\x7E]/g, (char) => `\\u${char.codePointAt(0).toString(16).padStart(4, '0')}`)
+          .slice(0, MAX_DEBUG_CHARS);
+        log(detail);
+      }
       return { tool: 'doh_test', url: input, status: 'error', error: DOH_REQUEST_FAILED_MESSAGE, timestamp: timestamp() };
     }
   }

@@ -14,6 +14,11 @@ entries have been removed. The first version in this repository is `1.0.0`.
 ## [Unreleased]
 
 ### Security
+- Node's `CNDT_DEBUG` diagnostic now escapes remote text to one ASCII line and caps it
+  at 1024 characters, matching Python. Python keeps at most one fallback diagnostic
+  worker when `select` cannot check stderr, so a full pipe cannot add one thread per
+  failed request. Documentation and the workflow checker now name the debug scope, the
+  DoH fallback message and the checkout v6+ credential file accurately.
 - Python's `CNDT_DEBUG` diagnostic for a failed `doh_test` is now escaped to one ASCII
   line and written by `write_debug()`, so it cannot change the reply or stall the
   session. The exception text can quote a malformed status line a remote endpoint sent;
@@ -32,8 +37,8 @@ entries have been removed. The first version in this repository is `1.0.0`.
 - `Tools/test_check_archive.py` now pins a tampered artefact, after `SHA256SUMS` is
   written, and an invalid checksum at the gate's CLI, beside the valid case.
 - `Tools/check-workflows.py` now fails an `actions/checkout` step that does not set
-  `persist-credentials: false`, so a new workflow cannot put the job's token back into
-  `.git/config`, where every later step can read it. `Tools/test_check_workflows.py`
+  `persist-credentials: false`, so a new workflow cannot leave the job's token where
+  every later step can read it. `Tools/test_check_workflows.py`
   covers a cleared checkout, a missing `with:`, another key alone, a truthy value and a
   quoted `'false'`, and holds every shipped workflow to the rule. Eight workflows kept
   the token until this change. This takes the workflow-check count from 30 to 31.

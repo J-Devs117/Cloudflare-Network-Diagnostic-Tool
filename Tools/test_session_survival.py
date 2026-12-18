@@ -445,6 +445,21 @@ def debug_stderr(env):
     ping = (json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}) + "\n").encode("utf-8")
     python = [sys.executable, str(SERVER_PY)]
 
+    def shared_reply(stdout, description):
+        """Assert the shared failure reply and the ping answer that follows it."""
+        messages = [json.loads(line) for line in stdout.splitlines() if line.strip()]
+        result = ((messages[0] if messages else {}).get("result") or {}).get("structuredContent") or {}
+        expect(
+            result.get("status") == "error" and result.get("error") == "Request failed",
+            f"{description} answers the shared message",
+            stdout[:300],
+        )
+        expect(
+            messages[1:] == [{"jsonrpc": "2.0", "id": 2, "result": {}}],
+            f"{description} answers the next request",
+            stdout[:300],
+        )
+
     # 1. A malformed status line with control characters reaches stderr through the
     # exception text, and must stay one escaped ASCII line.
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -469,13 +484,7 @@ def debug_stderr(env):
     finally:
         listener.close()
         thread.join(timeout=1)
-    messages = [json.loads(line) for line in stdout.splitlines() if line.strip()]
-    result = (messages[0].get("result") or {}).get("structuredContent") if messages else {}
-    expect(
-        (result or {}).get("status") == "error" and (result or {}).get("error") == "Request failed",
-        "python answers a malformed status line with the shared message",
-        stdout[:300],
-    )
+    shared_reply(stdout, "python with a malformed status line")
     expect(stderr.startswith("doh_test: ") and stderr.count("\n") == 1, "python writes one debug line", repr(stderr[:300]))
     expect(
         "\x1b" not in stderr and "\\x1b" in stderr and all(ord(ch) < 128 for ch in stderr),
@@ -496,32 +505,23 @@ def debug_stderr(env):
     stdout = process.stdout.read().decode("utf-8")
     process.stdout.close()
     code = process.wait(timeout=20)
-    messages = [json.loads(line) for line in stdout.splitlines() if line.strip()]
-    result = (messages[0].get("result") or {}).get("structuredContent") if messages else {}
-    expect(
-        (result or {}).get("status") == "error" and (result or {}).get("error") == "Request failed" and code == 0,
-        "python keeps the tool result with a closed stderr pipe",
-        json.dumps(messages)[:300],
-    )
-    expect(
-        messages[1:] == [{"jsonrpc": "2.0", "id": 2, "result": {}}],
-        "python answers the next request with a closed stderr pipe",
-        json.dumps(messages)[:300],
-    )
+    shared_reply(stdout, "python with a closed stderr pipe")
+    expect(code == 0, "python exits cleanly with a closed stderr pipe", str(code))
 
     # 3. A filled stderr pipe nobody reads must not block the reply or the session.
-    try:
-        read_end, write_end = os.pipe()
-        try:
-            os.set_blocking(write_end, False)
-            while True:
-                os.write(write_end, b"x" * 4096)
-        except (BlockingIOError, OSError):
-            pass
-        finally:
-            os.set_blocking(write_end, True)
-    except (AttributeError, OSError):
+    if not hasattr(os, "set_blocking"):
+        print("skip python full stderr pipe: os.set_blocking is unavailable")
         return
+    read_end, write_end = os.pipe()
+    os.set_blocking(write_end, False)
+    try:
+        while True:
+            try:
+                os.write(write_end, b"x" * 4096)
+            except BlockingIOError:
+                break
+    finally:
+        os.set_blocking(write_end, True)
     process = subprocess.Popen(python, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=write_end, env=closed_env)
     os.close(write_end)
     try:
@@ -534,18 +534,7 @@ def debug_stderr(env):
         os.close(read_end)
         if process.poll() is None:
             process.kill()
-    messages = [json.loads(line) for line in stdout.decode("utf-8").splitlines() if line.strip()]
-    result = (messages[0].get("result") or {}).get("structuredContent") if messages else {}
-    expect(
-        (result or {}).get("status") == "error" and (result or {}).get("error") == "Request failed",
-        "python keeps the tool result with a full stderr pipe",
-        json.dumps(messages)[:300],
-    )
-    expect(
-        messages[1:] == [{"jsonrpc": "2.0", "id": 2, "result": {}}],
-        "python answers the next request with a full stderr pipe",
-        json.dumps(messages)[:300],
-    )
+    shared_reply(stdout.decode("utf-8"), "python with a full stderr pipe")
 
 
 def main():
