@@ -215,22 +215,25 @@ def verdict(runs, now, bound_hours, binding=FROM_CODE):
         name = binding_name() if binding is FROM_CODE else binding
         if name:
             setting = (
-                f"and set the secret with `npx wrangler secret put {name}`, the name "
+                f"then set the secret with `npx wrangler secret put {name}`, the name "
                 f"{CODE_NAME} reads (infra/main-health-dispatch/README.md names both "
                 "ways)"
             )
         else:
             setting = (
-                f"and set the secret to the name {CODE_NAME} gives it, which this check "
+                f"then set the secret to the name {CODE_NAME} gives it, which this check "
                 "cannot read (infra/main-health-dispatch/README.md names both ways)"
             )
         return False, (
             f"main-health-dispatch has not started {WORKFLOW} on {BRANCH} for {age:.1f}h: "
             f"the newest {EVENT} run of it there began at {at}, more than the "
             f"{bound_hours:g}h bound. A Worker whose secret is missing throws once per "
-            "cron and answers nothing, and that line is only in its Workers Logs: run "
-            "`npx wrangler tail main-health-dispatch`, or read Workers & Pages, that "
-            f"Worker, then Logs, {setting}. The audit's own cron still judges main, so "
+            "cron and answers nothing, and the binding the live Worker reads is in its "
+            "Workers Logs: run `npx wrangler tail main-health-dispatch`, or read "
+            "Workers & Pages, that Worker, then Logs. Read the failing error line and "
+            "confirm the binding the live Worker reads before you write a secret, "
+            "especially after a rename or rollback; "
+            f"{setting}. The audit's own cron still judges main, so "
             "nothing here is unjudged; the quarter-hour timer is what stopped. One press "
             "of **Run workflow** also leaves a dispatch here, so this line can be a press "
             "that arrived long before the timer did, and that press hides the stop until "
