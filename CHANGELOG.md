@@ -14,6 +14,14 @@ entries have been removed. The first version in this repository is `1.0.0`.
 ## [Unreleased]
 
 ### Security
+- Python's `CNDT_DEBUG` diagnostic for a failed `doh_test` is now escaped to one ASCII
+  line and written by `write_debug()`, so it cannot change the reply or stall the
+  session. The exception text can quote a malformed status line a remote endpoint sent;
+  escaping keeps it one record. A closed stderr pipe used to raise `BrokenPipeError`
+  out of the handler, and the dispatcher answered `-32602` instead of the `Request
+  failed` tool result. A full stderr pipe nobody drained could block the reply and
+  every later request. A descriptor `select` reports unwritable is skipped; where
+  `select` cannot check it, a daemon thread tries the write and is joined for 50 ms.
 - `CNDT_DOH_TEST_ORIGIN` now grants nothing unless `CNDT_ENV=test` is also set, so a
   deployment's stray environment cannot open a loopback DoH origin. Both servers check it
   in `doh_test_origin()`/`dohTestOrigin()`, and every fixture session now sets both.

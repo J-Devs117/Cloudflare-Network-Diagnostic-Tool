@@ -7,6 +7,7 @@ import ipaddress
 import json
 import math
 import os
+import select
 import socket
 import subprocess
 import sys
@@ -50,6 +51,12 @@ DOH_REQUEST_FAILED_MESSAGE = "Request failed"
 # The connect, status line, headers and body, after the name is resolved; see
 # read_with_deadline() and docs/Modules.md.
 DOH_TIMEOUT_SECONDS = 5
+# A `CNDT_DEBUG` line is escaped and capped, so remote text (a malformed status line an
+# `http.client` error quotes) stays one short line.
+MAX_DEBUG_CHARS = 1024
+# How long a diagnostic that `select` cannot check may delay a reply before it is left
+# to the daemon thread that is writing it.
+DEBUG_LOG_JOIN_SECONDS = 0.05
 # Where a caller-supplied URL must not lead: loopback, RFC1918/ULA private, link-local,
 # "this network", CGNAT, IPv4-mapped and NAT64 addresses. Listed explicitly, and mirrored
 # in server/index.js, so both servers refuse exactly the same targets (CWE-918).
@@ -78,6 +85,59 @@ def doh_timeout_message():
     """One message, and the same string in server/index.js, for a request
     over its deadline."""
     return f"DoH request exceeded {DOH_TIMEOUT_SECONDS} seconds"
+
+
+def write_debug(message):
+    """Write one escaped diagnostic line to stderr, or drop it.
+
+    The message can carry remote text: an `http.client` error quotes the malformed
+    status line it read. Escaping keeps it to one ASCII line, so it cannot start a
+    second record or reach the terminal raw. Writing it must not change the reply
+    either: a closed pipe raises, and a pipe whose reader stopped fills and would
+    block. Where `select` can check the descriptor (POSIX), the line is written
+    only if it can go at once; elsewhere a daemon thread writes the raw descriptor and
+    is joined briefly.
+    """
+    line = message.encode("unicode_escape").decode("ascii")[:MAX_DEBUG_CHARS] + "\n"
+    data = line.encode("ascii")
+    stream = sys.stderr
+    try:
+        descriptor = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        descriptor = None
+    if descriptor is None:
+        # A replaced stream in a test has no descriptor and nothing to block on.
+        try:
+            stream.write(line)
+            stream.flush()
+        except Exception:
+            pass
+        return
+    try:
+        _, writable, _ = select.select([], [descriptor], [], 0)
+    except (OSError, ValueError):
+        writable = None
+    if writable is not None:
+        if not writable:
+            return
+        try:
+            os.write(descriptor, data)
+        except OSError:
+            pass
+        return
+
+    def write():
+        try:
+            os.write(descriptor, data)
+        except OSError:
+            pass
+
+    worker = threading.Thread(target=write, daemon=True)
+    try:
+        worker.start()
+    except RuntimeError:
+        return
+    worker.join(DEBUG_LOG_JOIN_SECONDS)
 
 
 class BlockedDoHTarget(ValueError):
@@ -887,7 +947,10 @@ class DiagnosticServer:
             # The detail stays out of the caller's answer: it names the endpoint, the
             # certificate and the platform. `CNDT_DEBUG` puts it on stderr for an operator.
             if os.environ.get("CNDT_DEBUG", "").strip():
-                print(f"doh_test: {type(exc).__name__}: {exc}", file=sys.stderr)
+                try:
+                    write_debug(f"doh_test: {type(exc).__name__}: {exc}")
+                except Exception:
+                    pass
             return {"tool": "doh_test", "url": url, "status": "error", "error": DOH_REQUEST_FAILED_MESSAGE, "timestamp": now()}
         finally:
             guard.stop()
