@@ -129,9 +129,9 @@ jobs:
             detail=$(printf '%s\n' "$output" | tail -20)
             closing='The check stopped without naming the cron, so the run log and the output above are where the cause is.'
           else
-            opening=$(printf 'The %s CodeQL cron watch failed on run %s: the daily `codeql.yml` schedule has not fired for days.' "$trigger" "$run_url")
+            opening=$(printf 'The %s CodeQL cron watch failed on run %s: the daily codeql.yml schedule has not fired for days.' "$trigger" "$run_url")
             detail=$failures
-            closing='Re-enable `codeql.yml`'"'"'s schedule in the Actions tab and confirm its cron is unchanged. To scan the tree now, dispatch `.github/workflows/codeql.yml` once from the Actions tab; that run is a dispatch, not a `schedule` run, so it does not clear this issue.'
+            closing='Re-enable codeql.yml'"'"'s schedule in the Actions tab and confirm its cron is unchanged. To scan the tree now, dispatch .github/workflows/codeql.yml once from the Actions tab; that run is a dispatch, not a schedule run, so it does not clear this issue.'
           fi
           # GitHub refuses a body past 65,536 characters with a 422 and files nothing, and the
           # log quoted above is the one input whose size nobody controls. The cap keeps the
