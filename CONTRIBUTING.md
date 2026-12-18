@@ -321,15 +321,22 @@ way — a second issue filed, or nothing closed. The rule pins that lookup whole
 it, a command wrapped over two lines is not it, and a second lookup beside it fails rather
 than borrowing its arguments, and a line that drops the author is not it either. Every
 step that closes an issue also leaves it open when a newer run has written on it: it reads
-the newest run id the issue's body and comments name, since a run id only grows, and
-closes only when that run is not newer than itself, so a pass that finishes after a newer
-revision reported a failure cannot take that report away. `ISSUE_LAST_RUN`,
-`ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` pin the read, the id it compares against and the
-guard, and all five `SCHEDULED_AUDITS` entries declare them with `newest`, so an audit
-added without them fails `Validate`. The rule holds every step whose script can close an
-issue, `main-health-audit.yml`'s four included: its pass closer reads `$body` and
-`$comments`, and the three steps that compose a body of their own read it through
-`issue_body` and `issue_comments`, so the read never overwrites the body they file. The
+the newest run id the issue's body and the comments `github-actions[bot]` wrote, since a
+run id only grows, and closes only when that run is not newer than itself, so a pass that
+finishes after a newer revision reported a failure cannot take that report away. Only the
+bot's comments count: the issue lookup checks the issue author, but a participant can
+comment on that issue, and `ISSUE_COMMENTS` pins the paged read that selects that login.
+`ISSUE_LAST_RUN`, `ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` pin the read, the id it compares
+against and the guard; the guard compares digit strings by length then order, so an
+out-of-range value cannot make `[ -gt ]` fail open into the close branch. All five
+`SCHEDULED_AUDITS` entries declare them with `newest`, so an audit added without them
+fails `Validate`. `.github/workflows/verify-release.yml`'s closer carries the same four
+lines, held by `check_verify_report` in that file's rule: an older verification of a tag
+can finish after a newer one reported a failure, and a close there takes that report
+away. The rule holds every step whose script can close an issue,
+`main-health-audit.yml`'s four included: its pass closer reads `$body` and `$comments`,
+and the three steps that compose a body of their own read it through `issue_body` and
+`issue_comments`, so the read never overwrites the body they file. The
 reporter also names `GH_REPO: ${{ github.repository }}` in
 its own env: a failed checkout leaves `gh` no `origin` to infer the repository from, and that
 reporter is the step such a run reaches, so without it the body is written and nothing is

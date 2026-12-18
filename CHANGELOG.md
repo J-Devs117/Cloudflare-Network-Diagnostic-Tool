@@ -102,6 +102,19 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 
 ### Changed
+- `verify-release.yml`'s closer now leaves its report issue open when a newer run wrote
+  on it, as every audit's closer does: it reads the newest run id the issue's body and
+  comments `github-actions[bot]` wrote, paging through the comments, and closes only when
+  that run is not newer than this verification. Only the bot's comments count, so a
+  participant cannot steer the close, and the guard compares digit strings by length then
+  order, so an out-of-range reference cannot make the shell numeric test fail open into
+  the close branch. An older verification of a tag can finish after a newer one reported
+  a failure, and the close took that report away. `Tools/check-workflows.py` holds that
+  closer to `ISSUE_LAST_RUN`, `ISSUE_COMMENTS`, `ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` in
+  `check_verify_report`, so a line dropped from it, a comments read that stops paging or
+  keeps other accounts, or a limited-integer comparison fails `Validate`, and
+  `Tools/test_check_workflows.py` gives its closer fixture the four lines and drops each
+  one in turn.
 - `docs/Architecture.md` now records the hosting decision: the MCP servers run locally
   over stdio and are not hosted. A proposed HTTP endpoint that would expose the same
   tools was not placed on Vercel. The note gives the four reasons — this repository
@@ -233,6 +246,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- `Tools/check-pr-runs.py` now reads each stalled pull request's merge state and names
+  merge conflicts with `main` as the fault to fix first: GitHub does not start
+  `pull_request` workflows while a branch has conflicts, so the finding says to merge
+  `main` into the branch or rebase it instead of pushing an empty commit. The pull
+  request's issue body names the same repair. `Tools/test_check_pr_runs.py` pins the
+  conflict finding, its repair line and the fallback when the merge-state read fails.
 - `server/index.js` filtered DNS answers at dial time, so a name whose first answer was
   public and whose second was loopback could still start a TLS handshake at the refused
   address: a ClientHello carrying the URL's name left the process before the connected
