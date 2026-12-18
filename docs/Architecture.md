@@ -34,7 +34,9 @@ planned work in [docs/ROADMAP.md](./ROADMAP.md). AppMaker has its own
 - Error codes: `-32700` parse error, `-32600` invalid request, `-32601` method not
   found, `-32602` invalid parameters. Notifications never receive a response.
 - stdout carries protocol frames only. The servers make no logging calls, so
-  stderr stays empty unless startup fails.
+  stderr stays empty unless startup fails, or `CNDT_DEBUG` is set for a `doh_test`
+  that failed with an unexpected transport error; timeouts, DNS failures and
+  incomplete bodies print nothing.
 
 ## Tool dispatch
 
@@ -58,6 +60,32 @@ All diagnostics use the standard library or the operating system's utilities:
 | `trace_route` | `traceroute`, then `tracepath`; `tracert -d -h 15 -w 300` on Windows | 20 s |
 | `health_score` | TCP connect to `1.1.1.1:443` | 3 s |
 | `export_results` | in-process string formatting | none |
+
+## Hosting
+
+The MCP servers run locally over stdio and are not hosted. On 2026-12-15 Vercel was
+considered as a host for a proposed HTTP endpoint that would expose the same tools, and
+it was turned down for four reasons:
+
+- This repository already deploys to Cloudflare. `infra/main-health-dispatch` runs on a
+  cron there, and [docs/Workers-Builds.md](./Workers-Builds.md) covers the two accounts.
+- An account already answers `/api/dns`, `/api/ssl`, `/api/http` and `/api/health` with
+  real diagnostics, so the proposed HTTP endpoint would have a host and a hostname to
+  reuse.
+- One toolchain: `wrangler`, one login, one set of secrets. Vercel adds a second account,
+  a second token set and a second deploy path, and brings no tool the stack lacks.
+- The network-bound diagnostics wait on the network rather than the CPU, and Workers
+  bill CPU time per request, so the free plan's 10 ms limit is not the wall-clock bound
+  Vercel's is.
+  Vercel's Hobby plan is also for non-commercial use only, and this repository has a
+  `LICENSE` and a release process.
+
+`trace_route` is out of scope for either hosted option. It starts the system's
+`traceroute`, which Workers cannot do at all and a Vercel function has no program for. A
+hosted endpoint would report it as `unavailable`; the stdio servers keep it.
+
+A Vercel project is still a fair fit for a web page over these results, or for the notes
+in `docs/`. That is a page, not an MCP endpoint, and no such project exists in this tree.
 
 ## Installation and configuration
 
@@ -146,7 +174,9 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   spellings GitHub accepts, `.yml` and `.yaml`, are enumerated for every generic rule, so
   a renamed file cannot drop out; the named rules keep requiring their exact filenames,
   since callers reach them by path; every pull request
-  triggers a run, every job sets a timeout, every `uses:` is pinned, no `run:` line
+  triggers a run, every job sets a timeout, every `uses:` is pinned, every checkout
+  clears the job token from the clone it made with `persist-credentials: false`, no
+  `run:` line
   hides a continuation character behind whitespace, no bash `run:` block pipes `gh`, `git`,
   `curl`, `npm`, `node`, `python`, `python3`, `pip` or a script run by path — a command
   whose failure the step exists to report — into any second command, `head` or `jq`, `wc`,
@@ -196,8 +226,11 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   first failure, and so the first off that page — on it, and whose author names the account
   that filed it, while a comment or a second lookup beside the pinned line fails rather
   than standing in for it, and every step that can close an issue reads the newest run id
-  the issue names and leaves it open when a newer run wrote there, so an older pass cannot
-  close a newer report, and the reporter refreshes
+  the issue's body and `github-actions[bot]`'s comments name and leaves it open when a
+  newer run wrote there, so a participant's comment cannot steer the close and an older
+  pass cannot close a newer report, comparing digit strings by length then order so an
+  out-of-range id cannot fail open, and `verify-release.yml`'s closer reads the same run
+  id, held by `check_verify_report` in the same script, and the reporter refreshes
   it by replacing the body, because a comment per run would bury the set a reader comes
   for; `Tools/check-workflows.py` names each audit's form in its
   `SCHEDULED_AUDITS` entry, fails the other one, and holds an entry that sets

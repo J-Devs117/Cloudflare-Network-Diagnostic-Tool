@@ -37,6 +37,7 @@ Usage: python3 Tools/test_session_survival.py
 import json
 import os
 import shutil
+import socket
 import socketserver
 import subprocess
 import sys
@@ -50,6 +51,9 @@ SERVER_PY = REPO_ROOT / "server" / "index.py"
 SERVER_JS = REPO_ROOT / "server" / "index.js"
 DOH_ORIGIN_PLACEHOLDER = "DOH_ORIGIN"
 DOH_ENCODING_CASE = "a DoH path the stdlib cannot encode"
+# The listener accepts the connection and closes it without a response, so the request
+# never completes and both servers must answer the shared message.
+DOH_CLOSED_CASE = "a DoH connection the peer closes"
 
 # (label, call params, outcome) for requests that fail. "result" means the handler itself
 # must answer with a tool result — a -32602 there would mean an exception escaped it, which
@@ -59,6 +63,7 @@ HOSTILE_CALLS = [
     ("a space in the DoH host", {"name": "doh_test", "arguments": {"url": "http://exa mple.com/"}}, "answer"),
     ("a percent-encoded space in the DoH host", {"name": "doh_test", "arguments": {"url": "http://exa%20mple.com/"}}, "invalid_url"),
     (DOH_ENCODING_CASE, {"name": "doh_test", "arguments": {"url": f"{DOH_ORIGIN_PLACEHOLDER}/\u00e9"}}, "result"),
+    (DOH_CLOSED_CASE, {"name": "doh_test", "arguments": {"url": f"{DOH_ORIGIN_PLACEHOLDER}/closed"}}, "result"),
     ("a NUL byte in the domain", {"name": "dns_check", "arguments": {"domain": "a\u0000b"}}, "result"),
     ("a control character in the domain", {"name": "dns_check", "arguments": {"domain": "a\u0001b"}}, "result"),
     ("a lone surrogate destination", {"name": "trace_route", "arguments": {"destination": "\ud800"}}, "result"),
@@ -420,6 +425,120 @@ def trace_tool_runs(env):
                 expect(got == expected, f"{label} runs {description} as `-- <destination>`", json.dumps(result)[:300])
 
 
+def debug_stderr(env):
+    """`CNDT_DEBUG` diagnostics stay one line and cannot change or stall a reply.
+
+    The Python `doh_test` diagnostic carries the transport's own exception text, which
+    quotes a malformed status line a remote endpoint sent. Three paths are pinned: the
+    line is escaped to one ASCII record, a closed stderr pipe cannot turn the tool
+    result into -32602, and a full stderr pipe nobody drains cannot hold the reply.
+    """
+    def doh(message_id, origin):
+        message = {
+            "jsonrpc": "2.0",
+            "id": message_id,
+            "method": "tools/call",
+            "params": {"name": "doh_test", "arguments": {"url": f"{origin}/"}},
+        }
+        return (json.dumps(message) + "\n").encode("utf-8")
+
+    ping = (json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}) + "\n").encode("utf-8")
+    python = [sys.executable, str(SERVER_PY)]
+
+    def shared_reply(stdout, description):
+        """Assert the shared failure reply and the ping answer that follows it."""
+        messages = [json.loads(line) for line in stdout.splitlines() if line.strip()]
+        result = ((messages[0] if messages else {}).get("result") or {}).get("structuredContent") or {}
+        expect(
+            result.get("status") == "error" and result.get("error") == "Request failed",
+            f"{description} answers the shared message",
+            stdout[:300],
+        )
+        expect(
+            messages[1:] == [{"jsonrpc": "2.0", "id": 2, "result": {}}],
+            f"{description} answers the next request",
+            stdout[:300],
+        )
+
+    # 1. A malformed status line with control characters reaches stderr through the
+    # exception text, and must stay one escaped ASCII line.
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.settimeout(10)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
+
+    def serve():
+        try:
+            connection, _ = listener.accept()
+        except OSError:
+            return
+        with connection:
+            connection.recv(4096)
+            connection.sendall(b"NOT-HTTP \x1b[31m\r\n\r\n")
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        stdout, stderr = stdin_session(python, dict(env, CNDT_DEBUG="1", CNDT_DOH_TEST_ORIGIN=origin), [doh(1, origin) + ping])
+    finally:
+        listener.close()
+        thread.join(timeout=1)
+    shared_reply(stdout, "python with a malformed status line")
+    expect(stderr.startswith("doh_test: ") and stderr.count("\n") == 1, "python writes one debug line", repr(stderr[:300]))
+    expect(
+        "\x1b" not in stderr and "\\x1b" in stderr and all(ord(ch) < 128 for ch in stderr),
+        "python escapes remote text on the debug line",
+        repr(stderr[:300]),
+    )
+
+    # 2. With the stderr reader closed, the write raises BrokenPipeError; the call still
+    # gets its tool result, not -32602, and ping is answered.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        closed = f"http://127.0.0.1:{probe.getsockname()[1]}"
+    closed_env = dict(env, CNDT_DEBUG="1", CNDT_DOH_TEST_ORIGIN=closed)
+    # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
+    process = subprocess.Popen(python, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=closed_env)
+    process.stderr.close()
+    process.stdin.write(doh(1, closed) + ping)
+    process.stdin.close()
+    stdout = process.stdout.read().decode("utf-8")
+    process.stdout.close()
+    code = process.wait(timeout=20)
+    shared_reply(stdout, "python with a closed stderr pipe")
+    expect(code == 0, "python exits cleanly with a closed stderr pipe", str(code))
+
+    # 3. A filled stderr pipe nobody reads must not block the reply or the session.
+    if not hasattr(os, "set_blocking"):
+        print("skip python full stderr pipe: os.set_blocking is unavailable")
+        return
+    read_end, write_end = os.pipe()
+    os.set_blocking(write_end, False)
+    try:
+        while True:
+            try:
+                os.write(write_end, b"x" * 4096)
+            except BlockingIOError:
+                break
+    finally:
+        os.set_blocking(write_end, True)
+    # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
+    process = subprocess.Popen(python, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=write_end, env=closed_env)
+    os.close(write_end)
+    try:
+        stdout, _ = process.communicate(input=doh(1, closed) + ping, timeout=10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        expect(False, "python answers with a full stderr pipe", "timed out")
+        return
+    finally:
+        os.close(read_end)
+        if process.poll() is None:
+            process.kill()
+    shared_reply(stdout.decode("utf-8"), "python with a full stderr pipe")
+
+
 def main():
     # BaseRequestHandler does nothing: TCPServer accepts and closes each connection.
     with tempfile.TemporaryDirectory() as scratch, socketserver.TCPServer(("127.0.0.1", 0), socketserver.BaseRequestHandler) as listener:
@@ -434,7 +553,11 @@ def main():
             os.environ,
             PATH=str(scratch) + os.pathsep + os.environ.get("PATH", ""),
             CNDT_DOH_TEST_ORIGIN=f"http://127.0.0.1:{listener.server_address[1]}",
+            # The origin switch is test-only, so this session names itself a test run.
+            CNDT_ENV="test",
         )
+        # A developer's CNDT_DEBUG would put a line on stderr, which this session pins empty.
+        env.pop("CNDT_DEBUG", None)
         thread = threading.Thread(target=listener.serve_forever)
         thread.start()
         try:
@@ -444,12 +567,16 @@ def main():
             listener.shutdown()
             thread.join()
 
-    encoding_result = python.get(DOH_ENCODING_CASE, {})
-    expect(
-        encoding_result.get("status") == "error" and "can't encode character" in encoding_result.get("error", ""),
-        "python reports the DoH request encoding failure",
-        json.dumps(encoding_result)[:300],
-    )
+    # Both servers answer a request that never completed with the one shared message, and
+    # neither returns the transport's own text to the caller.
+    for label, answers in (("python", python), ("node", node)):
+        for case in (DOH_ENCODING_CASE, DOH_CLOSED_CASE):
+            result = answers.get(case) or {}
+            expect(
+                result.get("status") == "error" and result.get("error") == "Request failed",
+                f"{label} answers {case} with the shared message",
+                json.dumps(result)[:300],
+            )
 
     def status(answers, name):
         return (answers.get(name) or {}).get("status", "protocol error")
@@ -460,9 +587,10 @@ def main():
         "both servers report the same status for every failed call",
         json.dumps(differing)[:400],
     )
-    # A generic transport message differs by runtime (Node's `fetch failed` against the
-    # stdlib's own wording), but the resolver and argv answers above are the same result
-    # with the same fields, so they are compared whole rather than by status.
+    # A transport failure used to differ by runtime (Node's `fetch failed` against the
+    # stdlib's own wording); both now answer `Request failed`. The resolver and argv
+    # answers above are the same result with the same fields, so they are compared whole
+    # rather than by status.
     mismatched = {name: (python.get(name), node.get(name)) for name in MUST_MATCH if node.get(name) != python.get(name)}
     expect(
         not mismatched,
@@ -478,6 +606,7 @@ def main():
     # Only the shim is needed here, not the loopback origin; the env is the same.
     input_decoding(env)
     trace_tool_runs(env)
+    debug_stderr(env)
 
     python_dispatcher()
     node_dispatcher()
