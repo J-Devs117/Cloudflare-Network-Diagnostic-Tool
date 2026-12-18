@@ -3863,8 +3863,10 @@ class KeyAuditNewestReportRule(unittest.TestCase):
             + check_workflows.ISSUE_LAST_RUN
             + '\nprintf "%s" "$reported"\n'
         )
+        bash = shutil.which("bash") or "bash"
+        # qlty-ignore(bandit:B603): fixed argv; script is pinned read and test ids.
         run = subprocess.run(
-            ["bash", "-c", script],
+            [bash, "-c", script],
             capture_output=True,
             encoding="utf-8",
             text=True,
