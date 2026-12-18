@@ -279,10 +279,6 @@ DISPATCH_ISSUE='Audit issue'
           if [ "$COMMENT_ERROR" = yes ]; then return 1; fi
           issue=${3#*/issues/}
           issue=${issue%%/*}
-          case "$issue" in
-            5) if [ -n "$SUCCESSOR_COMMENTS" ]; then printf '%s\n' "$SUCCESSOR_COMMENTS"; fi ;;
-            2) if [ -f "issue-comments-2" ] && [ -n "$POST_COMMENTS" ]; then printf '%s\n' "$POST_COMMENTS"; fi ;;
-          esac
           if [ -f "issue-comments-$issue" ]; then cat "issue-comments-$issue"; fi ;;
         *) return 2 ;;
       esac ;;
@@ -312,7 +308,15 @@ DISPATCH_ISSUE='Audit issue'
       if [ -f fail-next-patch ]; then rm -f fail-next-patch; return 1; fi
       if [ -n "$body" ]; then printf '%s\n' "$body" > journal; fi
       if [ -n "$state" ]; then printf '%s\n' "$state" | tr '[:lower:]' '[:upper:]' > journal-state; fi ;;
-    'issue close') printf '%s\n' "$5" >> "issue-comments-$3"; if [ "$3" = 2 ]; then printf 'CLOSED\n' > alert-state; elif [ "$3" = 5 ]; then printf 'CLOSED\n' > successor-state; fi; printf 'closed #%s\n' "$3" ;;
+    'issue close')
+      printf '%s\n' "$5" >> "issue-comments-$3"
+      if [ "$3" = 2 ]; then
+        printf 'CLOSED\n' > alert-state
+        if [ -n "$POST_COMMENTS" ]; then printf '%s\n' "$POST_COMMENTS" >> "issue-comments-$3"; fi
+      elif [ "$3" = 5 ]; then
+        printf 'CLOSED\n' > successor-state
+      fi
+      printf 'closed #%s\n' "$3" ;;
     'issue reopen') if [ "$REOPEN_FAIL" = yes ]; then return 1; fi
       if [ "$3" = 2 ]; then printf 'OPEN\n' > alert-state; elif [ "$3" = 5 ]; then printf 'OPEN\n' > successor-state; fi; printf 'reopened #%s\n' "$3" ;;
     'issue comment')
@@ -321,7 +325,6 @@ DISPATCH_ISSUE='Audit issue'
       take=''
       for arg in "$@"; do
         if [ "$take" = yes ]; then
-          cp "$arg" comment-body
           cat "$arg" >> "issue-comments-$3"
           printf '\n' >> "issue-comments-$3"
           break
@@ -398,8 +401,7 @@ DISPATCH_ISSUE='Audit issue'
                    fail_journal_patch=False,
                    history_read_error=False, run_id="100",
                    view_fail=False, reopen_fail=False, issue_comment_fail=False,
-                   successor_issue="", successor_body="", successor_comments="",
-                   successor_state=""):
+                   successor_issue="", successor_body="", successor_state=""):
             if action is None:
                 action = "pass" if linux_result == windows_result == "success" else "failure"
             if action == "failure" and linux_result == windows_result == "success":
@@ -441,7 +443,6 @@ DISPATCH_ISSUE='Audit issue'
                 "ISSUE_COMMENT_FAIL": "yes" if issue_comment_fail else "",
                 "SUCCESSOR_ISSUE": successor_issue,
                 "SUCCESSOR_BODY": successor_body,
-                "SUCCESSOR_COMMENTS": successor_comments,
                 "SUCCESSOR_STATE": successor_state,
             }
             for key, value in values.items():
@@ -778,11 +779,9 @@ DISPATCH_ISSUE='Audit issue'
             )
             self.assertEqual(mixed_comment.returncode, 0, mixed_comment.stderr)
             self.assertIn("commented #2", mixed_comment.stdout)
-            comment_body = (pathlib.Path(directory) / "comment-body").read_text(encoding="utf-8")
-            self.assertIn(marker("failure", "windows", 450, 100, assets), comment_body)
-            self.assertIn(marker("pass", "linux", 200, 100, assets), comment_body)
             posted = (pathlib.Path(directory) / "issue-comments-2").read_text(encoding="utf-8")
             self.assertIn(marker("failure", "windows", 450, 100, assets), posted)
+            self.assertIn(marker("pass", "linux", 200, 100, assets), posted)
 
         with tempfile.TemporaryDirectory() as directory:
             body = (marker("failure", "linux", 180, 80) + "\n"
@@ -1117,12 +1116,14 @@ DISPATCH_ISSUE='Audit issue'
             (pathlib.Path(directory) / "journal-state").write_text("CLOSED\n", encoding="utf-8")
             (pathlib.Path(directory) / "alert-state").write_text("CLOSED\n", encoding="utf-8")
             pending_failure = marker("failure", "linux", 100, 80, assets)
+            (pathlib.Path(directory) / "issue-comments-5").write_text(
+                pending_failure + "\n", encoding="utf-8",
+            )
             result = report(
                 directory, "pass", linux="300", windows="400",
                 body=pending_failure, download_fail=True,
                 successor_issue="5", successor_state="OPEN",
                 successor_body=marker("failure", "windows", 250, 80, assets),
-                successor_comments=pending_failure,
             )
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertNotIn("reopened #2", result.stdout)
@@ -1167,7 +1168,7 @@ DISPATCH_ISSUE='Audit issue'
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("changed while reporting", result.stderr)
-            comment_body = (pathlib.Path(directory) / "comment-body").read_text(encoding="utf-8")
+            comment_body = (pathlib.Path(directory) / "issue-comments-2").read_text(encoding="utf-8")
             self.assertIn(marker("failure", "linux", 100, 100, assets), comment_body)
             self.assertIn(marker("failure", "windows", 400, 100, assets), comment_body)
 
