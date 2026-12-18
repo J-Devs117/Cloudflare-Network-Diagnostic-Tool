@@ -429,9 +429,11 @@ def debug_stderr(env):
     """`CNDT_DEBUG` diagnostics stay one line and cannot change or stall a reply.
 
     The Python `doh_test` diagnostic carries the transport's own exception text, which
-    quotes a malformed status line a remote endpoint sent. Three paths are pinned: the
-    line is escaped to one ASCII record, a closed stderr pipe cannot turn the tool
-    result into -32602, and a full stderr pipe nobody drains cannot hold the reply.
+    quotes a malformed status line a remote endpoint sent. Both servers are driven
+    through three paths: the line is one escaped ASCII record, a closed stderr pipe
+    cannot turn the tool result into -32602, and a full stderr pipe nobody drains cannot
+    hold the reply or the exit. A fourth, Python-only probe makes `select` report a full
+    pipe writable, as macOS can, and requires the immediate write to return.
     """
     def doh(message_id, origin):
         message = {
@@ -443,7 +445,10 @@ def debug_stderr(env):
         return (json.dumps(message) + "\n").encode("utf-8")
 
     ping = (json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}) + "\n").encode("utf-8")
-    python = [sys.executable, str(SERVER_PY)]
+    servers = (
+        ("python", [sys.executable, str(SERVER_PY)]),
+        ("node", [shutil.which("node") or "node", str(SERVER_JS)]),
+    )
 
     def shared_reply(stdout, description):
         """Assert the shared failure reply and the ping answer that follows it."""
@@ -465,32 +470,40 @@ def debug_stderr(env):
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.settimeout(10)
     listener.bind(("127.0.0.1", 0))
-    listener.listen(1)
+    listener.listen(len(servers))
     origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
 
     def serve():
-        try:
-            connection, _ = listener.accept()
-        except OSError:
-            return
-        with connection:
-            connection.recv(4096)
-            connection.sendall(b"NOT-HTTP \x1b[31m\r\n\r\n")
+        for _ in servers:
+            try:
+                connection, _ = listener.accept()
+            except OSError:
+                return
+            with connection:
+                connection.recv(4096)
+                connection.sendall(b"NOT-HTTP \x1b[31m\r\n\r\n")
 
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
     try:
-        stdout, stderr = stdin_session(python, dict(env, CNDT_DEBUG="1", CNDT_DOH_TEST_ORIGIN=origin), [doh(1, origin) + ping])
+        for label, command in servers:
+            stdout, stderr = stdin_session(command, dict(env, CNDT_DEBUG="1", CNDT_DOH_TEST_ORIGIN=origin), [doh(1, origin) + ping])
+            shared_reply(stdout, f"{label} with a malformed status line")
+            expect(
+                stderr.startswith("doh_test: ") and stderr.count("\n") == 1,
+                f"{label} writes one debug line",
+                repr(stderr[:300]),
+            )
+            expect(
+                "\x1b" not in stderr and all(ord(ch) < 128 for ch in stderr),
+                f"{label} writes the debug line as escaped ASCII",
+                repr(stderr[:300]),
+            )
+            if label == "python":
+                expect("\\x1b" in stderr, "python escapes remote text on the debug line", repr(stderr[:300]))
     finally:
         listener.close()
         thread.join(timeout=1)
-    shared_reply(stdout, "python with a malformed status line")
-    expect(stderr.startswith("doh_test: ") and stderr.count("\n") == 1, "python writes one debug line", repr(stderr[:300]))
-    expect(
-        "\x1b" not in stderr and "\\x1b" in stderr and all(ord(ch) < 128 for ch in stderr),
-        "python escapes remote text on the debug line",
-        repr(stderr[:300]),
-    )
 
     # 2. With the stderr reader closed, the write raises BrokenPipeError; the call still
     # gets its tool result, not -32602, and ping is answered.
@@ -498,45 +511,98 @@ def debug_stderr(env):
         probe.bind(("127.0.0.1", 0))
         closed = f"http://127.0.0.1:{probe.getsockname()[1]}"
     closed_env = dict(env, CNDT_DEBUG="1", CNDT_DOH_TEST_ORIGIN=closed)
-    # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
-    process = subprocess.Popen(python, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=closed_env)
-    process.stderr.close()
-    process.stdin.write(doh(1, closed) + ping)
-    process.stdin.close()
-    stdout = process.stdout.read().decode("utf-8")
-    process.stdout.close()
-    code = process.wait(timeout=20)
-    shared_reply(stdout, "python with a closed stderr pipe")
-    expect(code == 0, "python exits cleanly with a closed stderr pipe", str(code))
+    for label, command in servers:
+        # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=closed_env)
+        process.stderr.close()
+        process.stdin.write(doh(1, closed) + ping)
+        process.stdin.close()
+        stdout = process.stdout.read().decode("utf-8")
+        process.stdout.close()
+        code = process.wait(timeout=20)
+        shared_reply(stdout, f"{label} with a closed stderr pipe")
+        expect(code == 0, f"{label} exits cleanly with a closed stderr pipe", str(code))
 
     # 3. A filled stderr pipe nobody reads must not block the reply or the session.
     if not hasattr(os, "set_blocking"):
-        print("skip python full stderr pipe: os.set_blocking is unavailable")
+        print("skip full stderr pipe probes: os.set_blocking is unavailable")
         return
-    read_end, write_end = os.pipe()
-    os.set_blocking(write_end, False)
-    try:
-        while True:
-            try:
-                os.write(write_end, b"x" * 4096)
-            except BlockingIOError:
-                break
-    finally:
-        os.set_blocking(write_end, True)
+
+    def full_stderr_pipe():
+        read_end, write_end = os.pipe()
+        os.set_blocking(write_end, False)
+        try:
+            while True:
+                try:
+                    os.write(write_end, b"x" * 4096)
+                except BlockingIOError:
+                    break
+        finally:
+            os.set_blocking(write_end, True)
+        return read_end, write_end
+
+    for label, command in servers:
+        read_end, write_end = full_stderr_pipe()
+        # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=write_end, env=closed_env)
+        os.close(write_end)
+        try:
+            stdout, _ = process.communicate(input=doh(1, closed) + ping, timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+            expect(False, f"{label} answers with a full stderr pipe", "timed out")
+            continue
+        finally:
+            os.close(read_end)
+            if process.poll() is None:
+                process.kill()
+        shared_reply(stdout.decode("utf-8"), f"{label} with a full stderr pipe")
+        expect(process.returncode == 0, f"{label} exits cleanly with a full stderr pipe", str(process.returncode))
+
+    # 4. On macOS `select` can report a full pipe writable while a write would still
+    # block. Make it say so here and require the immediate write to return, with the
+    # descriptor flags it found restored.
+    read_end, write_end = full_stderr_pipe()
+    probe = """
+import fcntl
+import importlib.util
+import sys
+
+spec = importlib.util.spec_from_file_location("debug_probe", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+module.select.select = lambda readable, writable, exceptional, timeout=None: ([], list(writable), [])
+before = fcntl.fcntl(2, fcntl.F_GETFL)
+module.write_debug("writable pipe probe")
+after = fcntl.fcntl(2, fcntl.F_GETFL)
+print("ok" if before == after else "flags changed")
+"""
     # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
-    process = subprocess.Popen(python, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=write_end, env=closed_env)
+    process = subprocess.Popen(
+        [sys.executable, "-c", probe, str(SERVER_PY)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=write_end,
+        env=closed_env,
+    )
     os.close(write_end)
     try:
-        stdout, _ = process.communicate(input=doh(1, closed) + ping, timeout=10)
+        stdout = process.communicate(timeout=10)[0].decode("utf-8")
     except subprocess.TimeoutExpired:
         process.kill()
-        expect(False, "python answers with a full stderr pipe", "timed out")
-        return
+        process.wait(timeout=5)
+        expect(False, "python debug write does not block when select misreports", "timed out")
+    else:
+        expect(
+            stdout.strip() == "ok" and process.returncode == 0,
+            "python debug write returns and restores descriptor flags on a full pipe",
+            f"{stdout.strip()!r} exit {process.returncode}",
+        )
     finally:
         os.close(read_end)
         if process.poll() is None:
             process.kill()
-    shared_reply(stdout.decode("utf-8"), "python with a full stderr pipe")
 
 
 def main():
