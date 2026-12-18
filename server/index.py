@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Cloudflare network diagnostics over newline-delimited JSON-RPC on stdio."""
 
+import contextlib
 import decimal
 import http.client
 import ipaddress
@@ -113,11 +114,9 @@ def write_debug(message):
         descriptor = None
     if descriptor is None:
         # A replaced stream in a test has no descriptor and nothing to block on.
-        try:
+        with contextlib.suppress(Exception):
             stream.write(line)
             stream.flush()
-        except Exception:
-            pass
         return
     try:
         _, writable, _ = select.select([], [descriptor], [], 0)
@@ -126,17 +125,13 @@ def write_debug(message):
     if writable is not None:
         if not writable:
             return
-        try:
+        with contextlib.suppress(OSError):
             os.write(descriptor, data)
-        except OSError:
-            pass
         return
 
     def write():
-        try:
+        with contextlib.suppress(OSError):
             os.write(descriptor, data)
-        except OSError:
-            pass
 
     global _debug_worker
     with _DEBUG_WORKER_LOCK:
@@ -958,10 +953,8 @@ class DiagnosticServer:
             # The detail stays out of the caller's answer: it names the endpoint, the
             # certificate and the platform. `CNDT_DEBUG` puts it on stderr for an operator.
             if os.environ.get("CNDT_DEBUG", "").strip():
-                try:
+                with contextlib.suppress(Exception):
                     write_debug(f"doh_test: {type(exc).__name__}: {exc}")
-                except Exception:
-                    pass
             return {"tool": "doh_test", "url": url, "status": "error", "error": DOH_REQUEST_FAILED_MESSAGE, "timestamp": now()}
         finally:
             guard.stop()

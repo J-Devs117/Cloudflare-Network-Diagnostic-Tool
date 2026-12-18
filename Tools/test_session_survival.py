@@ -498,6 +498,7 @@ def debug_stderr(env):
         probe.bind(("127.0.0.1", 0))
         closed = f"http://127.0.0.1:{probe.getsockname()[1]}"
     closed_env = dict(env, CNDT_DEBUG="1", CNDT_DOH_TEST_ORIGIN=closed)
+    # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
     process = subprocess.Popen(python, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=closed_env)
     process.stderr.close()
     process.stdin.write(doh(1, closed) + ping)
@@ -522,6 +523,7 @@ def debug_stderr(env):
                 break
     finally:
         os.set_blocking(write_end, True)
+    # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
     process = subprocess.Popen(python, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=write_end, env=closed_env)
     os.close(write_end)
     try:
