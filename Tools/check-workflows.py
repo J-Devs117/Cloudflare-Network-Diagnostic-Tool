@@ -1555,15 +1555,19 @@ ISSUE_COMMENTS_UNFILTERED_KEPT = (
     "issue_comments=$(gh api --paginate "
     '"repos/${{ github.repository }}/issues/$1/comments" --jq \'.[].body\')'
 )
-# The newest-run read and the comments read it feeds, paired by variable name. A step
-# that reads `$comments` must assign `comments`, and one that reads `$issue_comments` must
-# assign `issue_comments`: `comments=` is a substring of `issue_comments=$(...)`, so an
-# unpaired pin let a step satisfy the paged-read check without ever assigning `comments`.
-# Each entry is its read line, its paged comments forms, and its bot-only comments form.
+# Pair each run extraction with the API reads that fill its body and comments variables.
+ISSUE_BODY_READ = 'body=$(gh issue view "$1" --json body --jq \'.body\')'
+ISSUE_READ_RUNS = 'read_runs "$number"'
 NEWEST_RUN_READS = (
-    (ISSUE_LAST_RUN, (ISSUE_COMMENTS, ISSUE_COMMENTS_UNFILTERED), ISSUE_COMMENTS),
+    (
+        ISSUE_LAST_RUN,
+        ISSUE_BODY_READ,
+        (ISSUE_COMMENTS, ISSUE_COMMENTS_UNFILTERED),
+        ISSUE_COMMENTS,
+    ),
     (
         ISSUE_LAST_RUN_KEPT,
+        "issue_" + ISSUE_BODY_READ,
         (ISSUE_COMMENTS_KEPT, ISSUE_COMMENTS_UNFILTERED_KEPT),
         ISSUE_COMMENTS_KEPT,
     ),
@@ -1588,45 +1592,63 @@ NEWEST_RUN_PINS = (
 )
 
 
-def carries(script, form):
-    """True when `form` is in `script` as a whole variable name, not the tail of a longer
-    one: `comments=$(...)` is not found inside `issue_comments=$(...)`."""
-    return re.search(r"(?<![A-Za-z0-9_])" + re.escape(form), script) is not None
-
-
 def newest_run_problems(script, newest, who):
     """What a closer lacks from the newest-report guard, in pin order."""
+    lines = [line.strip() for line in script.splitlines()]
+    function = []
+    after_definition = []
+    if "read_runs() {" in lines:
+        start = lines.index("read_runs() {") + 1
+        if "}" in lines[start:]:
+            end = lines.index("}", start)
+            function = lines[start:end]
+            after_definition = lines[end + 1:]
+
+    # Each comparison needs a fresh call, even in a step that also closes a drill issue.
+    called = False
+    skipped_read = False
+    for line in after_definition:
+        if line == ISSUE_READ_RUNS:
+            called = True
+        elif line == ISSUE_NEWER_REPORT:
+            skipped_read |= not called
+            called = False
+
     reads = [
-        (paged, authored)
-        for read, paged, authored in NEWEST_RUN_READS
-        if carries(script, read)
+        (body, paged, authored, function[:function.index(read)])
+        for read, body, paged, authored in NEWEST_RUN_READS
+        if read in function
     ]
     problems = []
+    if not reads or skipped_read or any(
+        body not in inputs for body, _, _, inputs in reads
+    ):
+        problems.append(f"{who} {newest['unread']}")
     if reads:
         paged_missing = any(
-            not any(carries(script, form) for form in paged) for paged, _ in reads
+            not any(form in inputs for form in paged)
+            for _, paged, _, inputs in reads
         )
         authored_missing = any(
-            not carries(script, authored) for _, authored in reads
+            authored not in inputs for _, _, authored, inputs in reads
         )
     else:
         # With no read line, `unread` names the fault; still accept either variable's
         # comments read so the comments pins do not repeat it.
-        problems.append(f"{who} {newest['unread']}")
         paged_missing = not any(
-            carries(script, form)
-            for _, paged, _ in NEWEST_RUN_READS
+            form in function
+            for _, _, paged, _ in NEWEST_RUN_READS
             for form in paged
         )
         authored_missing = not any(
-            carries(script, authored) for _, _, authored in NEWEST_RUN_READS
+            authored in function for _, _, _, authored in NEWEST_RUN_READS
         )
     if paged_missing:
         problems.append(f"{who} {newest['unpaged']}")
     if authored_missing:
         problems.append(f"{who} {newest['unauthored']}")
     for forms, key in NEWEST_RUN_PINS:
-        if not any(carries(script, form) for form in forms):
+        if not any(form in lines for form in forms):
             problems.append(f"{who} {newest[key]}")
     return problems
 
@@ -2865,6 +2887,348 @@ def check_release_dispatch(label, data):
     print(f"ok {label}: publishes the release, then dispatches {VERIFY_WORKFLOW}")
 
 
+def verify_report_needs_problem(context):
+    """Why the report job does not wait on every verification, or None."""
+    label = context["label"]
+    name = context["name"]
+    job = context["job"]
+    jobs = context["jobs"]
+    step = context["step"]
+    if "always()" not in str(job.get("if") or ""):
+        return (
+            f"{label}: job '{name}' runs only when the verifications pass, so the failure "
+            "report is never reached; guard the job with `if: always()` and gate the two "
+            "steps on the results of the jobs it waits on"
+        )
+    needs = job.get("needs")
+    if isinstance(needs, str):
+        waited = [needs]
+    elif isinstance(needs, (list, tuple)):
+        waited = list(needs)
+    else:
+        waited = []
+    missing = [other for other in jobs if other != name and other not in waited]
+    if missing:
+        return (
+            f"{label}: job '{name}' does not wait on {', '.join(missing)}: a report that "
+            "starts before a verification finishes files a body about a job still "
+            "running, so `needs` must name every job it reports on"
+        )
+    # The two steps read the conclusions themselves rather than `failure()` and
+    # `success()`. Those report the report job's own status, and a job that
+    # `if: always()` started has no failed needs inside it: the `failure()` guard was
+    # skipped on a run whose Linux job had failed, and the `success()` guard then closed an
+    # open report instead of filing one. The drill against a published tag is what showed
+    # it, so the rule reads the guards the way GitHub does.
+    filing_guard = str(step.get("if") or "")
+    unread = [
+        other
+        for other in waited
+        if f"needs.{other}.result == 'failure'" not in filing_guard
+    ]
+    if unread:
+        names = ", ".join(f"'needs.{other}.result'" for other in unread)
+        return (
+            f"{label}: the step that files the issue is guarded by "
+            f"{filing_guard.strip()!r} and never reads {names}: `failure()` reports the "
+            "report job's own status, which `if: always()` leaves green, so the step is "
+            "skipped on the run it exists for while the closer runs instead"
+        )
+    context["waited"] = waited
+
+
+def verify_report_job_problem(context):
+    """Why the report job lacks write access, its title or its tag, or None."""
+    label = context["label"]
+    name = context["name"]
+    job = context["job"]
+    permissions = job.get("permissions")
+    if not isinstance(permissions, dict) or permissions.get("issues") != "write":
+        return (
+            f"{label}: job '{name}' does not grant `issues: write`, so `gh issue create` "
+            "is refused with a 403 that lands in a log nobody reads and the failure is "
+            "reported nowhere"
+        )
+    env = job.get("env")
+    if not isinstance(env, dict) or AUDIT_TITLE not in env:
+        return (
+            f"{label}: job '{name}' keeps no `{AUDIT_TITLE}` title, so the two steps "
+            "search for different issues and the closer finds nothing to close"
+        )
+    tag = str(env.get("RELEASE_TAG") or "")
+    if "event.release.tag_name" not in tag or "inputs.tag" not in tag:
+        return (
+            f"{label}: job '{name}' does not carry the tag in `RELEASE_TAG` from both "
+            "`github.event.release.tag_name` and `inputs.tag`, so one of the two ways a "
+            "verification starts reports no tag"
+        )
+
+
+def verify_report_filing_step_problem(context):
+    """Why the filing step lacks its title read, token, repo or pipefail, or None."""
+    label = context["label"]
+    step = context["step"]
+    script = context["script"]
+    if not AUDIT_TITLE_USE.search(script):
+        return (
+            f"{label}: the step that files the issue names its own copy of the title "
+            f"instead of reading `${AUDIT_TITLE}`, so a title edited in one place leaves "
+            "the closer looking for an issue nobody filed"
+        )
+    if (step.get("env") or {}).get("GH_TOKEN") != AUDIT_TOKEN:
+        return (
+            f"{label}: the step that files the issue does not set `GH_TOKEN: "
+            f"{AUDIT_TOKEN}`, so `gh` refuses the write and the failure it exists to "
+            "report reaches nobody"
+        )
+    if (step.get("env") or {}).get("GH_REPO") != REPO_CONTEXT:
+        return (
+            f"{label}: the step that files the issue does not name `GH_REPO: "
+            f"{REPO_CONTEXT}`, so a failed checkout — which leaves `gh` no `origin` to "
+            "infer — would write a body and file nothing"
+        )
+    if not PIPEFAIL_SET.search(script):
+        return (
+            f"{label}: the step that files the issue does not run under `set -o "
+            "pipefail`, so a failed `gh issue list` piped into `head` reads as \"no issue "
+            "open\" and the step files a second one"
+        )
+
+
+def verify_report_filing_body_problem(context):
+    """Why the report body lacks an asset, digest, lookup or cap, or None."""
+    label = context["label"]
+    script = context["script"]
+    for asset in REPORT_ASSETS:
+        if asset not in script:
+            return (
+                f"{label}: the report does not name {asset}, so the issue cannot say what "
+                "the release serves — and a missing asset is itself the finding"
+            )
+    if REPORT_HASH not in script:
+        return (
+            f"{label}: the report does not hash the served archive with `{REPORT_HASH}`, "
+            "so it cannot say where the digest diverged and the reader has to open the "
+            "run log"
+        )
+    if ISSUE_LOOKUP not in script:
+        return (
+            f"{label}: the step that files the issue does not read the issue through the "
+            f"one lookup pinned as `ISSUE_LOOKUP` (--limit 1000), so a full issue list "
+            "hides the report and a second issue is filed"
+        )
+    if not all(line in script for line in ISSUE_CAP_LINES):
+        return (
+            f"{label}: the step that files the issue quotes its body without capping it "
+            f"through `{ISSUE_CAP}`, so a long `gh` error can push the body past 65,536 "
+            "characters and GitHub refuses it with a 422 that files nothing"
+        )
+
+
+def verify_report_closer_guard_problem(context):
+    """Why the closer does not check both verification results, or None."""
+    label = context["label"]
+    closers = context["closers"]
+    waited = context["waited"]
+    if not closers:
+        return (
+            f"{label} never closes the report issue: a passing verification leaves an "
+            "issue open over a release that is fine again, where it reads as current"
+        )
+    closed_step = closers[0][2]
+    close_guard = str(closed_step.get("if") or "")
+    unclosed = [
+        other
+        for other in waited
+        if f"needs.{other}.result == 'success'" not in close_guard
+    ]
+    if unclosed:
+        names = ", ".join(f"'needs.{other}.result'" for other in unclosed)
+        return (
+            f"{label}: the step that closes the issue is guarded by "
+            f"{close_guard.strip()!r} and never reads {names}: `success()` reports the "
+            "report job's own status, which `if: always()` leaves green, so the closer runs "
+            "on a failed verification and closes the report of the fault it describes"
+        )
+    context["closed_step"] = closed_step
+
+
+def verify_report_closer_step_problem(context):
+    """Why the closer lacks its title read, token, pipefail or lookup, or None."""
+    label = context["label"]
+    closed_step = context["closed_step"]
+    closed = closed_step["run"]
+    if not AUDIT_TITLE_USE.search(closed):
+        return (
+            f"{label}: the step that closes the issue names its own copy of the title "
+            f"instead of reading `${AUDIT_TITLE}`"
+        )
+    if (closed_step.get("env") or {}).get("GH_TOKEN") != AUDIT_TOKEN:
+        return (
+            f"{label}: the step that closes the issue does not set `GH_TOKEN: "
+            f"{AUDIT_TOKEN}`, so `gh issue close` is refused and the issue outlives the "
+            "fault"
+        )
+    if not PIPEFAIL_SET.search(closed):
+        return (
+            f"{label}: the step that closes the issue does not run under `set -o "
+            "pipefail`, so a failed lookup reads as \"no issue open\" and the issue stays "
+            "open while the step exits 0"
+        )
+    if ISSUE_LOOKUP not in closed:
+        return (
+            f"{label}: the step that closes the issue does not read the issue through the "
+            "one lookup pinned as `ISSUE_LOOKUP` (--limit 1000), so a full issue list "
+            "leaves the report open"
+        )
+
+
+def verify_report_newest_run_problem(context):
+    """Why a closer lacks the newest-report guard, or None."""
+    label = context["label"]
+    closers = context["closers"]
+    # A pass proves only its own checkout: an older verification of the same tag can finish
+    # after a newer one has reported a failure on the same issue, and a close there takes
+    # that report away. Every body and comment this workflow writes names the run that
+    # wrote it, and a run id only grows, so the newest id the issue names says whether
+    # anything was written since this run started. The closer carries the read, the id it
+    # compares against and the guard the audits' closers carry — `ISSUE_LAST_RUN`,
+    # `ISSUE_COMMENTS`, `ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` — and each is pinned whole,
+    # because a closer that dropped one would close a report it never read. The comments
+    # read is its own pin, because `gh issue view` answers with the first hundred of them,
+    # and it keeps only `github-actions[bot]`'s comments, because a participant can comment
+    # on the issue and must not steer its closure.
+    for _, _, closing_step in closers:
+        closing_script = closing_step["run"]
+        who = (
+            f"the step {closing_step['name']!r}"
+            if closing_step.get("name")
+            else "a step that closes an issue"
+        )
+        missing = newest_run_problems(closing_script, NEWEST_RUN, who)
+        if missing:
+            return f"{label}: {missing[0]}"
+
+
+def verify_report_drill_input_problem(context):
+    """Why the dispatch lacks a tag input or a valid drill input, or None."""
+    label = context["label"]
+    data = context["data"]
+    # The drill is what makes the two steps above reachable on GitHub at all, since the
+    # other way is a real broken release on a published tag. It is held to the shape that
+    # reaches them: an input a schedule or a release event cannot set, a step in a job the
+    # report waits on that actually fails it, and a reporter that says on its first line
+    # that the run was a drill rather than a verification that found something.
+    spec = data.get("on", data.get(True, MISSING))
+    events = event_map(spec) if spec is not MISSING else None
+    dispatch = events.get("workflow_dispatch") if isinstance(events, dict) else None
+    declared = dispatch.get("inputs") if isinstance(dispatch, dict) else None
+    tag_input = declared.get(TAG_INPUT) if isinstance(declared, dict) else None
+    if not isinstance(tag_input, dict):
+        return (
+            f"{label}: workflow_dispatch declares no {TAG_INPUT!r} input, so a dispatch "
+            "carries no tag to verify and the report it files names no release"
+        )
+    if tag_input.get("required") is not True:
+        return (
+            f"{label}: the {TAG_INPUT!r} input is not `required: true`, so a dispatch can "
+            "start with no tag, verify nothing and file a report naming no release"
+        )
+    asked = declared.get(REPORT_DRILL_INPUT) if isinstance(declared, dict) else None
+    if not isinstance(asked, dict):
+        return (
+            f"{label}: workflow_dispatch declares no {REPORT_DRILL_INPUT!r} input, so "
+            "nothing can ask for the drill and the report steps can only be exercised by "
+            "a real broken release"
+        )
+    if str(asked.get("type") or "") != "boolean":
+        return (
+            f"{label}: the {REPORT_DRILL_INPUT!r} input is {asked.get('type')!r}, not "
+            "'boolean', so the string 'false' from a plain dispatch reads as true and "
+            "drills the reporter instead of verifying the release"
+        )
+    if asked.get("default") is not False:
+        return (
+            f"{label}: the {REPORT_DRILL_INPUT!r} input defaults to "
+            f"{asked.get('default')!r} instead of false, so a dispatch that asks for "
+            "nothing files a drilled issue instead of verifying the release"
+        )
+
+
+def verify_report_drills_problem(context):
+    """Why the workflow has no valid drill step, or None."""
+    label = context["label"]
+    jobs = context["jobs"]
+    waited = context["waited"]
+    guard = re.compile(r"\binputs\." + re.escape(REPORT_DRILL_INPUT) + r"\b")
+    drills = [
+        (job_name, step)
+        for job_name, job in jobs.items()
+        if isinstance(job, dict)
+        for step in job.get("steps") or ()
+        if isinstance(step, dict) and REPORT_DRILL_MARKER in str(step.get("run") or "")
+    ]
+    if not drills:
+        return (
+            f"{label}: no step writes the canned {REPORT_DRILL_MARKER!r} failure, so the "
+            "report steps can only be exercised by a real broken release"
+        )
+    for job_name, drill in drills:
+        run = str(drill.get("run") or "")
+        who = drill.get("name")
+        where = "the drill step" + (f" {who!r}" if who else "")
+        if job_name not in waited:
+            return (
+                f"{label}: {where} fails job '{job_name}', which the report does not "
+                "wait on, so the reporter never runs for it and the drill proves nothing"
+            )
+        if not guard.search(str(drill.get("if") or "")):
+            return (
+                f"{label}: {where} is not gated on inputs.{REPORT_DRILL_INPUT}, so every "
+                "release event would fail on the canned output and file an issue over a "
+                "release nobody verified"
+            )
+        if not re.search(r"^\s*exit\s+[1-9][0-9]*\s*$", run, re.MULTILINE):
+            return (
+                f"{label}: {where} never exits non-zero, so the verification passes and "
+                "the reporter takes its `success()` branch, closing an issue instead of "
+                "filing one"
+            )
+    context["guard"] = guard
+
+
+def verify_report_drill_wording_problem(context):
+    """Why the drill wording is missing or misplaced, or None."""
+    label = context["label"]
+    script = context["script"]
+    guard = context["guard"]
+    asked_at = guard.search(script)
+    if asked_at is None:
+        return (
+            f"{label}: the reporter never reads inputs.{REPORT_DRILL_INPUT}, so a "
+            f"drilled run files an issue opening with {REPORT_CLAIM!r}, which claims a "
+            "verification that found a broken release when none ran"
+        )
+    drilled = branch_body(script, "inputs." + REPORT_DRILL_INPUT) or ""
+    if REPORT_DRILL_HONEST not in script:
+        return (
+            f"{label}: the report no longer prints {REPORT_DRILL_HONEST!r}, the sentence "
+            "a drilled issue opens with, so nothing tells its reader the run was asked for"
+        )
+    if REPORT_DRILL_HONEST not in drilled:
+        return (
+            f"{label}: the report does not print {REPORT_DRILL_HONEST!r} inside the "
+            f"branch inputs.{REPORT_DRILL_INPUT} selects, so a drilled issue reads as a "
+            "verification that failed"
+        )
+    if REPORT_CLAIM in script and script.index(REPORT_CLAIM) < asked_at.start():
+        return (
+            f"{label}: the report prints {REPORT_CLAIM!r}, the wording a real failure "
+            f"uses, before it reads inputs.{REPORT_DRILL_INPUT}, so a drilled run's issue "
+            "still opens by claiming a verification failed"
+        )
+
+
 def check_verify_report(label, data):
     """`verify-release.yml` must report a failed verification in an issue.
 
@@ -2944,280 +3308,32 @@ def check_verify_report(label, data):
 
     name, job, step = filers[0]
     script = step["run"]
-    if "always()" not in str(job.get("if") or ""):
-        return fail(
-            f"{label}: job '{name}' runs only when the verifications pass, so the failure "
-            "report is never reached; guard the job with `if: always()` and gate the two "
-            "steps on the results of the jobs it waits on"
-        )
-    needs = job.get("needs")
-    if isinstance(needs, str):
-        waited = [needs]
-    elif isinstance(needs, (list, tuple)):
-        waited = list(needs)
-    else:
-        waited = []
-    missing = [other for other in jobs if other != name and other not in waited]
-    if missing:
-        return fail(
-            f"{label}: job '{name}' does not wait on {', '.join(missing)}: a report that "
-            "starts before a verification finishes files a body about a job still "
-            "running, so `needs` must name every job it reports on"
-        )
-    # The two steps read the conclusions themselves rather than `failure()` and
-    # `success()`. Those report the report job's own status, and a job that
-    # `if: always()` started has no failed needs inside it: the `failure()` guard was
-    # skipped on a run whose Linux job had failed, and the `success()` guard then closed an
-    # open report instead of filing one. The drill against a published tag is what showed
-    # it, so the rule reads the guards the way GitHub does.
-    filing_guard = str(step.get("if") or "")
-    unread = [
-        other
-        for other in waited
-        if f"needs.{other}.result == 'failure'" not in filing_guard
-    ]
-    if unread:
-        names = ", ".join(f"'needs.{other}.result'" for other in unread)
-        return fail(
-            f"{label}: the step that files the issue is guarded by "
-            f"{filing_guard.strip()!r} and never reads {names}: `failure()` reports the "
-            "report job's own status, which `if: always()` leaves green, so the step is "
-            "skipped on the run it exists for while the closer runs instead"
-        )
-    permissions = job.get("permissions")
-    if not isinstance(permissions, dict) or permissions.get("issues") != "write":
-        return fail(
-            f"{label}: job '{name}' does not grant `issues: write`, so `gh issue create` "
-            "is refused with a 403 that lands in a log nobody reads and the failure is "
-            "reported nowhere"
-        )
-    env = job.get("env")
-    if not isinstance(env, dict) or AUDIT_TITLE not in env:
-        return fail(
-            f"{label}: job '{name}' keeps no `{AUDIT_TITLE}` title, so the two steps "
-            "search for different issues and the closer finds nothing to close"
-        )
-    tag = str(env.get("RELEASE_TAG") or "")
-    if "event.release.tag_name" not in tag or "inputs.tag" not in tag:
-        return fail(
-            f"{label}: job '{name}' does not carry the tag in `RELEASE_TAG` from both "
-            "`github.event.release.tag_name` and `inputs.tag`, so one of the two ways a "
-            "verification starts reports no tag"
-        )
-    if not AUDIT_TITLE_USE.search(script):
-        return fail(
-            f"{label}: the step that files the issue names its own copy of the title "
-            f"instead of reading `${AUDIT_TITLE}`, so a title edited in one place leaves "
-            "the closer looking for an issue nobody filed"
-        )
-    if (step.get("env") or {}).get("GH_TOKEN") != AUDIT_TOKEN:
-        return fail(
-            f"{label}: the step that files the issue does not set `GH_TOKEN: "
-            f"{AUDIT_TOKEN}`, so `gh` refuses the write and the failure it exists to "
-            "report reaches nobody"
-        )
-    if (step.get("env") or {}).get("GH_REPO") != REPO_CONTEXT:
-        return fail(
-            f"{label}: the step that files the issue does not name `GH_REPO: "
-            f"{REPO_CONTEXT}`, so a failed checkout — which leaves `gh` no `origin` to "
-            "infer — would write a body and file nothing"
-        )
-    if not PIPEFAIL_SET.search(script):
-        return fail(
-            f"{label}: the step that files the issue does not run under `set -o "
-            "pipefail`, so a failed `gh issue list` piped into `head` reads as \"no issue "
-            "open\" and the step files a second one"
-        )
-    for asset in REPORT_ASSETS:
-        if asset not in script:
-            return fail(
-                f"{label}: the report does not name {asset}, so the issue cannot say what "
-                "the release serves — and a missing asset is itself the finding"
-            )
-    if REPORT_HASH not in script:
-        return fail(
-            f"{label}: the report does not hash the served archive with `{REPORT_HASH}`, "
-            "so it cannot say where the digest diverged and the reader has to open the "
-            "run log"
-        )
-    if ISSUE_LOOKUP not in script:
-        return fail(
-            f"{label}: the step that files the issue does not read the issue through the "
-            f"one lookup pinned as `ISSUE_LOOKUP` (--limit 1000), so a full issue list "
-            "hides the report and a second issue is filed"
-        )
-    if not all(line in script for line in ISSUE_CAP_LINES):
-        return fail(
-            f"{label}: the step that files the issue quotes its body without capping it "
-            f"through `{ISSUE_CAP}`, so a long `gh` error can push the body past 65,536 "
-            "characters and GitHub refuses it with a 422 that files nothing"
-        )
+    context = {
+        "label": label,
+        "data": data,
+        "jobs": jobs,
+        "closers": closers,
+        "name": name,
+        "job": job,
+        "step": step,
+        "script": script,
+    }
+    for check in (
+        verify_report_needs_problem,
+        verify_report_job_problem,
+        verify_report_filing_step_problem,
+        verify_report_filing_body_problem,
+        verify_report_closer_guard_problem,
+        verify_report_closer_step_problem,
+        verify_report_newest_run_problem,
+        verify_report_drill_input_problem,
+        verify_report_drills_problem,
+        verify_report_drill_wording_problem,
+    ):
+        problem = check(context)
+        if problem:
+            return fail(problem)
 
-    if not closers:
-        return fail(
-            f"{label} never closes the report issue: a passing verification leaves an "
-            "issue open over a release that is fine again, where it reads as current"
-        )
-    closed_step = closers[0][2]
-    closed = closed_step["run"]
-    close_guard = str(closed_step.get("if") or "")
-    unclosed = [
-        other
-        for other in waited
-        if f"needs.{other}.result == 'success'" not in close_guard
-    ]
-    if unclosed:
-        names = ", ".join(f"'needs.{other}.result'" for other in unclosed)
-        return fail(
-            f"{label}: the step that closes the issue is guarded by "
-            f"{close_guard.strip()!r} and never reads {names}: `success()` reports the "
-            "report job's own status, which `if: always()` leaves green, so the closer runs "
-            "on a failed verification and closes the report of the fault it describes"
-        )
-    if not AUDIT_TITLE_USE.search(closed):
-        return fail(
-            f"{label}: the step that closes the issue names its own copy of the title "
-            f"instead of reading `${AUDIT_TITLE}`"
-        )
-    if (closed_step.get("env") or {}).get("GH_TOKEN") != AUDIT_TOKEN:
-        return fail(
-            f"{label}: the step that closes the issue does not set `GH_TOKEN: "
-            f"{AUDIT_TOKEN}`, so `gh issue close` is refused and the issue outlives the "
-            "fault"
-        )
-    if not PIPEFAIL_SET.search(closed):
-        return fail(
-            f"{label}: the step that closes the issue does not run under `set -o "
-            "pipefail`, so a failed lookup reads as \"no issue open\" and the issue stays "
-            "open while the step exits 0"
-        )
-    if ISSUE_LOOKUP not in closed:
-        return fail(
-            f"{label}: the step that closes the issue does not read the issue through the "
-            "one lookup pinned as `ISSUE_LOOKUP` (--limit 1000), so a full issue list "
-            "leaves the report open"
-        )
-
-    # A pass proves only its own checkout: an older verification of the same tag can finish
-    # after a newer one has reported a failure on the same issue, and a close there takes
-    # that report away. Every body and comment this workflow writes names the run that
-    # wrote it, and a run id only grows, so the newest id the issue names says whether
-    # anything was written since this run started. The closer carries the read, the id it
-    # compares against and the guard the audits' closers carry — `ISSUE_LAST_RUN`,
-    # `ISSUE_COMMENTS`, `ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` — and each is pinned whole,
-    # because a closer that dropped one would close a report it never read. The comments
-    # read is its own pin, because `gh issue view` answers with the first hundred of them,
-    # and it keeps only `github-actions[bot]`'s comments, because a participant can comment
-    # on the issue and must not steer its closure.
-    for _, _, closing_step in closers:
-        closing_script = closing_step["run"]
-        who = (
-            f"the step {closing_step['name']!r}"
-            if closing_step.get("name")
-            else "a step that closes an issue"
-        )
-        missing = newest_run_problems(closing_script, NEWEST_RUN, who)
-        if missing:
-            return fail(f"{label}: {missing[0]}")
-
-    # The drill is what makes the two steps above reachable on GitHub at all, since the
-    # other way is a real broken release on a published tag. It is held to the shape that
-    # reaches them: an input a schedule or a release event cannot set, a step in a job the
-    # report waits on that actually fails it, and a reporter that says on its first line
-    # that the run was a drill rather than a verification that found something.
-    spec = data.get("on", data.get(True, MISSING))
-    events = event_map(spec) if spec is not MISSING else None
-    dispatch = events.get("workflow_dispatch") if isinstance(events, dict) else None
-    declared = dispatch.get("inputs") if isinstance(dispatch, dict) else None
-    tag_input = declared.get(TAG_INPUT) if isinstance(declared, dict) else None
-    if not isinstance(tag_input, dict):
-        return fail(
-            f"{label}: workflow_dispatch declares no {TAG_INPUT!r} input, so a dispatch "
-            "carries no tag to verify and the report it files names no release"
-        )
-    if tag_input.get("required") is not True:
-        return fail(
-            f"{label}: the {TAG_INPUT!r} input is not `required: true`, so a dispatch can "
-            "start with no tag, verify nothing and file a report naming no release"
-        )
-    asked = declared.get(REPORT_DRILL_INPUT) if isinstance(declared, dict) else None
-    if not isinstance(asked, dict):
-        return fail(
-            f"{label}: workflow_dispatch declares no {REPORT_DRILL_INPUT!r} input, so "
-            "nothing can ask for the drill and the report steps can only be exercised by "
-            "a real broken release"
-        )
-    if str(asked.get("type") or "") != "boolean":
-        return fail(
-            f"{label}: the {REPORT_DRILL_INPUT!r} input is {asked.get('type')!r}, not "
-            "'boolean', so the string 'false' from a plain dispatch reads as true and "
-            "drills the reporter instead of verifying the release"
-        )
-    if asked.get("default") is not False:
-        return fail(
-            f"{label}: the {REPORT_DRILL_INPUT!r} input defaults to "
-            f"{asked.get('default')!r} instead of false, so a dispatch that asks for "
-            "nothing files a drilled issue instead of verifying the release"
-        )
-    guard = re.compile(r"\binputs\." + re.escape(REPORT_DRILL_INPUT) + r"\b")
-    drills = [
-        (job_name, step)
-        for job_name, job in jobs.items()
-        if isinstance(job, dict)
-        for step in job.get("steps") or ()
-        if isinstance(step, dict) and REPORT_DRILL_MARKER in str(step.get("run") or "")
-    ]
-    if not drills:
-        return fail(
-            f"{label}: no step writes the canned {REPORT_DRILL_MARKER!r} failure, so the "
-            "report steps can only be exercised by a real broken release"
-        )
-    for job_name, drill in drills:
-        run = str(drill.get("run") or "")
-        who = drill.get("name")
-        where = "the drill step" + (f" {who!r}" if who else "")
-        if job_name not in waited:
-            return fail(
-                f"{label}: {where} fails job '{job_name}', which the report does not "
-                "wait on, so the reporter never runs for it and the drill proves nothing"
-            )
-        if not guard.search(str(drill.get("if") or "")):
-            return fail(
-                f"{label}: {where} is not gated on inputs.{REPORT_DRILL_INPUT}, so every "
-                "release event would fail on the canned output and file an issue over a "
-                "release nobody verified"
-            )
-        if not re.search(r"^\s*exit\s+[1-9][0-9]*\s*$", run, re.MULTILINE):
-            return fail(
-                f"{label}: {where} never exits non-zero, so the verification passes and "
-                "the reporter takes its `success()` branch, closing an issue instead of "
-                "filing one"
-            )
-    asked_at = guard.search(script)
-    if asked_at is None:
-        return fail(
-            f"{label}: the reporter never reads inputs.{REPORT_DRILL_INPUT}, so a "
-            f"drilled run files an issue opening with {REPORT_CLAIM!r}, which claims a "
-            "verification that found a broken release when none ran"
-        )
-    drilled = branch_body(script, "inputs." + REPORT_DRILL_INPUT) or ""
-    if REPORT_DRILL_HONEST not in script:
-        return fail(
-            f"{label}: the report no longer prints {REPORT_DRILL_HONEST!r}, the sentence "
-            "a drilled issue opens with, so nothing tells its reader the run was asked for"
-        )
-    if REPORT_DRILL_HONEST not in drilled:
-        return fail(
-            f"{label}: the report does not print {REPORT_DRILL_HONEST!r} inside the "
-            f"branch inputs.{REPORT_DRILL_INPUT} selects, so a drilled issue reads as a "
-            "verification that failed"
-        )
-    if REPORT_CLAIM in script and script.index(REPORT_CLAIM) < asked_at.start():
-        return fail(
-            f"{label}: the report prints {REPORT_CLAIM!r}, the wording a real failure "
-            f"uses, before it reads inputs.{REPORT_DRILL_INPUT}, so a drilled run's issue "
-            "still opens by claiming a verification failed"
-        )
     print(
         f"ok {label}: reports a failed verification in one issue naming the tag, both "
         "assets and the digest the served archive diverges at, and drills both report "

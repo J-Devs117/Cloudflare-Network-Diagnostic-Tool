@@ -1704,6 +1704,18 @@ class ReleaseDispatchRule(unittest.TestCase):
         self.assertEqual(check_workflows.problems, [])
 
 
+def read_runs_definition():
+    return "\n".join(
+        (
+            "read_runs() {",
+            '  body=$(gh issue view "$1" --json body --jq \'.body\')',
+            "  " + check_workflows.ISSUE_COMMENTS,
+            "  " + check_workflows.ISSUE_LAST_RUN,
+            "}",
+        )
+    )
+
+
 class VerifyReportRule(unittest.TestCase):
     """`verify-release.yml` must file a failed verification, not only conclude red."""
 
@@ -1774,9 +1786,7 @@ class VerifyReportRule(unittest.TestCase):
                 "set -o pipefail",
                 check_workflows.ISSUE_LOOKUP,
                 check_workflows.ISSUE_RUN_ID,
-                'body=$(gh issue view "$1" --json body --jq \'.body\')',
-                check_workflows.ISSUE_COMMENTS,
-                check_workflows.ISSUE_LAST_RUN,
+                read_runs_definition(),
                 'if [ -n "$number" ]; then',
                 '  read_runs "$number"',
                 "  " + check_workflows.ISSUE_NEWER_REPORT,
@@ -1995,6 +2005,30 @@ class VerifyReportRule(unittest.TestCase):
         # An older verification of the tag can finish after a newer one reported a
         # failure, and a closer that never reads the run names closes that report away.
         script = self.closing().replace(check_workflows.ISSUE_LAST_RUN + "\n", "")
+        self.assert_fails(
+            self.workflow(closing=script),
+            "does not read the newest run the issue's body and comments name",
+        )
+
+    def test_a_closer_that_never_calls_read_runs_fails(self):
+        script = self.closing().replace('  read_runs "$number"\n', "", 1)
+        self.assert_fails(
+            self.workflow(closing=script),
+            "does not read the newest run the issue's body and comments name",
+        )
+
+    def test_a_closer_that_reads_the_run_after_comparing_fails(self):
+        script = self.closing().replace('  read_runs "$number"\n', "", 1)
+        script = script.replace("    echo newer", '    read_runs "$number"\n    echo newer')
+        self.assert_fails(
+            self.workflow(closing=script),
+            "does not read the newest run the issue's body and comments name",
+        )
+
+    def test_a_closer_that_does_not_fetch_the_issue_body_fails(self):
+        script = self.closing().replace(
+            '  body=$(gh issue view "$1" --json body --jq \'.body\')\n', "", 1
+        )
         self.assert_fails(
             self.workflow(closing=script),
             "does not read the newest run the issue's body and comments name",
@@ -2671,15 +2705,12 @@ class ScheduledAuditRule:
             "if": "success()",
             "run": run
             or ("set -o pipefail\n" if pipefail else "")
-            + check_workflows.ISSUE_LAST_RUN
-            + "\n"
-            + check_workflows.ISSUE_COMMENTS
+            + read_runs_definition()
             + "\n"
             + check_workflows.ISSUE_RUN_ID
             + "\n"
             + LOOKUP
-            + '\nif [ -n "$number" ]; then\n'
-            + '  '
+            + '\nif [ -n "$number" ]; then\n  read_runs "$number"\n  '
             + check_workflows.ISSUE_NEWER_REPORT
             + '\n'
             '    printf \'a newer run reported, so the issue stays open\\n\'\n'
@@ -3261,12 +3292,11 @@ class ScheduledAuditRule:
         and `assert_fails` holds each case to one problem.
         """
         return (
-            check_workflows.ISSUE_LAST_RUN
-            + "\n"
-            + check_workflows.ISSUE_COMMENTS
+            read_runs_definition()
             + "\n"
             + check_workflows.ISSUE_RUN_ID
             + "\n"
+            + 'read_runs "$number"\n'
             + check_workflows.ISSUE_NEWER_REPORT
             + "\n"
             + '  printf \'a newer run reported, so the issue stays open\\n\'\n'
@@ -3709,13 +3739,10 @@ class KeyAuditNewestReportRule(unittest.TestCase):
         """A closer that reads the newest run and compares it, as far as the flags say."""
         run = ""
         if read:
-            run += (
-                check_workflows.ISSUE_LAST_RUN
-                + "\n"
-                + check_workflows.ISSUE_COMMENTS
-                + "\n"
-            )
+            run += read_runs_definition() + "\n"
         run += LOOKUP + '\nif [ -n "$number" ]; then\n'
+        if read:
+            run += '  read_runs "$number"\n'
         if guard:
             run += (
                 check_workflows.ISSUE_RUN_ID
