@@ -217,35 +217,15 @@ jobs:
           # the step would exit 0, and the issue would stay open over a fault already
           # fixed. pipefail makes that failure the step's own.
           set -o pipefail
-          # A pass proves only its own checkout. An older run on `main` can finish after a
-          # newer one has reported a failure, and closing here would take that report away:
-          # every report this workflow writes names the run that wrote it, and a run id only
-          # grows, so the newest id the issue names says whether anything was written since
-          # this run started. The comments are paged through rather than read from
-          # `gh issue view`, which answers with the first hundred: the newest report in a
-          # long thread is the last one. Only bot-authored comments count, so a participant
-          # cannot veto a close. A read that fails stops the step, because an issue this
-          # step cannot read is not one it may close.
-          # This run's own id, kept in a shell variable: a comparison against the
-          # expression itself reads to shellcheck as an invalid number, and an unquoted
-          # expansion there is the one place this step could compare the wrong thing.
+          # A pass proves only its own checkout. The helper closes the issue only when this
+          # run is newest, reading the body and paged bot-authored comments.
           run_id=${{ github.run_id }}
-          read_runs() {
-            body=$(gh issue view "$1" --json body --jq '.body')
-            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions") | .body')
-            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
-          }
           # The lookup reads the same page: without a limit of its own, `gh` answers with
           # the 30 newest issues, the audit issue falls off that page, and this step closes
           # nothing while staying green.
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\" or .author.login == \"github-actions\")) | .number" | head -1)
           if [ -n "$number" ]; then
-            read_runs "$number"
-            if [ -n "$reported" ] && { [ "${#reported}" -gt "${#run_id}" ] || { [ "${#reported}" -eq "${#run_id}" ] && [[ "$reported" > "$run_id" ]]; }; }; then
-              printf 'run %s reported on issue #%s after this pass started, so the issue stays open\n' "$reported" "$number"
-            else
-              gh issue close "$number" --comment "The key audit passes again as of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, so the four sets agree with the schema at the pinned commit and with the record. The next failure opens this again."
-            fi
+            python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body-comments --action close --comment "The key audit passes again as of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, so the four sets agree with the schema at the pinned commit and with the record. The next failure opens this again."
           fi
           # A drill's issue is closed by a later passing run: a failure drill that nothing
           # followed would otherwise leave it open, and nothing would read it again. The
@@ -254,10 +234,5 @@ jobs:
           AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\" or .author.login == \"github-actions\")) | .number" | head -1)
           if [ -n "$number" ]; then
-            read_runs "$number"
-            if [ -n "$reported" ] && { [ "${#reported}" -gt "${#run_id}" ] || { [ "${#reported}" -eq "${#run_id}" ] && [[ "$reported" > "$run_id" ]]; }; }; then
-              printf 'run %s reported on the drill issue #%s after this pass started, so it stays open\n' "$reported" "$number"
-            else
-              gh issue close "$number" --comment "A drill's issue is closed by a later passing run: the key audit passed on run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, and the drill that filed this asked for a failure rather than finding one."
-            fi
+            python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body-comments --action close --comment "A drill's issue is closed by a later passing run: the key audit passed on run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, and the drill that filed this asked for a failure rather than finding one."
           fi

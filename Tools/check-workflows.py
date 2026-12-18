@@ -978,68 +978,17 @@ DRILL_TITLE = "AUDIT_DRILL_ISSUE"
 # main-health's staged pass closes the drill's issue, and it carries an input of its own, so
 # a body that promises a run "without the input" closes it names a run that may never come.
 DRILL_PASS_CLAIM = "A run that passes closes this issue."
-# A pass proves only its own checkout: an older run can finish after a newer one has
-# already reported a failure, and a closer that closes there takes the newer report away.
-# Every step that closes an issue therefore reads the newest run the issue names and closes
-# only when that run is not newer than its own — main-health's four closing steps read the
-# writer from the body's opening sentence without comments, while each audit's pass closer
-# reads the body and the comments `github-actions[bot]` wrote, paged. `unread` is what goes
-# wrong without the read, `unauthored` without limiting comments to the bot, `uncompared`
-# without an id to compare against, and `unguarded` without the comparison itself.
-NEWEST_RUN = {
-    "unread": (
-        "does not read the newest run the issue names, so it cannot tell a fault it "
-        "repaired from one a newer run reported"
-    ),
-    "unauthored": (
-        "reads comments from accounts other than `github-actions[bot]`, so a "
-        "participant can steer the close with a comment of their own"
-    ),
-    "uncompared": (
-        "compares the newest report with no id of its own, so the guard reads an empty "
-        "value and every comparison against it fails"
-    ),
-    "unguarded": (
-        "closes the issue without comparing that run with this one, so a run that "
-        "finished after a newer revision reported takes that report away"
-    ),
-    "unpaged": (
-        "reads the issue's comments with a call that does not page them, so a report "
-        "past the first hundred comments is missed and the close takes that report away"
-    ),
-}
-# The same ordering for the step that writes the issue: a run that finishes late must not
-# replace a newer run's report, because the closer reads the run the body names as the
-# newest report and could then close the issue over the newer failure.
-NEWEST_REPORT = {
-    "unread": (
-        "does not read the run the issue body names, so it cannot tell whether a newer "
-        "run already reported and replaces that report"
-    ),
-    "uncompared": (
-        "compares the run the body names with no id of its own, so the guard reads an "
-        "empty value and every numeric test against it fails"
-    ),
-    "unguarded": (
-        "replaces the issue body without comparing the run it names with this one, so a "
-        "delayed older run overwrites a newer run's report"
-    ),
-}
-# An audit whose failure reports replace the issue body names the writer in the opening
-# sentence, and the detail below it can name other run URLs. Only the opening line
-# determines who wrote the body. Comments are not read: failure reports replace the body,
-# so a participant's comment cannot veto an update or a close.
-BODY_WRITER = (
-    'reported=$(printf \'%s\\n\' "$body" | head -1 | '
-    "grep -oE 'on run https?://[^ ]*actions/runs/[0-9]+' | "
-    "grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' || true)"
+# Shared issue guard. Every issue edit or close calls Tools/issue-newest.py, which reads
+# the newest run the issue names and writes only when this run is newest. The checker
+# pins the call shape and holds each workflow to it, instead of parsing shell branches.
+ISSUE_GUARD_SCRIPT = "Tools/issue-newest.py"
+ISSUE_GUARD_TEST = "Tools/test_issue_newest.py"
+ISSUE_GUARD_COMMAND = "python3 Tools/issue-newest.py"
+ISSUE_GUARD_PREFIX = (
+    'python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" '
+    '--repo "${{ github.repository }}" --source '
 )
-BODY_WRITER_KEPT = (
-    'reported=$(printf \'%s\\n\' "$issue_body" | head -1 | '
-    "grep -oE 'on run https?://[^ ]*actions/runs/[0-9]+' | "
-    "grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' || true)"
-)
-BODY_WRITER_FORMS = (BODY_WRITER, BODY_WRITER_KEPT)
+ISSUE_RUN_ID = "run_id=${{ github.run_id }}"
 # The scheduled audits: each asks GitHub what it stores, nothing gates on any of them, so
 # each must keep its triggers, its timeout, its token, its command and — since a red
 # scheduled row is read by nobody — one issue that its failures open, refresh and close.
@@ -1109,12 +1058,11 @@ SCHEDULED_AUDITS = (
         },
         # The pass closes only an issue no newer run has written on, so an older run that
         # finishes late cannot take a newer report away.
-        "newest": NEWEST_RUN,
+        "newest": True,
         # The reporter also keeps the newest run's report: a delayed older failure must not
         # replace a newer run's body, which would let the closer read the older run as the
         # newest report and close over the newer failure.
-        "newest_reporter": NEWEST_REPORT,
-        "writer_forms": BODY_WRITER_FORMS,
+        "newest_reporter": True,
         "drill": {
             "input": "simulate_failure",
             "marker": "canned pin-audit drill",
@@ -1179,11 +1127,10 @@ SCHEDULED_AUDITS = (
         },
         # The pass closes only an issue no newer run has written on, so an older run that
         # finishes late cannot take a newer report away.
-        "newest": NEWEST_RUN,
+        "newest": True,
         # The reporter and every other step that rewrites the open body keep the newest
         # report: an older run that finishes late must not replace a newer one.
-        "newest_reporter": NEWEST_REPORT,
-        "writer_forms": BODY_WRITER_FORMS,
+        "newest_reporter": True,
         "drill": {
             "input": "simulate_failure",
             "marker": "canned ruleset-audit drill",
@@ -1415,22 +1362,13 @@ SCHEDULED_AUDITS = (
         # The pass closes only an issue no newer run has written on, so an older run that
         # finishes late cannot take a newer report away. Every step of this audit that
         # closes an issue reads it the same way.
-        "newest": NEWEST_RUN,
-        # Main-health reads the writer from the body's opening sentence only: its quoted
-        # details can contain other run URLs, and comments must not veto an update.
-        "writer_forms": BODY_WRITER_FORMS,
-        # Every main-health closer reads the same opening sentence, not comments, so a
-        # quoted check-run URL or a participant comment cannot veto a close.
-        "closer_writer_forms": BODY_WRITER_FORMS,
-        # The auxiliary issue steps look up their own titles, not $AUDIT_ISSUE.
-        "close_titles": {
-            "File one issue for a non-required check past its deadline": "DEADLINE_ISSUE",
-            "File one issue for a head with no Actions run": "PR_RUNS_ISSUE",
-            "File or close the dispatcher issue": "DISPATCH_ISSUE",
-        },
+        "newest": True,
+        # Main-health reads the body's opening sentence only: its quoted details can
+        # contain other run URLs, and comments must not veto an update or a close.
+        "newest_source": "body",
         # Every step that rewrites an open body keeps the newest report too: the health
         # reporter, the deadline escalation, the pull-request issue and the dispatcher.
-        "newest_reporter": NEWEST_REPORT,
+        "newest_reporter": True,
         # What the closer may say. A passing run has not necessarily judged every check:
         # the grace window lets it exit 0 with a required context still queued or not
         # reported at all, so "every required check passed" is only true when the audit's
@@ -1534,11 +1472,10 @@ SCHEDULED_AUDITS = (
         },
         # The pass closes only an issue no newer run has written on, so an older run that
         # finishes late cannot take a newer report away.
-        "newest": NEWEST_RUN,
+        "newest": True,
         # The reporter and every other step that rewrites the open body keep the newest
         # report: an older run that finishes late must not replace a newer one.
-        "newest_reporter": NEWEST_REPORT,
-        "writer_forms": BODY_WRITER_FORMS,
+        "newest_reporter": True,
         "drill": {
             "input": "simulate_failure",
             "marker": "canned verify-release-audit drill",
@@ -1596,7 +1533,7 @@ SCHEDULED_AUDITS = (
         },
         # The pass closes only an issue no newer run has written on, so an older run that
         # finishes late cannot take a newer report away.
-        "newest": NEWEST_RUN,
+        "newest": True,
         "drill": {
             "input": "simulate_failure",
             "marker": "canned key-audit drill",
@@ -1692,166 +1629,90 @@ ISSUE_AUTHOR = (
     '.author.login == \\"github-actions[bot]\\" or '
     '.author.login == \\"github-actions\\"'
 )
-# The key audit reports each later failure as a bot-authored comment, so its closer must
-# read the newest run the body and those comments name. The query keeps only bot comments,
-# so a participant cannot veto a close by quoting a higher run id. The read and the guard
-# it feeds are pinned whole, because a closer that dropped either would close a report it
-# never read.
-ISSUE_LAST_RUN = (
-    "reported=$(printf '%s\\n%s\\n' \"$body\" \"$comments\" | grep -o "
-    "'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, \"\", n); "
-    "if (n != \"\" && length(n) <= 18) print n}' | sort -n | tail -1 || true)"
-)
-ISSUE_LAST_RUN_FORMS = (ISSUE_LAST_RUN,)
-BOT_COMMENT_FILTER = (
-    'select(.user.login == "github-actions[bot]" or '
-    '.user.login == "app/github-actions")'
-)
-# The id that guard compares against, kept in a shell variable: compared as the expression
-# itself, the value is what shellcheck reads as an invalid number, and an unquoted expansion
-# there is the one place the step could compare the wrong thing.
-ISSUE_RUN_ID = "run_id=${{ github.run_id }}"
-# The guard compares digit strings by length first, then lexicographically when the lengths
-# match: this is exact numeric order for any size, so an out-of-range value cannot make
-# `[ -gt ]` fail inside the condition and fall through to the close branch.
-ISSUE_NEWER_REPORT = (
-    'if [ -n "$reported" ] && { [ "${#reported}" -gt "${#run_id}" ] || '
-    '{ [ "${#reported}" -eq "${#run_id}" ] && [[ "$reported" > "$run_id" ]]; }; }; then'
-)
-# The pins every closer carries for the newest-run guard, with the NEWEST_RUN key naming
-# what goes wrong without each one. Shared by the verifier's closer and each audit's, so
-# the two rules cannot drift apart.
-NEWEST_RUN_PINS = (
-    ((ISSUE_RUN_ID,), "uncompared"),
-    ((ISSUE_NEWER_REPORT,), "unguarded"),
-)
+# The shared guard reads the run id from the pinned call's `--run-id` argument. The
+# checker verifies the call shape; Tools/test_issue_newest.py verifies the guard logic.
+
+def issue_guard_prefix(source, action):
+    """The pinned prefix of one call to the shared issue guard."""
+    return ISSUE_GUARD_PREFIX + f"{source} --action {action} "
 
 
-def carries(script, form):
-    """True when `form` is in `script` as a whole variable name, not the tail of a longer
-    one: `comments=$(...)` is not found inside `issue_comments=$(...)`."""
-    return re.search(r"(?<![A-Za-z0-9_])" + re.escape(form), script) is not None
+def issue_guard_calls(script, action=None):
+    """Non-comment lines that call the shared issue guard, optionally for one action."""
+    calls = []
+    for line in script.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#") or not stripped.startswith(ISSUE_GUARD_PREFIX):
+            continue
+        if action is not None and f"--action {action} " not in stripped:
+            continue
+        calls.append(stripped)
+    return calls
 
 
-def newest_run_problems(script, newest, who, writer_forms=ISSUE_LAST_RUN_FORMS):
-    """What a closer lacks from the newest-report guard, in pin order."""
-    problems = []
-    if any(form in BODY_WRITER_FORMS for form in writer_forms):
-        # An opener that reads the writer from the opening sentence needs no comments
-        # read: quoted check-run links and participant comments cannot steer the guard.
-        if not any(carries(script, form) for form in writer_forms):
-            problems.append(f"{who} {newest['unread']}")
-    else:
-        reads = [
-            (paged, authored)
-            for read, paged, authored in NEWEST_RUN_READS
-            if carries(script, read)
-        ]
-        if reads:
-            paged_missing = any(
-                not any(carries(script, form) for form in paged) for paged, _ in reads
-            )
-            authored_missing = any(
-                not carries(script, authored) for _, authored in reads
-            )
-        else:
-            # With no read line, `unread` names the fault; still accept either variable's
-            # comments read so the comments pins do not repeat it.
-            problems.append(f"{who} {newest['unread']}")
-            paged_missing = not any(
-                carries(script, form)
-                for _, paged, _ in NEWEST_RUN_READS
-                for form in paged
-            )
-            authored_missing = not any(
-                carries(script, authored) for _, _, authored in NEWEST_RUN_READS
-            )
-        if paged_missing:
-            problems.append(f"{who} {newest['unpaged']}")
-        if authored_missing:
-            problems.append(f"{who} {newest['unauthored']}")
-    for forms, key in NEWEST_RUN_PINS:
-        if not any(form in lines for form in forms):
-            problems.append(f"{who} {newest[key]}")
-    return problems
-
-
-def close_path_problems(
-    script, lookups=(ISSUE_LOOKUP,), writer_forms=ISSUE_LAST_RUN_FORMS
-):
-    """What each `gh issue close` path lacks before it closes an issue."""
-    lookup_positions = sorted(
-        match.start()
-        for form in lookups
-        for match in re.finditer(re.escape(form), script)
-    )
-    if not lookup_positions:
-        if any(
-            ISSUE_CLOSE_COMMAND in line and not line.lstrip().startswith("#")
-            for line in script.splitlines()
-        ):
-            return [
-                "closes an issue without the pinned lookup, so its close path cannot be "
-                "checked"
-            ]
-        return []
-    problems = []
+def issue_guard_positions(script, action):
+    """Offsets of non-comment guard calls for `action`."""
+    positions = []
     offset = 0
     for line in script.splitlines(keepends=True):
-        if ISSUE_CLOSE_COMMAND in line and not line.lstrip().startswith("#"):
-            at = offset + line.find(ISSUE_CLOSE_COMMAND)
-            earlier = [p for p in lookup_positions if p < at]
-            if not earlier:
-                if ISSUE_LIST_COMMAND in script[:at]:
-                    problems.append(
-                        "closes an issue without the pinned lookup before it, so its close "
-                        "path cannot be checked"
-                    )
-                else:
-                    problems.append(
-                        "closes an issue before looking it up, so it can close an issue it never read"
-                    )
-            else:
-                guard_positions = [
-                    earlier[-1] + match.start()
-                    for match in re.finditer(
-                        re.escape(ISSUE_NEWER_REPORT), script[earlier[-1] : at]
-                    )
-                ]
-                if not guard_positions:
-                    problems.append(
-                        "closes an issue without comparing the newest report with this run before "
-                        "closing, so a delayed older run can close over a newer report"
-                    )
-                else:
-                    guard_at = None
-                    for candidate in guard_positions:
-                        span = branch_tail_at(script, candidate)
-                        if span is not None and span[0] <= at < span[1]:
-                            guard_at = candidate
-                            break
-                    if guard_at is None:
-                        problems.append(
-                            "closes an issue outside the branch that keeps a newer report, "
-                            "so a delayed older run can close over a newer report"
-                        )
-                    else:
-                        path_start = enclosing_branch_start(script, guard_at)
-                        path_between = script[max(path_start, earlier[-1]) : guard_at]
-                        read_runs = executable_read_runs(path_between) > 0
-                        body = executable_body_read(path_between)
-                        reported = executable_assignment(path_between, "reported")
-                        if any(form in BODY_WRITER_FORMS for form in writer_forms):
-                            inline = body and reported
-                        else:
-                            comments = executable_comments_read(path_between)
-                            inline = body and comments and reported
-                        if not (read_runs or inline):
-                            problems.append(
-                                "closes an issue without reading its report after the lookup, so a newer "
-                                "report can be missed"
-                            )
+        stripped = line.strip()
+        if (
+            not stripped.startswith("#")
+            and stripped.startswith(ISSUE_GUARD_PREFIX)
+            and f"--action {action} " in stripped
+        ):
+            positions.append(offset + line.find(ISSUE_GUARD_COMMAND))
         offset += len(line)
+    return positions
+
+
+def issue_guard_call(script, source, action, tail=None):
+    """Whether `script` carries one complete pinned guard call with `tail`, if given."""
+    prefix = issue_guard_prefix(source, action)
+    for line in script.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#") or not stripped.startswith(prefix):
+            continue
+        rest = stripped[len(prefix) :]
+        if action == "edit" and not re.match(r"--body(?:-file)?\s", rest):
+            continue
+        if action == "close" and not re.match(r"--comment(?:-file)?\s", rest):
+            continue
+        if tail is not None and tail not in rest:
+            continue
+        return True
+    return False
+
+
+def issue_guard_problems(script, who, source, action):
+    """What an issue edit or close step lacks from the pinned shared guard call."""
+    problems = []
+    if ISSUE_RUN_ID not in script:
+        problems.append(
+            f"{who} has no `{ISSUE_RUN_ID}` for the issue guard, so every run would "
+            "compare against an empty id"
+        )
+    if not issue_guard_call(script, source, action):
+        problems.append(
+            f"{who} does not call the pinned issue guard `"
+            f"{issue_guard_prefix(source, action).rstrip()}`"
+        )
+    direct = ISSUE_CLOSE_COMMAND if action == "close" else "gh issue edit"
+    if command_count(script, direct):
+        problems.append(
+            f"{who} runs `{direct}` directly instead of through {ISSUE_GUARD_SCRIPT}"
+        )
+    if action == "close":
+        positions = issue_guard_positions(script, "close")
+        lookups = [
+            match.start()
+            for match in re.finditer(re.escape(ISSUE_LIST_COMMAND), script)
+        ]
+        if positions and not any(at < positions[0] for at in lookups):
+            problems.append(
+                f"{who} closes an issue before looking it up, so it can close an issue "
+                "it never read"
+            )
     return problems
 
 
@@ -2096,62 +1957,6 @@ def branch_tail(script, marker):
     return None
 
 
-def enclosing_branch_start(script, marker_at):
-    """Offset just after the innermost open branch opener whose body holds `marker_at`."""
-    line_start = script.rfind("\n", 0, marker_at) + 1
-    lines = script[:line_start].splitlines(keepends=True)
-    if not lines:
-        return 0
-    stack = []
-    offset = 0
-    for line, masked, changes in zip(
-        lines, masked_lines(lines, "bash"), branch_depth_changes(lines)
-    ):
-        stripped = masked.lstrip(" \t")
-        indent = len(masked) - len(stripped)
-        text = stripped.rstrip()
-        if re.match(r"^(?:if|elif)\b.*\bthen$", text) or re.match(r"^else$", text):
-            if text.startswith("elif") or text.startswith("else"):
-                if stack and stack[-1][0] == indent:
-                    stack[-1] = (indent, offset + len(line))
-            else:
-                stack.append((indent, offset + len(line)))
-        for change in changes:
-            if change == -1 and stack:
-                stack.pop()
-        offset += len(line)
-    return stack[-1][1] if stack else 0
-
-
-def branch_tail_at(script, marker_at):
-    """Offsets `(start, end)` of the elif/else tail of the `if` at `marker_at`, or None."""
-    start = script.rfind("\n", 0, marker_at) + 1
-    rest = script[start:]
-    lines = rest.splitlines(keepends=True)
-    if not lines:
-        return None
-    first = lines[0]
-    indent = first[: len(first) - len(first.lstrip())]
-    depth = 0
-    tail_at = None
-    offset = 0
-    for line, masked, changes in zip(lines, masked_lines(lines, "bash"), branch_depth_changes(lines)):
-        if (
-            depth == 1
-            and tail_at is None
-            and branch_keyword(masked, indent) in ("else", "elif")
-        ):
-            tail_at = offset
-        for change in changes:
-            depth += change
-            if depth == 0:
-                if tail_at is None:
-                    return None
-                return start + tail_at, start + offset
-        offset += len(line)
-    return None
-
-
 def branch_final_else(script, marker):
     """The final `else` branch of the `if` whose header is `marker`, or None."""
     scope = branch_scope(script, marker)
@@ -2188,23 +1993,6 @@ def successor_controls_reopen(branch):
         return False
     final_else = branch_final_else(branch, VERIFY_NO_SUCCESSOR)
     return final_else is not None and executable_command_count(final_else, ISSUE_REOPEN_COMMAND) > 0
-
-
-def branch_else_bodies(script, marker):
-    """Every `else` branch of an `if` whose header names `marker`, in written order.
-
-    A reporter that carries the same newer-report guard twice needs every one of its else
-    branches checked, not only the first the search happens to find.
-    """
-    bodies = []
-    at = script.find(marker)
-    while at >= 0:
-        start = script.rfind("\n", 0, at) + 1
-        body = branch_else_body(script[start:], marker)
-        if body is not None:
-            bodies.append(body)
-        at = script.find(marker, at + len(marker))
-    return bodies
 
 
 def branch_else_body(script, marker):
@@ -4303,6 +4091,12 @@ def check_verify_report(label, data):
             "the post-close asset recheck is inconclusive"
         )
 
+    # A pass proves only its own checkout: an older verification of the same tag can finish
+    # after a newer one has reported a failure on the same issue, and a close there takes
+    # that report away. Every body and comment this workflow writes names the run that
+    # wrote it, and a run id only grows, so the newest id the issue names says whether
+    # anything was written since this run started. The closer calls the shared issue guard,
+    # which reads that id and writes only when this run is newest.
     # The drill is what makes the two steps above reachable on GitHub at all, since the
     # other way is a real broken release on a published tag. It is held to the shape that
     # reaches them: an input a schedule or a release event cannot set, a step in a job the
@@ -5467,8 +5261,8 @@ def check_dispatcher_issue(label, data, sources=None):
 
     # The issue step must hand the script the audit job's own status: a failed audit may
     # report a stop, but it may not close the issue, or an older failed run can end a newer
-    # finding. The close itself must sit inside the else branch of the newest-run guard, and
-    # each close reads the issue body immediately before it.
+    # finding. The close must go through the shared issue guard, which reads the issue
+    # body and keeps the issue when a newer run is named there.
     step_env = call.get("env") if isinstance(call.get("env"), dict) else {}
     if (
         step_env.get(DISPATCHER_JOB_STATUS_ENV) != DISPATCHER_JOB_STATUS_VALUE
@@ -5479,29 +5273,17 @@ def check_dispatcher_issue(label, data, sources=None):
             "--job-status from job.status to "
             f"{DISPATCHER_ISSUE_SCRIPT}, so a failed audit can still close the issue"
         )
-    closes = command_count(reporter, ISSUE_CLOSE_COMMAND)
-    guarded = sum(
-        command_count(body, ISSUE_CLOSE_COMMAND)
-        for body in branch_else_bodies(reporter, ISSUE_NEWER_REPORT)
-    )
-    if closes and guarded != closes:
+    if command_count(reporter, ISSUE_CLOSE_COMMAND):
         fail(
             f"{label}: the step that reports a stopped dispatcher runs `gh issue close` "
-            "outside the branch that keeps a newer report, so an older audit can close a "
-            "newer stall finding"
+            f"directly instead of through {ISSUE_GUARD_SCRIPT}, so an older audit can "
+            "close a newer stall finding"
         )
-    elif closes:
-        for problem in close_path_problems(
-            reporter,
-            lookups=(issue_lookup_for("DISPATCH_ISSUE"),),
-            writer_forms=ISSUE_LAST_RUN_FORMS,
-        ):
-            if "without reading" in problem or "without the pinned lookup" in problem:
-                fail(
-                    f"{label}: the step that reports a stopped dispatcher closes an issue "
-                    "without reading its body first, so it cannot see a newer stall finding"
-                )
-                break
+    if not issue_guard_call(reporter, "body", "close"):
+        fail(
+            f"{label}: the step that reports a stopped dispatcher does not close through "
+            f"the pinned {ISSUE_GUARD_SCRIPT} call, so it cannot keep a newer stall finding"
+        )
 
 
 def passes_argument(script, argument):
@@ -5670,100 +5452,6 @@ def command_word_starts(tokens):
             continue
         yield index, value
         command_start = False
-
-
-def executable_read_runs(script):
-    """Count executable `read_runs "$number"` calls, ignoring comments and diagnostics."""
-    tokens = shell_tokens(script)
-    count = 0
-    for index, word in command_word_starts(tokens):
-        if word != "read_runs":
-            continue
-        following = index + 1
-        if following < len(tokens) and tokens[following] == ("word", "$number"):
-            count += 1
-    return count
-
-
-def executable_assignment(script, name):
-    """Whether `name=$(...)` runs, not only appears in a comment or diagnostic."""
-    tokens = shell_tokens(script)
-    command_start = True
-    for kind, value in tokens:
-        if kind == "op":
-            if value in (";", "&&", "||", "|", "&", "(", ")", "{", "}", "\n", "`"):
-                command_start = True
-            continue
-        if not command_start:
-            continue
-        if value in (
-            "if", "elif", "while", "until", "then", "else", "do", "!", "command",
-            "exec", "env", "sudo", "nohup",
-        ):
-            continue
-        if value == name + "=$":
-            return True
-        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", value):
-            continue
-        command_start = False
-    return False
-
-
-def substitution_words(tokens, index):
-    """Words inside the `$(...)` starting at `tokens[index]`, or None."""
-    if index + 1 >= len(tokens) or tokens[index + 1] != ("op", "("):
-        return None
-    words = []
-    depth = 0
-    for kind, value in tokens[index + 1 :]:
-        if kind == "op" and value == "(":
-            depth += 1
-            continue
-        if kind == "op" and value == ")":
-            depth -= 1
-            if depth == 0:
-                return words
-            continue
-        if kind == "word":
-            words.append(value)
-    return None
-
-
-def executable_body_read(script):
-    """Whether `body` or `issue_body` is filled from the issue body in code."""
-    tokens = shell_tokens(script)
-    for index, (kind, value) in enumerate(tokens):
-        if kind != "word" or value not in ("body=$", "issue_body=$"):
-            continue
-        words = substitution_words(tokens, index)
-        if words is None:
-            continue
-        if (
-            words[:3] == ["gh", "issue", "view"]
-            and "$number" in words
-            and "--json" in words
-            and "body" in words
-        ):
-            return True
-    return False
-
-
-def executable_comments_read(script):
-    """Whether `comments` or `issue_comments` is filled from paged bot comments."""
-    tokens = shell_tokens(script)
-    for index, (kind, value) in enumerate(tokens):
-        if kind != "word" or value not in ("comments=$", "issue_comments=$"):
-            continue
-        words = substitution_words(tokens, index)
-        if words is None:
-            continue
-        if (
-            words[:2] == ["gh", "api"]
-            and "--paginate" in words
-            and any("/issues/$number/comments" in word for word in words)
-        ):
-            return True
-    return False
 
 
 def runs_script_path(script, path):
@@ -6241,7 +5929,7 @@ past 65,536 characters is refused with a 422 that files nothing.
             script = str(step.get("run") or "")
             condition = str(step.get("if") or "")
             step_env = step.get("env") if isinstance(step.get("env"), dict) else {}
-            if "gh issue" in script:
+            if "gh issue" in script or ISSUE_GUARD_SCRIPT in script:
                 reports.append(
                     {
                         "script": script,
@@ -6307,7 +5995,6 @@ past 65,536 characters is refused with a 422 that files nothing.
             "neither comment nor edit, so the rule cannot say which form refreshes the issue"
         )
         return
-    other = "edit" if refresh == "comment" else "comment"
     if "issue create" not in script:
         fail(
             f"{label}: the failure report cannot open an issue, since `gh issue create` "
@@ -6315,26 +6002,37 @@ past 65,536 characters is refused with a 422 that files nothing.
         )
     # One failure, not two: a reporter that swapped its form is already named by the form
     # that is gone, and saying the other one is also there describes the same edit twice.
-    if f"issue {refresh}" not in script:
-        fail(
-            f"{label}: the failure report cannot refresh the issue, since `gh issue "
-            f"{refresh}` is gone; {audit['unrefreshed']}"
+    if refresh == "edit":
+        refreshes = issue_guard_call(script, "body", "edit")
+        other_form = "issue comment" in script
+        gone = (
+            f"does not call the pinned issue guard `{ISSUE_GUARD_SCRIPT}` to refresh the "
+            "issue"
         )
-    elif f"issue {other}" in script:
+    else:
+        refreshes = "issue comment" in script
+        other_form = bool(issue_guard_calls(script, "edit")) or "gh issue edit" in script
+        gone = "cannot comment on the issue, since `gh issue comment` is gone"
+    if not refreshes:
         fail(
-            f"{label}: the failure report also runs `gh issue {other}`, "
+            f"{label}: the failure report {gone}; {audit['unrefreshed']}"
+        )
+    elif other_form:
+        fail(
+            f"{label}: the failure report also refreshes by the other form, "
             f"{audit['restacked']}"
         )
-    if (
-        "issue create" not in script
-        or f"issue {refresh}" not in script
-        or f"issue {other}" in script
-    ):
+    if "issue create" not in script or not refreshes or other_form:
         return
 
     # An issue that outlives its fault is worse than no issue: it reads as a current
     # failure every time someone looks at the list, so a passing run must close it.
-    closers = [entry for entry in reports if "issue close" in entry["script"]]
+    closers = [
+        entry
+        for entry in reports
+        if "issue close" in entry["script"]
+        or issue_guard_calls(entry["script"], "close")
+    ]
     if not closers:
         fail(
             f"{label}: no step closes the issue when the audit passes, so an issue filed "
@@ -6991,12 +6689,18 @@ past 65,536 characters is refused with a 422 that files nothing.
                         "drill's issue, so a failure drill's issue stays open after the "
                         "fault it staged is gone"
                     )
-                elif closer_script.rindex(chosen) < closer_script.find(ISSUE_CLOSE_COMMAND):
+                elif issue_guard_positions(closer_script, "close") and closer_script.rindex(
+                    chosen
+                ) < issue_guard_positions(closer_script, "close")[0]:
                     fail(
                         f"{label}: the closer chooses {name} before the first close, so a "
                         "passing run would close the drill's issue instead of the real one"
                     )
-                elif closer_script.rindex(ISSUE_CLOSE_COMMAND) < closer_script.rindex(chosen):
+                elif issue_guard_positions(
+                    closer_script, "close"
+                ) and issue_guard_positions(closer_script, "close")[-1] < closer_script.rindex(
+                    chosen
+                ):
                     fail(
                         f"{label}: the closer chooses {name} without closing it, so a "
                         "failure drill's issue stays open after the fault it staged is gone"
@@ -7066,7 +6770,10 @@ past 65,536 characters is refused with a 422 that files nothing.
             step
             for step in steps_now
             if "issue create" in str(step.get("run") or "")
-            and "issue close" in str(step.get("run") or "")
+            and (
+                "issue close" in str(step.get("run") or "")
+                or issue_guard_calls(str(step.get("run") or ""), "close")
+            )
             and escalation["log"] in str(step.get("run") or "")
         ]
         if not escalators:
@@ -7144,11 +6851,11 @@ past 65,536 characters is refused with a 422 that files nothing.
             # body written for the first one then names one of two. The step rewrites that
             # body when the bullets it carries differ, rather than reading an open issue as
             # a body that already says this.
-            if 'gh issue edit "$number" --body "$body"' not in escalating:
+            if not issue_guard_call(escalating, "body", "edit", '--body "$body"'):
                 fail(
-                    f"{label}: the escalation step leaves an open issue's body as it was, "
-                    "so a second check that reaches the deadline while the issue is open "
-                    "is named nowhere a reader looks"
+                    f"{label}: the escalation step does not replace an open issue's body "
+                    "through the pinned issue guard, so a second check that reaches the "
+                    "deadline while the issue is open is named nowhere a reader looks"
                 )
             # A passing run is not necessarily a run that read the tip: `simulate_partial`
             # replaces the audit's log with a canned one before this step runs, and the
@@ -7213,7 +6920,11 @@ past 65,536 characters is refused with a 422 that files nothing.
                         f"{drill_title} once, so a deadline drill's issue is left open "
                         "after the drill that filed it"
                     )
-                elif escalating.rindex(chosen) > escalating.rindex(ISSUE_CLOSE_COMMAND):
+                elif escalating.rindex(chosen) > (
+                    issue_guard_positions(escalating, "close")[-1]
+                    if issue_guard_positions(escalating, "close")
+                    else escalating.rfind(ISSUE_CLOSE_COMMAND)
+                ):
                     fail(
                         f"{label}: the step that files the escalation chooses "
                         f"{drill_title} last without closing it, so a drill's deadline "
@@ -7243,11 +6954,12 @@ past 65,536 characters is refused with a 422 that files nothing.
             and "issue create" in str(step.get("run") or "")
         ):
             pr_script = str(pr_step.get("run") or "")
-            if 'gh issue edit "$number" --body "$body"' not in pr_script:
+            if not issue_guard_call(pr_script, "body", "edit", '--body "$body"'):
                 fail(
-                    f"{label}: the step that files the pull-request issue leaves an open "
-                    "issue's body as it was, so a second head that stalls while the issue "
-                    "is open is named nowhere a reader looks"
+                    f"{label}: the step that files the pull-request issue does not "
+                    "replace an open issue's body through the pinned issue guard, so a "
+                    "second head that stalls while the issue is open is named nowhere a "
+                    "reader looks"
                 )
             require_issue_author(
                 label, pr_script, "the step that files the pull-request issue"
@@ -7328,71 +7040,60 @@ past 65,536 characters is refused with a 422 that files nothing.
                 "an issue a participant filed under the audit's title"
             )
 
-    # A pass proves only its own checkout. An older run can finish after a newer one has
-    # reported a failure, and a closer that closes there takes the newer report away. An
-    # audit whose entry declares `newest` reads the newest run the issue names, and closes
-    # only when its own run is the newest: main-health's closers read the body's opening
-    # sentence without comments, while the other audits' closers read the body and paged
-    # bot-authored comments. Every step that closes an issue is held to it, not only the
-    # pass closer: main-health closes four issues, and a close in any of them can lose a
-    # report a newer run wrote.
+    # A pass proves only its own checkout. Every edit and close must call the shared
+    # guard, which reads the newest run the issue names and writes only when this run is
+    # newest. The guard's own logic is tested in Tools/test_issue_newest.py; this checker
+    # verifies only the pinned call in each workflow step.
     newest = audit.get("newest")
-    writer_forms = audit.get("writer_forms", ISSUE_LAST_RUN_FORMS)
-    closer_writer_forms = audit.get("closer_writer_forms", ISSUE_LAST_RUN_FORMS)
-    close_titles = audit.get("close_titles", {})
+    source = audit.get("newest_source", "body-comments")
     if newest:
+        helper = body_source(ISSUE_GUARD_SCRIPT, sources)
+        if not helper:
+            fail(
+                f"{label}: {ISSUE_GUARD_SCRIPT} is missing, so no issue step can keep "
+                "a newer report"
+            )
+        helper_test = body_source(ISSUE_GUARD_TEST, sources)
+        if not helper_test or "issue-newest.py" not in helper_test:
+            fail(
+                f"{label}: {ISSUE_GUARD_TEST} is missing or never names "
+                f"{ISSUE_GUARD_SCRIPT}, so the shared guard's branches are untested"
+            )
         for entry in closers:
-            script = entry["script"]
             who = (
                 f"the step {entry['name']!r}"
                 if entry.get("name")
                 else "a step that closes an issue"
             )
-            missing = newest_run_problems(script, newest, who, closer_writer_forms)
-            for problem in missing:
+            for problem in issue_guard_problems(
+                entry["script"], who, source, "close"
+            ):
                 fail(f"{label}: {problem}")
-            if not missing and lookup_ok.get(id(entry), True):
-                lookup_title = close_titles.get(entry.get("name"), AUDIT_TITLE)
-                for problem in close_path_problems(
-                    script, (issue_lookup_for(lookup_title),), closer_writer_forms
-                ):
-                    fail(f"{label}: {who} {problem}")
-    # The reporter keeps the newest report too: a delayed older failure must not replace a
-    # newer run's body, or the closer reads the older run as the newest report and could
-    # close the issue over the newer failure. Two reporters that overlap must also take
-    # turns, or both read the open body before either edits it; the run-id guard still
-    # decides which report is kept, so the order they run in does not matter.
+    # The reporter keeps the newest report too. Every step that rewrites an open body must
+    # call the shared guard with `--action edit`; a direct `gh issue edit` is refused.
     newest_reporter = audit.get("newest_reporter")
     if newest_reporter:
-        edit_form = f"gh issue {refresh}"
-        edit_steps = [entry for entry in reports if edit_form in entry["script"]]
+        edit_steps = [
+            entry
+            for entry in reports
+            if issue_guard_calls(entry["script"], "edit")
+            or "gh issue edit" in entry["script"]
+        ]
         for entry in edit_steps:
-            reported_script = entry["script"]
             who = (
                 f"the step {entry['name']!r}"
                 if entry.get("name")
                 else "the step that reports a failure"
             )
-            for forms, lost in (
-                (writer_forms, newest_reporter["unread"]),
-                ((ISSUE_RUN_ID,), newest_reporter["uncompared"]),
-                ((ISSUE_NEWER_REPORT,), newest_reporter["unguarded"]),
+            for problem in issue_guard_problems(
+                entry["script"], who, "body", "edit"
             ):
-                if not any(form in reported_script for form in forms):
-                    fail(f"{label}: {who} {lost}")
-            guard_body = branch_else_body(reported_script, ISSUE_NEWER_REPORT)
-            edits = reported_script.count(edit_form)
-            guarded_edits = guard_body.count(edit_form) if guard_body is not None else 0
-            if guard_body is None or edits == 0 or guarded_edits != edits:
-                fail(
-                    f"{label}: {who} runs `{edit_form}` outside the branch that keeps a "
-                    "newer report, so a delayed older run overwrites the newer run's report"
-                )
-            if skips_body_update(reported_script, edit_form):
+                fail(f"{label}: {problem}")
+            if skips_body_update(entry["script"], ISSUE_GUARD_COMMAND):
                 fail(
                     f"{label}: {who} skips the body update when the findings match, "
-                    "so the body keeps an older run id and a delayed passing run can close the "
-                    "issue over a newer failure"
+                    "so the body keeps an older run id and a delayed passing run can close "
+                    "the issue over a newer failure"
                 )
     # Every audit's issue steps must take turns: a pass closer can read the issue and
     # close it while a newer failure is reporting, and a reporter can read the open body
@@ -7411,6 +7112,7 @@ past 65,536 characters is refused with a 422 that files nothing.
                     ISSUE_REOPEN_COMMAND,
                 )
             )
+            or ISSUE_GUARD_SCRIPT in entry["script"]
         ]
         scoped = [(guarded[0]["job"], "the job that reports a failure")]
         for entry in relevant:
@@ -7612,7 +7314,10 @@ def check_audit_wording(label, data, audit, sources=None):
     closers = [
         step
         for step in steps
-        if "issue close" in str(step.get("run") or "")
+        if (
+            "issue close" in str(step.get("run") or "")
+            or issue_guard_calls(str(step.get("run") or ""), "close")
+        )
         and "success" in str(step.get("if") or "")
     ]
     if not closers:
@@ -8318,6 +8023,10 @@ WORKFLOW_MENTION = re.compile(r"([A-Za-z0-9_.-]+\.ya?ml)\b")
 # Python in `Tools/` that is not a check. Each is named once with what it is instead,
 # because a script outside both families is run by nothing and nothing else says so.
 NOT_CHECKS = {
+    "issue-newest.py": (
+        "the shared issue guard the workflow issue steps call; Tools/test_issue_newest.py "
+        "tests it directly"
+    ),
     "pre-push.py": (
         "reads the branch checked out here and says what pushing it would do; a "
         "workflow has no branch of its own to judge, and the read writes nothing"
