@@ -207,11 +207,12 @@ blocked by an outage in the API that reports on the audits when nothing in the c
 wrong. A stale date is something the API said; no answer is not.
 
 `GITHUB_TOKEN` lifts the unauthenticated quota, which is 60 requests an hour per address;
-this makes seventeen — the tip of `main`, then per audit its newest success, the count of
+this makes eighteen — the tip of `main`, then per audit its newest success, the count of
 the runs `schedule` created and its run at the tip, filtered by that tip's sha rather than
 listed and scanned so a page of newer runs cannot hide it, plus one for the nightly, one
-for the CodeQL scan's newest success and one for each other scheduled workflow (`macos.yml`
-and `security-scan.yml` today) — on each of the two `Validate` legs, plus one more when a
+for the CodeQL scan's newest success and one for each other scheduled workflow (`macos.yml`,
+`security-scan.yml` and `codeql-cron-watch.yml` today) — on each of the two `Validate` legs,
+plus one more when a
 failure is being confirmed, one when that confirmation cannot read the success history it
 would excuse the audit with, one per audit the file lookup says `main` does not carry, and
 one for the repository's other scheduled runs while the nightly's `schedule` has never
@@ -293,10 +294,23 @@ starts. A schedule that has never produced a run past the wait its own record co
 started the same way, with the same caveat; one with no record is not started at all,
 because nothing says whether its cron is dropping runs or has not come round.
 
+A dead `codeql.yml` cron is also hidden from `Validate` because its scan line ages the
+newest success of any trigger, and a push or a dispatch clears it. `--check-codeql-cron`
+is the focused read the scheduled `codeql-cron-watch.yml` workflow runs beside it: it asks
+only for the newest run `codeql.yml`'s `schedule` created, whatever its conclusion, and
+fails when that run is older than `CODEQL_CRON_WATCH_HOURS` (72 hours, several days) so a
+cron that has stopped firing opens one issue even while pushes keep the scan fresh. A
+schedule that has never produced a run fails at once; an API answer that cannot be read or
+dated is printed as `unknown` and exits zero, because an outage is not a dead cron. The full
+watchdog run still ages the scan's newest success and ages the cron from its recorded
+start; this mode reads only the newest `schedule` run, and the workflow's closer closes
+only on its `ok` line, so `unknown` leaves an open issue open.
+
 Usage:
     python Tools/check-audit-runs.py [--repo owner/name] [--max-age-hours 36]
                                     [--grace-minutes 5]
     python Tools/check-audit-runs.py --dispatch-stale [--ref main]
+    python Tools/check-audit-runs.py --check-codeql-cron [--codeql-cron-hours 72]
 """
 
 import argparse
@@ -387,6 +401,13 @@ SCHEDULE_SINCE = {
         "37 21 * * *",
         None,
     ),
+    # The daily cron the CodeQL cron watch itself carries. The commit that lands this
+    # workflow dates its wait, so the entry names the cron alone until a merge exists.
+    "codeql-cron-watch.yml": (
+        None,
+        "41 5 * * *",
+        None,
+    ),
     # The commit that moved the macOS checks out of the release gate onto a schedule.
     "macos.yml": (
         "2026-12-03T01:51:16Z",
@@ -416,6 +437,11 @@ CODEQL_WORKFLOW = "codeql.yml"
 # costs a day, so this still fails one the dispatcher skipped outright. It is deliberately
 # not `MAX_AGE_HOURS`, which is the audits' own threshold and a flag a press may lower.
 SCHEDULE_SLACK_HOURS = 24.0
+# How old the newest `schedule` run of `codeql.yml` may be before the daily watch opens
+# an issue: three days. The daily cron's own two-day bound is what `Validate` and the press
+# use; this reporter waits one more day because the issue is read by a person and a single
+# skipped slot should not file one.
+CODEQL_CRON_WATCH_HOURS = 72.0
 # How this file reads a workflow's `schedule:` block: the key on its own line, then the
 # `- cron:` entries under it. PyYAML is not imported here — this runs inside a required job
 # and in a dispatch, with nothing installed — so the block is text, ended by the first line
@@ -1406,8 +1432,9 @@ def other_verdict(name, run, now, bound, since=None, due=None):
     """(state, message) for a scheduled workflow nothing else here judges.
 
     The same question the nightly's line asks — did the cron fire — put to a workflow with
-    no watch of its own: `macos.yml`'s daily macOS checks and `security-scan.yml`'s weekly
-    scan today, and whatever cron lands next. The conclusion is carried as text rather
+    no watch of its own: `macos.yml`'s daily macOS checks, `security-scan.yml`'s weekly
+    scan and `codeql-cron-watch.yml`'s CodeQL cron report today, and whatever cron lands
+    next. The conclusion is carried as text rather
     than judged, because a red run still answers whether the cron fired and its red is
     already on the run itself.
 
@@ -1444,6 +1471,57 @@ def other_verdict(name, run, now, bound, since=None, due=None):
             f"{repair_clause(name)}"
         )
     return "fired", f"{name}'s `schedule` last fired {age:.1f}h ago ({stamp}{by})"
+
+
+def codeql_cron_report(repo, bound, token, now, fetch):
+    """(status, line) for the newest run `codeql.yml`'s own `schedule` created.
+
+    This is the read the scheduled issue reporter runs instead of the whole watchdog: the
+    scan line ages the newest success of any trigger, so a green push can hide a dead cron,
+    and this asks only whether the cron still fires. The run's conclusion is carried as text
+    because a red scheduled scan still answers the cron question. An unreadable answer or
+    date is `unknown` and passes, for the reason the other reads here do; a schedule that
+    has never created a run is a failure, because this reporter exists only for a cron that
+    has already been running.
+    """
+    body, problem = fetch(schedule_runs_url(repo, CODEQL_WORKFLOW), token)
+    if problem is None and not isinstance(body, dict):
+        problem = (
+            "api.github.com returned something this cannot read (not a JSON object)"
+        )
+    if problem:
+        return 0, (
+            f"unknown {CODEQL_WORKFLOW}: {problem}, so nothing is known about its "
+            "`schedule`"
+        )
+    run = newest_run(body)
+    if run is None:
+        return 1, (
+            f"FAIL: {CODEQL_WORKFLOW}: no run has ever been created by its `schedule` "
+            "event, so the daily cron is not firing: re-enable the workflow's schedule in "
+            "the Actions tab and confirm its cron is unchanged"
+        )
+    moment = moment_of(run)
+    if moment is None:
+        return 0, (
+            f"unknown {CODEQL_WORKFLOW}: the run the API returned for its `schedule` "
+            "carries no readable date, so its age is unknown"
+        )
+    age = (now - moment).total_seconds() / 3600.0
+    stamp = moment.strftime(STAMP)
+    conclusion = run.get("conclusion")
+    by = f", {conclusion}" if isinstance(conclusion, str) and conclusion else ""
+    if age > bound:
+        return 1, (
+            f"FAIL: {CODEQL_WORKFLOW}'s `schedule` last fired {age:.1f}h ago "
+            f"({stamp}{by}), past the {bound:g}h bound: the daily CodeQL cron has not "
+            "fired for days, and a push or a dispatch can hide a dead cron from the scan's "
+            "newest success. Re-enable the workflow's schedule in the Actions tab and "
+            "confirm its cron is unchanged; dispatch `.github/workflows/codeql.yml` once "
+            "from the Actions tab to scan now, though that is a dispatch, not a `schedule` "
+            "run, and it does not clear this issue"
+        )
+    return 0, f"ok {CODEQL_WORKFLOW}'s `schedule` last fired {age:.1f}h ago ({stamp}{by})"
 
 
 def silence_note(name, elsewhere, problem, now):
@@ -2046,11 +2124,34 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
         default="main",
         help="branch to judge and dispatch on (default: main)",
     )
+    parser.add_argument(
+        "--check-codeql-cron",
+        action="store_true",
+        help=(
+            "judge only the newest `schedule` run of codeql.yml and fail when it is "
+            "older than --codeql-cron-hours, instead of running the audit watchdog"
+        ),
+    )
+    parser.add_argument(
+        "--codeql-cron-hours",
+        type=float,
+        default=CODEQL_CRON_WATCH_HOURS,
+        help=(
+            "hours the newest CodeQL `schedule` run may be old in --check-codeql-cron "
+            f"mode (default: {CODEQL_CRON_WATCH_HOURS:g})"
+        ),
+    )
     args = parser.parse_args(argv)
     # `float` takes NaN, infinity and negatives, and `timedelta` then either raises or,
     # for a negative bound, quietly judges nothing: the bound is a length of time.
     if not math.isfinite(args.grace_minutes) or args.grace_minutes < 0:
         parser.error("--grace-minutes must be a number of minutes, 0 or more")
+    if args.check_codeql_cron and args.dispatch_stale:
+        parser.error("--check-codeql-cron cannot be combined with --dispatch-stale")
+    if args.check_codeql_cron and (
+        not math.isfinite(args.codeql_cron_hours) or args.codeql_cron_hours <= 0
+    ):
+        parser.error("--codeql-cron-hours must be a positive number of hours")
 
     names = audits()
     # Every workflow the tree schedules, and the ones with no watch of their own. Read once,
@@ -2075,6 +2176,12 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
 
     token = os.environ.get("GITHUB_TOKEN") or None
     moment_now = now or datetime.now(timezone.utc)
+    if args.check_codeql_cron:
+        status, line = codeql_cron_report(
+            args.repo, args.codeql_cron_hours, token, moment_now, request or ask
+        )
+        print(line, file=sys.stderr if status else sys.stdout)
+        return status
     fresh = stale = unknown = dispatched = queued = missed = 0
     # The audits this tree adds and `main` does not carry yet, so nothing about them is
     # judged: counted once each, and named in the summary. `not_yet` is the ones the tip
@@ -2624,9 +2731,10 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
                 print(f"FAIL: {codeql_line}", file=sys.stderr)
 
     # The rest of the tree's schedules: the ones with no watch of their own. `macos.yml`'s
-    # daily macOS checks and `security-scan.yml`'s weekly scan are the two today, and a cron
-    # added to a third workflow is judged here on the next run instead of landing unwatched,
-    # which is what a list in this file would have let happen.
+    # daily macOS checks, `security-scan.yml`'s weekly scan and `codeql-cron-watch.yml`'s
+    # daily CodeQL cron report are the three today, and a cron added to a fourth workflow is
+    # judged here on the next run instead of landing unwatched, which is what a list in this
+    # file would have let happen.
     others_clause = ""
     other_missed = other_fired = other_unjudged = other_unstarted = 0
     if not args.dispatch_stale:

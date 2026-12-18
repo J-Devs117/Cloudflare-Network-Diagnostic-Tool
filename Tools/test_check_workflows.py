@@ -80,7 +80,10 @@ schedule on `ci.yml` that judges a tip nothing else touches: a dropped cron and 
 does not fire every day each fail, while the shipped one passes, and `codeql.yml`'s
 schedule, which the audit watch can only report once it has fired: a dropped cron, one due
 monthly and one restricted to a single month each fail, while the shipped daily cron and a
-weekly one pass.
+weekly one pass, and the scheduled CodeQL cron watch: a dropped or non-daily cron, a lost
+`workflow_dispatch` input, a check step without `--check-codeql-cron` or its output log, a
+drill that is ungated or loses its title, and a closer without `if: success()`, the newest
+run guard or the `ok` guard each fail, while the shipped workflow passes.
 and the hand-only repair that starts a stale audit: a `schedule` or `push` trigger fails
 because it would dispatch without being asked, a missing `actions: write` or a command
 without its flag fails because a hand dispatch would then repair nothing, and the write
@@ -3317,6 +3320,156 @@ class ScheduledAuditRule:
             self.workflow(env=self.token(), dispatch={"default": True}),
             "input defaults to True instead of false",
         )
+
+
+class CodeqlCronWatchRule(unittest.TestCase):
+    """The scheduled CodeQL cron watch's focused read, output log, drill and closer.
+
+    The shared issue rule holds the workflow's daily cron, dispatch input, token, issue
+    steps and drill. These cases hold the parts only this workflow has: the
+    `--check-codeql-cron` invocation, the log it writes for the issue steps, and the
+    closer's `ok` guard that keeps an `unknown` API outage from closing an open issue.
+    """
+
+    LABEL = ".github/workflows/codeql-cron-watch.yml"
+    CHECK = "Check the newest scheduled CodeQL run"
+    DRILL = "Simulate a failed check"
+    CLOSER = "Close the cron issue when the check passes"
+    GUARD = "if ! grep -q '^ok ' codeql-cron-watch.log 2>/dev/null; then"
+
+    def setUp(self):
+        check_workflows.problems.clear()
+
+    def shipped(self):
+        """The workflow as GitHub reads it, with the `on:` key spelled the way YAML 1.1
+        does."""
+        import yaml
+
+        path = pathlib.Path(__file__).resolve().parent.parent / self.LABEL
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if True in data:  # PyYAML resolves the bare key `on` as the boolean True.
+            data["on"] = data.pop(True)
+        return data
+
+    def failures(self, data):
+        quiet(check_workflows.check_codeql_cron_watch, self.LABEL, data)
+        return check_workflows.problems
+
+    def assert_fails(self, data, expected):
+        problems = self.failures(data)
+        self.assertTrue(any(expected in problem for problem in problems), problems)
+
+    def step(self, data, name):
+        return next(
+            step
+            for job in data["jobs"].values()
+            for step in job.get("steps") or []
+            if step.get("name") == name
+        )
+
+    def test_the_shipped_workflow_passes(self):
+        self.assertEqual(self.failures(self.shipped()), [])
+
+    def test_a_missing_workflow_fails(self):
+        check_workflows.problems.clear()
+        quiet(check_workflows.check_codeql_cron_watch, self.LABEL, None)
+        problems = check_workflows.problems
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("is missing", problems[0])
+        self.assertIn("CodeQL `schedule`", problems[0])
+
+    def test_a_dropped_daily_cron_fails(self):
+        data = self.shipped()
+        data["on"].pop("schedule")
+        self.assert_fails(data, "has no schedule cron")
+
+    def test_a_weekly_cron_fails(self):
+        data = self.shipped()
+        data["on"]["schedule"][0]["cron"] = "41 5 * * 1"
+        self.assert_fails(data, "does not run every day")
+
+    def test_a_dropped_dispatch_fails(self):
+        data = self.shipped()
+        data["on"].pop("workflow_dispatch")
+        self.assert_fails(data, "no longer triggers on workflow_dispatch")
+
+    def test_a_nonboolean_drill_input_fails_against_this_check(self):
+        data = self.shipped()
+        data["on"]["workflow_dispatch"]["inputs"]["simulate_failure"]["type"] = "string"
+        self.assert_fails(data, "instead of checking the cron")
+
+    def test_a_drill_not_gated_on_its_input_fails(self):
+        data = self.shipped()
+        self.step(data, self.DRILL).pop("if")
+        self.assert_fails(data, "is not gated on inputs.simulate_failure")
+
+    def test_a_drill_without_a_fail_line_fails(self):
+        data = self.shipped()
+        step = self.step(data, self.DRILL)
+        step["run"] = step["run"].replace("FAIL: ", "canned ", 1)
+        self.assert_fails(data, "writes no `FAIL: ` line")
+
+    def test_a_reporter_without_the_drill_title_fails(self):
+        data = self.shipped()
+        data["jobs"]["watch"]["env"].pop("AUDIT_DRILL_ISSUE")
+        self.assert_fails(data, "job defines no AUDIT_DRILL_ISSUE")
+
+    def test_a_check_step_without_the_focused_flag_fails(self):
+        data = self.shipped()
+        step = self.step(data, self.CHECK)
+        step["run"] = step["run"].replace(" --check-codeql-cron", "", 1)
+        self.assert_fails(data, "without --check-codeql-cron")
+
+    def test_a_check_step_that_loses_its_log_fails(self):
+        data = self.shipped()
+        step = self.step(data, self.CHECK)
+        step["run"] = step["run"].replace(" | tee codeql-cron-watch.log", "", 1)
+        self.assert_fails(
+            data, "does not capture its output and error into codeql-cron-watch.log"
+        )
+
+    def test_a_check_step_without_stderr_capture_fails(self):
+        data = self.shipped()
+        step = self.step(data, self.CHECK)
+        step["run"] = step["run"].replace("2>&1 | tee", "| tee", 1)
+        self.assert_fails(
+            data, "does not capture its output and error into codeql-cron-watch.log"
+        )
+
+    def test_a_closer_without_the_success_guard_fails(self):
+        data = self.shipped()
+        self.step(data, self.CLOSER)["if"] = "always()"
+        self.assert_fails(data, "has no if: success()")
+
+    def test_a_closer_without_the_ok_guard_fails(self):
+        data = self.shipped()
+        step = self.step(data, self.CLOSER)
+        run = step["run"]
+        start = run.index(self.GUARD)
+        end = run.index("fi", start) + 2
+        step["run"] = run[:start] + run[end:]
+        self.assert_fails(data, "does not close only when codeql-cron-watch.log")
+
+    def test_a_closer_guard_that_does_not_exit_fails(self):
+        data = self.shipped()
+        step = self.step(data, self.CLOSER)
+        run = step["run"]
+        start = run.index(self.GUARD)
+        end = run.index("\nfi", start)
+        step["run"] = run[:start] + run[start:end].replace("exit 0", "true", 1) + run[end:]
+        self.assert_fails(data, "runs its `ok` guard without exiting")
+
+    def test_a_closer_that_guards_after_closing_fails(self):
+        data = self.shipped()
+        step = self.step(data, self.CLOSER)
+        step["run"] = 'gh issue close "1" --comment "x"\n' + step["run"]
+        self.assert_fails(data, "checks the `ok` line only after it closes an issue")
+
+    def test_a_closer_without_the_newest_report_read_fails(self):
+        data = self.shipped()
+        step = self.step(data, self.CLOSER)
+        step["run"] = step["run"].replace(check_workflows.ISSUE_LAST_RUN, "", 1)
+        self.assert_fails(data, "does not read the newest run")
 
 
 class PinAuditRule(ScheduledAuditRule, unittest.TestCase):

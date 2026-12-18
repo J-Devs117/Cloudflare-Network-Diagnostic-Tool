@@ -1,0 +1,231 @@
+name: CodeQL cron watch
+
+# `codeql.yml`'s own cron has a blind spot in the required `Validate` job: that watch ages
+# the scan's newest success of any trigger, and a push or a hand dispatch succeeds there
+# whatever the cron did, so a dead daily schedule stays hidden while every check is green.
+# The dispatch press reads the newest `schedule` run, but only when somebody presses it.
+#
+# This workflow is the scheduled watch that needs no press. It runs once a day and asks
+# only for the newest run `codeql.yml`'s `schedule` event created, whatever its conclusion:
+# a red scheduled scan still answers whether the cron fired. Past three days without one,
+# the check fails and the issue step opens or refreshes one issue; a passing run closes it.
+# A check that cannot read the API prints `unknown` and exits zero, so the closer runs only
+# when the log carries a passing `ok` line: an outage never closes an open issue. The
+# threshold is `CODEQL_CRON_WATCH_HOURS` in `Tools/check-audit-runs.py`, so the script and
+# its comment name the same number rather than copying it here.
+#
+# An issue a scheduled run cannot see is the fault this exists for, so a failed run is also
+# written where it will be read: one issue, kept open and refreshed with each new failure
+# rather than a fresh issue per run. That is why the job asks for `issues: write` beside its
+# read-only checkout and `actions: read` for the run lookup.
+#
+# A drill exercises the issue steps that a passing run never reaches: `simulate_failure` is
+# a boolean that only a dispatch can set, and it writes one `FAIL` line to the log the
+# reporter reads and fails the job. The reporter checks that input before any real-failure
+# wording, files under a drill title of its own, and the next clean run closes it.
+on:
+  # 05:41 UTC daily, off the hour and clear of the other daily crons: GitHub starts
+  # scheduled runs late under load.
+  schedule:
+    - cron: '41 5 * * *'
+  workflow_dispatch:
+    inputs:
+      simulate_failure:
+        description: 'Drill the issue steps: fail with canned output instead of checking the cron'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+jobs:
+  watch:
+    name: Watch the daily CodeQL cron
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # One title for both issue steps, so a second copy in a step cannot drift by a
+      # character and leave the closer with nothing to find.
+      AUDIT_ISSUE: 'CodeQL cron: the daily schedule has not fired'
+      # A drill is not a fault, so it files under a title of its own: a failed drill while
+      # the cron was really dead must not replace the body the real finding is reported in.
+      AUDIT_DRILL_ISSUE: 'CodeQL cron: a drill of the issue steps (nothing was checked)'
+    # No concurrency group: a dispatch and a scheduled run are not two attempts at one
+    # commit, and neither cancels the other.
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      # The drill goes first so that it fails this job on its own terms: the check step below
+      # is skipped on that run, no schedule run is read, and the reporter runs because this
+      # step failed. It writes the same file the check step writes, with the one line the
+      # reporter counts.
+      - name: Simulate a failed check
+        if: ${{ inputs.simulate_failure }}
+        run: |
+          printf 'FAIL: canned codeql-cron-watch drill: this failure was asked for with workflow_dispatch (simulate_failure), not found by the check; no CodeQL schedule run was read\n' > codeql-cron-watch.log
+          exit 1
+
+      # `Tools/check-audit-runs.py --check-codeql-cron` is stdlib only, so there is nothing
+      # to install first. The output is kept for the next step, which only runs when this
+      # one fails. The job's own token lifts the API quota and is read-only here.
+      - name: Check the newest scheduled CodeQL run
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -o pipefail
+          python3 Tools/check-audit-runs.py --check-codeql-cron 2>&1 | tee codeql-cron-watch.log
+
+      - name: Open or refresh the cron issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # A failed checkout leaves no `origin`, so `gh` has no repository to infer: name
+          # it from the context, which resolves whether or not the checkout step ran, or a
+          # failure ahead of the check would write a body and file nothing.
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -o errexit
+          # The issue lookup below pipes `gh` into `head`, and a pipeline reports the status
+          # of its last command: without pipefail a failed lookup reads as "no issue", so
+          # this step would file a second issue instead of rewriting one.
+          set -o pipefail
+          # The listing answers with the 30 newest issues unless it is told otherwise, so
+          # the issue — open since the first failure — is the first to fall off that page as
+          # the list fills: the lookup would read it as missing and file a second one.
+          run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          # The check may never have run: a failed checkout or setup-python fails this job
+          # with no log at all, and reading a missing file would kill this step under
+          # errexit, filing nothing for the failure that most needs reporting.
+          output=$(cat codeql-cron-watch.log 2>/dev/null || true)
+          failures=$(printf '%s\n' "$output" | grep '^FAIL' || true)
+          count=$(printf '%s\n' "$failures" | grep -c '^FAIL' || true)
+          trigger=$(case "${{ github.event_name }}" in
+            schedule) printf 'scheduled' ;;
+            workflow_dispatch) printf 'dispatch-triggered' ;;
+            *) printf '%s-triggered' "${{ github.event_name }}" ;;
+          esac)
+          # A drilled run is not a fault, so its branch comes first, before any branch that
+          # claims the cron missed its schedule.
+          if [ "${{ inputs.simulate_failure }}" = 'true' ]; then
+            opening=$(printf 'The CodeQL cron watch was drilled on run %s by workflow_dispatch (simulate_failure). No schedule run was checked, so nothing is wrong with the cron: this issue exists to exercise these steps, and the next run without the input closes it.' "$run_url")
+            detail=$failures
+            closing='This run asked for the drill by setting simulate_failure, so there is nothing to fix. The next run without it closes this issue.'
+          elif [ -z "$output" ]; then
+            opening=$(printf 'The %s CodeQL cron watch failed on run %s before it printed anything, so it stopped in a step ahead of the check and no schedule run was read.' "$trigger" "$run_url")
+            detail='no check output: the job failed before the check step ran'
+            closing='The failure is in a step ahead of the check, so the run log names it: checkout, setup-python or the workflow itself.'
+          elif [ "$count" = '0' ]; then
+            opening=$(printf 'The %s CodeQL cron watch failed on run %s before it could judge the schedule; the tail of its output is below.' "$trigger" "$run_url")
+            detail=$(printf '%s\n' "$output" | tail -20)
+            closing='The check stopped without naming the cron, so the run log and the output above are where the cause is.'
+          else
+            opening=$(printf 'The %s CodeQL cron watch failed on run %s: the daily `codeql.yml` schedule has not fired for days.' "$trigger" "$run_url")
+            detail=$failures
+            closing='Re-enable `codeql.yml`'"'"'s schedule in the Actions tab and confirm its cron is unchanged. To scan the tree now, dispatch `.github/workflows/codeql.yml` once from the Actions tab; that run is a dispatch, not a `schedule` run, so it does not clear this issue.'
+          fi
+          # GitHub refuses a body past 65,536 characters with a 422 and files nothing, and the
+          # log quoted above is the one input whose size nobody controls. The cap keeps the
+          # first lines, each cut to a width, and says what it left out. With no checkout
+          # there is no log either, so the body is already fixed wording and needs no cap.
+          if [ -f Tools/cap-issue-body.sh ]; then
+            detail=$(printf '%s\n' "$detail" | sh Tools/cap-issue-body.sh)
+          fi
+          {
+            printf '%s\n\n' "$opening"
+            printf '%s\n' "$detail" | sed 's/^/    /'
+            printf '\n%s\n' "$closing"
+          } > codeql-cron-watch-issue.md
+          # A drill is not a fault, and this step is the one a fault reaches: a drilled run
+          # looks the drill's issue up instead, so it never replaces the body a real finding
+          # is reported in. The input is empty on a scheduled run, so the real title is the
+          # only one that run can choose.
+          if [ "${{ inputs.simulate_failure }}" = 'true' ]; then
+            AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
+          fi
+          # The body quotes what this run read, and the age moves each day the cron stays
+          # silent, so the body is replaced when its quoted lines differ and left alone when
+          # they do not — one issue that names the current state, and no comment per run.
+          findings=$(sed -n 's/^    //p' codeql-cron-watch-issue.md)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
+          if [ -z "$number" ]; then
+            gh issue create --title "$AUDIT_ISSUE" --body-file codeql-cron-watch-issue.md
+          else
+            open=$(gh issue view "$number" --json body --jq '.body' | sed -n 's/^    //p')
+            if [ "$open" != "$findings" ]; then
+              gh issue edit "$number" --body-file codeql-cron-watch-issue.md
+            fi
+          fi
+
+      # An issue that outlives its fault is noise nobody re-reads, so a passing run closes
+      # it. The title is the one the failure step searches for, so the next failure opens the
+      # issue again instead of commenting on a closed one.
+      - name: Close the cron issue when the check passes
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -o errexit
+          # `head` is the last command of the pipeline, so on its own it decides the
+          # pipeline's status: a refused or failed lookup would look like "no issue open",
+          # the step would exit 0, and the issue would stay open over a fault already fixed.
+          # pipefail makes that failure the step's own.
+          set -o pipefail
+          # An API outage prints `unknown` and exits zero, so a passing check is not always
+          # proof that the cron fired: close only when the log carries the check's `ok`
+          # line, or an outage would close an issue that reports a dead cron and claim the
+          # schedule fired.
+          if ! grep -q '^ok ' codeql-cron-watch.log 2>/dev/null; then
+            printf 'the check did not confirm the cron fired, so any open issue stays open\n'
+            exit 0
+          fi
+          # The lookup reads the same page: without a limit of its own, `gh` answers with the
+          # 30 newest issues, the issue falls off that page, and this step closes nothing
+          # while staying green.
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
+          # A pass proves only its own checkout. An older run on `main` can finish after a
+          # newer one has reported a failure, and closing here would take that report away:
+          # every body and comment this workflow writes names the run that wrote it, and a
+          # run id only grows, so the newest id the issue names says whether anything was
+          # written since this run started. The comments are paged through rather than read
+          # from `gh issue view`, which answers with the first hundred: the newest report in
+          # a long thread is the last one. A read that fails stops the step, because an issue
+          # this step cannot read is not one it may close.
+          run_id=${{ github.run_id }}
+          read_runs() {
+            body=$(gh issue view "$1" --json body --jq '.body')
+            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[].body')
+            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+          }
+          if [ -n "$number" ]; then
+            read_runs "$number"
+            if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+              printf 'run %s reported on issue #%s after this pass started, so the issue stays open\n' "$reported" "$number"
+            else
+              gh issue close "$number" --comment "The CodeQL cron watch passes again as of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, so the daily \`codeql.yml\` schedule has fired recently. The next failure opens this again."
+            fi
+          fi
+          # A drill's issue is closed by a later passing run: a drill that nothing followed
+          # would otherwise leave it open, and nothing would read it again. The same lookup
+          # by the drill title, which is this step's second, and the same read of the newest
+          # report: an issue a newer run has written on stays open here too.
+          AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
+          if [ -n "$number" ]; then
+            read_runs "$number"
+            if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+              printf 'run %s reported on the drill issue #%s after this pass started, so it stays open\n' "$reported" "$number"
+            else
+              gh issue close "$number" --comment "A drill's issue is closed by a later passing run: the CodeQL cron watch passed on run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, and the drill that filed this asked for a failure rather than finding one."
+            fi
+          fi
