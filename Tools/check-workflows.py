@@ -1964,14 +1964,21 @@ def branch_scope(script, marker):
     return rest, lines, indent
 
 
-def branch_depth_change(line):
-    """The net change from an if or fi line, or None for other lines."""
-    stripped = line.lstrip()
-    if SHELL_IF_LINE.match(stripped):
-        return 0 if SHELL_INLINE_FI.search(strip_shell_comments(stripped).rstrip()) else 1
-    if SHELL_FI_LINE.match(stripped):
-        return -1
-    return None
+def branch_depth_changes(line):
+    """The shell `if`/`fi` depth changes on `line`, in written order."""
+    masked = next(masked_lines([without_shell_comment(line)], "bash"))
+    changes = []
+    command_start = True
+    for word in SHELL_TOKEN.findall(masked):
+        if word in SHELL_SEPARATORS:
+            command_start = True
+        elif command_start and word in SHELL_KEYWORDS:
+            if word in ("if", "fi"):
+                changes.append(1 if word == "if" else -1)
+            command_start = word != "fi"
+        else:
+            command_start = False
+    return changes
 
 
 def branch_keyword(line, indent):
@@ -2000,17 +2007,16 @@ def branch_tail(script, marker):
     tail_at = None
     offset = 0
     for line in lines:
-        change = branch_depth_change(line)
-        if change is not None:
-            depth += change
-            if depth == 0:
-                return rest[tail_at:offset] if tail_at is not None else None
-        elif (
+        if (
             depth == 1
             and tail_at is None
             and branch_keyword(line, indent) in ("else", "elif")
         ):
             tail_at = offset
+        for change in branch_depth_changes(line):
+            depth += change
+            if depth == 0:
+                return rest[tail_at:offset] if tail_at is not None else None
         offset += len(line)
     return None
 
@@ -2025,13 +2031,12 @@ def branch_final_else(script, marker):
     else_at = None
     offset = 0
     for line in lines:
-        change = branch_depth_change(line)
-        if change is not None:
+        if depth == 1 and branch_keyword(line, indent) == "else":
+            else_at = offset + len(line)
+        for change in branch_depth_changes(line):
             depth += change
             if depth == 0:
                 return rest[else_at:offset] if else_at is not None else None
-        elif depth == 1 and branch_keyword(line, indent) == "else":
-            else_at = offset + len(line)
         offset += len(line)
     return None
 
@@ -2087,19 +2092,20 @@ def branch_else_body(script, marker):
     end_at = None
     offset = 0
     for line in lines:
-        change = branch_depth_change(line)
-        if change is not None:
-            depth += change
-            if depth == 0:
-                end_at = offset
-                break
-        elif depth == 1:
+        if depth == 1:
             keyword = branch_keyword(line, indent)
             if keyword == "else" and start_at is None:
                 start_at = offset + len(line)
             elif keyword == "elif":
                 end_at = offset
                 break
+        for change in branch_depth_changes(line):
+            depth += change
+            if depth == 0:
+                end_at = offset
+                break
+        if end_at is not None:
+            break
         offset += len(line)
     if start_at is None:
         return None
@@ -5291,7 +5297,7 @@ def check_dispatcher_issue(label, data, sources=None):
     step_env = call.get("env") if isinstance(call.get("env"), dict) else {}
     if (
         step_env.get(DISPATCHER_JOB_STATUS_ENV) != DISPATCHER_JOB_STATUS_VALUE
-        or not re.search(DISPATCHER_JOB_STATUS, block)
+        or not re.search(DISPATCHER_JOB_STATUS, without_shell_comments(block))
     ):
         fail(
             f"{label}: the step that reports a stopped dispatcher never passes "
@@ -5346,9 +5352,8 @@ REDIRECT_TARGET = re.compile(
 WRITE_TARGETS = (TEE_TARGET, REDIRECT_TARGET)
 
 
-def without_shell_comment(line):
-    """`line` with a shell `#` comment that starts outside quotes removed."""
-    quoted = None
+def shell_line_without_comment(line, quoted=None):
+    """Return `line` before a comment and the quote state at the end."""
     index = 0
     while index < len(line):
         char = line[index]
@@ -5363,9 +5368,25 @@ def without_shell_comment(line):
         elif char in "'\"":
             quoted = char
         elif char == "#" and (index == 0 or line[index - 1] in " \t;|&()<>"):
-            return line[:index]
+            ending = line[len(line.rstrip("\r\n")) :]
+            return line[:index] + ending, quoted
         index += 1
-    return line
+    return line, quoted
+
+
+def without_shell_comment(line):
+    """`line` with a shell `#` comment that starts outside quotes removed."""
+    return shell_line_without_comment(line)[0]
+
+
+def without_shell_comments(script):
+    """`script` with shell `#` comments outside quotes removed across lines."""
+    quoted = None
+    lines = []
+    for line in script.splitlines(keepends=True):
+        code, quoted = shell_line_without_comment(line, quoted)
+        lines.append(code)
+    return "".join(lines)
 
 
 def writes_path(script, path):
@@ -5375,9 +5396,9 @@ def writes_path(script, path):
     `dispatcher-watch.log.tmp` is not accepted as a write to `dispatcher-watch.log`.
     Shell comments are ignored so a comment naming the path is not a write to it.
     """
-    for line in strip_shell_comments(script).splitlines():
+    for line in without_shell_comments(script).splitlines():
         for pattern in WRITE_TARGETS:
-            for match in pattern.finditer(code):
+            for match in pattern.finditer(line):
                 if match.group(2) == path:
                     return True
     return False
@@ -5651,6 +5672,7 @@ past 65,536 characters is refused with a 422 that files nothing.
 
     invocation = audit_invocation(audit["script"])
     auditing = 0
+    audit_jobs = set()
     reports = []
     titles = []
     for name, job in jobs.items():
@@ -5686,6 +5708,7 @@ past 65,536 characters is refused with a 422 that files nothing.
             if not invocation.search(script):
                 continue
             auditing += 1
+            audit_jobs.add(name)
             env = step.get("env") if isinstance(step.get("env"), dict) else {}
             if "GITHUB_TOKEN" not in env:
                 fail(
@@ -6923,6 +6946,20 @@ past 65,536 characters is refused with a 422 that files nothing.
                 fail(
                     f"{label}: {role} uses concurrency group {group!r}, not the failure "
                     f"reporter's {shared_group!r}, so the issue steps can overlap"
+                )
+                break
+            needs = scoped_job.get("needs") if isinstance(scoped_job, dict) else None
+            if isinstance(needs, str):
+                needed = {needs}
+            elif isinstance(needs, list):
+                needed = {str(item) for item in needs}
+            else:
+                needed = set()
+            if job_name not in audit_jobs and not audit_jobs.issubset(needed):
+                fail(
+                    f"{label}: {role} does not depend on the audit job, so an "
+                    "independent closer can run after a failed audit and close the "
+                    "issue from the same run"
                 )
                 break
     if len(problems) == before:

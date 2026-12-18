@@ -3553,6 +3553,23 @@ class VerifyReportRule(unittest.TestCase):
             "inside both the newer-failure branch and the CLOSED branch",
         )
 
+    def test_a_same_line_conditional_after_the_successor_else_passes(self):
+        old = (
+            "          else\n"
+            '            gh issue reopen "$number" --comment "newer failure"\n'
+        )
+        state = self.state()
+        self.assertIn(old, state)
+        state = state.replace(
+            old,
+            "          else if true; then :; fi\n"
+            '            gh issue reopen "$number" --comment "newer failure"\n',
+            1,
+        )
+        data = self.workflow()
+        data["jobs"]["report"]["env"]["VERIFY_STATE"] = state
+        self.assertEqual(self.failures(data), [])
+
     def test_a_closer_that_reopens_without_no_successor_condition_fails(self):
         state = self.state().replace(
             check_workflows.VERIFY_NO_SUCCESSOR
@@ -3726,6 +3743,14 @@ class VerifyReportRule(unittest.TestCase):
     def test_a_one_line_conditional_before_the_no_open_alert_else_passes(self):
         header = 'if [ -n "$number" ]; then'
         script = self.filing().replace(header, header + "\n  if true; then :; fi", 1)
+        self.assertEqual(self.failures(self.workflow(filing=script)), [])
+
+    def test_an_inline_conditional_after_the_no_open_alert_else_passes(self):
+        script = self.filing().replace(
+            "\nelse\n  read_passes\n",
+            "\nelse if true; then :; fi\n  read_passes\n",
+            1,
+        )
         self.assertEqual(self.failures(self.workflow(filing=script)), [])
 
     def test_a_filing_step_that_creates_unconditionally_fails(self):
@@ -5917,6 +5942,7 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
         data["jobs"]["closer"] = {
             "runs-on": "ubuntu-latest",
             "timeout-minutes": 15,
+            "needs": "audit",
             "concurrency": {
                 "group": "PIN-AUDIT-ISSUE",
                 "cancel-in-progress": False,
@@ -5926,6 +5952,23 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
             "steps": [closer],
         }
         self.assertEqual(self.failures(data), [])
+
+    def test_a_closer_in_another_job_without_an_audit_dependency_fails(self):
+        data = self.workflow(env=self.token())
+        job = data["jobs"]["audit"]
+        closer = job["steps"].pop()
+        data["jobs"]["closer"] = {
+            "runs-on": "ubuntu-latest",
+            "timeout-minutes": 15,
+            "concurrency": {
+                "group": "PIN-AUDIT-ISSUE",
+                "cancel-in-progress": False,
+                "queue": "max",
+            },
+            "env": dict(job["env"]),
+            "steps": [closer],
+        }
+        self.assert_fails(data, "does not depend on the audit job")
 
     def test_a_closer_in_another_job_with_another_group_fails(self):
         data = self.workflow(env=self.token())
@@ -5951,6 +5994,7 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
         data["jobs"]["closer"] = {
             "runs-on": "ubuntu-latest",
             "timeout-minutes": 15,
+            "needs": "audit",
             "concurrency": {
                 "group": "PIN-AUDIT-ISSUE",
                 "cancel-in-progress": False,
@@ -11035,6 +11079,22 @@ class DispatcherIssueRule(unittest.TestCase):
                     )
                 )
 
+    def test_a_hash_inside_a_multiline_quote_keeps_the_real_log_write(self):
+        self.assertTrue(
+            check_workflows.writes_path(
+                "printf 'first line\n# note' > dispatcher-watch.log\n",
+                "dispatcher-watch.log",
+            )
+        )
+
+    def test_a_real_comment_after_a_multiline_quote_does_not_count(self):
+        self.assertFalse(
+            check_workflows.writes_path(
+                "printf 'first line\n# note' > timer.log # > dispatcher-watch.log\n",
+                "dispatcher-watch.log",
+            )
+        )
+
     def test_quoted_log_paths_pass(self):
         data = self.shipped()
         reader = next(
@@ -11271,6 +11331,16 @@ class DispatcherIssueRule(unittest.TestCase):
 
     def test_a_step_that_drops_job_status_fails(self):
         problems = self.failures(self.without(self.shipped(), "--job-status"))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("never passes --job-status", problems[0])
+
+    def test_a_job_status_argument_only_in_a_comment_fails(self):
+        data = self.shipped()
+        step = self.step(data)
+        step["run"] = step["run"].replace(
+            '--job-status "$JOB_STATUS"', '# --job-status "$JOB_STATUS"', 1
+        )
+        problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("never passes --job-status", problems[0])
 
