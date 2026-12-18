@@ -1588,6 +1588,21 @@ ISSUE_LAST_RUN_FORMS = (ISSUE_LAST_RUN, ISSUE_LAST_RUN_KEPT)
 # there is the one place the step could compare the wrong thing.
 ISSUE_RUN_ID = "run_id=${{ github.run_id }}"
 ISSUE_NEWER_REPORT = 'if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then'
+# The guard main's rule requires: compare digit strings by length first, then
+# lexicographically when the lengths match, so an id past the numeric range cannot fail the
+# test inside the condition and fall through to the close branch.
+ISSUE_NEWER_REPORT_LENGTH = (
+    'if [ -n "$reported" ] && { [ "${#reported}" -gt "${#run_id}" ] || '
+    '{ [ "${#reported}" -eq "${#run_id}" ] && [[ "$reported" > "$run_id" ]]; }; }; then'
+)
+# The paged comments read for a closer that keeps only `github-actions[bot]`'s comments, so
+# a participant cannot steer the close and a report past the first hundred comments is not
+# missed.
+ISSUE_COMMENTS = (
+    "comments=$(gh api --paginate "
+    '"repos/${{ github.repository }}/issues/$1/comments" --jq '
+    '\'.[] | select(.user.login == "github-actions[bot]") | .body\')'
+)
 # The cap a reporter that writes its own body applies to what it quotes, pinned as the three
 # lines it is. `Tools/cap-issue-body.sh` keeps the first lines of the output, each cut to a
 # width, and says what it left out, because a body past 65,536 characters is refused with a
@@ -5348,7 +5363,10 @@ past 65,536 characters is refused with a 422 that files nothing.
             for forms, lost in (
                 (ISSUE_LAST_RUN_FORMS, newest["unread"]),
                 ((ISSUE_RUN_ID,), newest["uncompared"]),
-                ((ISSUE_NEWER_REPORT,), newest["unguarded"]),
+                (
+                    (ISSUE_NEWER_REPORT, ISSUE_NEWER_REPORT_LENGTH),
+                    newest["unguarded"],
+                ),
             ):
                 if not any(form in script for form in forms):
                     fail(f"{label}: {who} {lost}")
@@ -5438,6 +5456,24 @@ def check_codeql_cron_watch(label, data):
             fail(
                 f"{label}: {where} checks the `ok` line only after it closes an issue, so "
                 "a close runs before the guard"
+            )
+        if "--paginate" not in run or "issues/$1/comments" not in run:
+            fail(
+                f"{label}: {where} does not page the issue's comments through "
+                "`gh api --paginate`, so a report past the first hundred comments is "
+                "missed and the close takes that report away"
+            )
+        elif 'select(.user.login == "github-actions[bot]")' not in run:
+            fail(
+                f"{label}: {where} reads comments from accounts other than "
+                "`github-actions[bot]`, so a participant can steer the close with a "
+                "comment of their own"
+            )
+        if ISSUE_NEWER_REPORT_LENGTH not in run:
+            fail(
+                f"{label}: {where} does not compare run ids by length first and then "
+                "lexicographically, so an out-of-range id can fail the numeric test and "
+                "close over a newer report"
             )
 
     if len(problems) != before:

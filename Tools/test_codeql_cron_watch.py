@@ -9,7 +9,9 @@ starting with `ok `.
 
 Each case runs the workflow's own `run:` block, extracted from the workflow rather than
 copied, against a fake `gh` on `PATH` that logs every call. An `unknown` answer and a
-missing log both leave every open issue alone; an `ok` line still closes the issue.
+missing log both leave every open issue alone; an `ok` line still closes the issue. The
+fake `gh` answers the comments call with only the bot's comment when the call filters
+`github-actions[bot]`, and with a participant's newer comment when it does not.
 
     python3 Tools/test_codeql_cron_watch.py
 
@@ -33,12 +35,22 @@ HAVE_YAML = importlib.util.find_spec("yaml") is not None
 HAVE_BASH = shutil.which("bash") is not None
 
 # Stands in for `gh`: it logs the call it was given and answers the issue lookup with one
-# open issue whose newest report predates this run, so an `ok` log reaches a close.
+# open issue whose newest report predates this run, so an `ok` log reaches a close. The
+# comments call returns the bot's comment only when the `--jq` filter selects
+# `github-actions[bot]`, so a close that read a participant's comment instead stays open.
 GH = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >>"${GH_CALLS}"
 case "$*" in
   "issue list"*) printf '42\\n' ;;
-  "issue view"*) printf 'reported on https://github.com/owner/name/actions/runs/100\\n' ;;
+  "issue view"*) printf 'issue body names https://github.com/owner/name/actions/runs/%s\\n' "${GH_BODY_RUN:-100}" ;;
+  "api --paginate"*)
+    case "$*" in
+      *'select(.user.login == "github-actions[bot]")'*)
+        printf 'bot comment names https://github.com/owner/name/actions/runs/%s\\n' "${GH_COMMENT_RUN:-100}" ;;
+      *)
+        printf 'participant comment names https://github.com/owner/name/actions/runs/999\\n' ;;
+    esac
+    ;;
 esac
 exit 0
 """
@@ -81,7 +93,7 @@ class CloserGuard(unittest.TestCase):
         self.log = self.work / LOG
         self.calls = self.work / "calls.log"
 
-    def run_closer(self, log):
+    def run_closer(self, log, comment_run=None):
         if log is None:
             self.log.unlink(missing_ok=True)
         else:
@@ -94,6 +106,8 @@ class CloserGuard(unittest.TestCase):
             "GH_REPO": "owner/name",
             "GH_CALLS": str(self.calls),
         }
+        if comment_run is not None:
+            env["GH_COMMENT_RUN"] = str(comment_run)
         proc = subprocess.run(
             ["bash", "-eo", "pipefail", str(self.script)],
             cwd=self.work,
@@ -125,6 +139,67 @@ class CloserGuard(unittest.TestCase):
             "(2026-12-17T21:00:00Z, success)\n"
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(
+            any(call.startswith("issue close 42") for call in calls), calls
+        )
+
+    def test_the_closer_reads_paged_bot_comments_only(self):
+        proc, calls = self.run_closer(
+            "ok codeql.yml's `schedule` last fired 20.0h ago "
+            "(2026-12-17T21:00:00Z, success)\n"
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        api_calls = [call for call in calls if call.startswith("api --paginate ")]
+        self.assertTrue(api_calls, calls)
+        for call in api_calls:
+            self.assertIn('select(.user.login == "github-actions[bot]")', call)
+        self.assertTrue(
+            any(call.startswith("issue close 42") for call in calls), calls
+        )
+
+    def test_a_newer_bot_comment_keeps_the_issue_open(self):
+        proc, calls = self.run_closer(
+            "ok codeql.yml's `schedule` last fired 20.0h ago "
+            "(2026-12-17T21:00:00Z, success)\n",
+            comment_run=124,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse(
+            any(call.startswith("issue close ") for call in calls), calls
+        )
+        self.assertIn("reported on issue #42", proc.stdout)
+
+    def test_a_much_longer_run_id_keeps_the_issue_open(self):
+        proc, calls = self.run_closer(
+            "ok codeql.yml's `schedule` last fired 20.0h ago "
+            "(2026-12-17T21:00:00Z, success)\n",
+            comment_run="100000000000000000000",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse(
+            any(call.startswith("issue close ") for call in calls), calls
+        )
+
+    def test_a_same_length_but_smaller_run_id_still_closes(self):
+        proc, calls = self.run_closer(
+            "ok codeql.yml's `schedule` last fired 20.0h ago "
+            "(2026-12-17T21:00:00Z, success)\n",
+            comment_run=99,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(
+            any(call.startswith("issue close 42") for call in calls), calls
+        )
+
+    def test_a_participant_comment_cannot_steer_the_close(self):
+        # The fake `gh` returns a participant's newer run when the comments call does not
+        # filter `github-actions[bot]`, so a closer that dropped the filter stays open here.
+        proc, calls = self.run_closer(
+            "ok codeql.yml's `schedule` last fired 20.0h ago "
+            "(2026-12-17T21:00:00Z, success)\n"
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("999", " ".join(calls))
         self.assertTrue(
             any(call.startswith("issue close 42") for call in calls), calls
         )

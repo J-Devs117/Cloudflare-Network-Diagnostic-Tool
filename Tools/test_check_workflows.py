@@ -3471,6 +3471,35 @@ class CodeqlCronWatchRule(unittest.TestCase):
         step["run"] = step["run"].replace(check_workflows.ISSUE_LAST_RUN, "", 1)
         self.assert_fails(data, "does not read the newest run")
 
+    def test_a_closer_that_reads_comments_without_paging_fails(self):
+        data = self.shipped()
+        step = self.step(data, self.CLOSER)
+        step["run"] = step["run"].replace(
+            check_workflows.ISSUE_COMMENTS,
+            'comments=$(gh issue view "$1" --json comments --jq \'.comments[].body\')',
+            1,
+        )
+        self.assert_fails(data, "does not page the issue's comments")
+
+    def test_a_closer_that_reads_other_authors_comments_fails(self):
+        data = self.shipped()
+        step = self.step(data, self.CLOSER)
+        step["run"] = step["run"].replace(
+            check_workflows.ISSUE_COMMENTS,
+            'comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq \'.[].body\')',
+            1,
+        )
+        self.assert_fails(data, "reads comments from accounts other than")
+
+    def test_a_closer_that_compares_runs_as_limited_integers_fails(self):
+        data = self.shipped()
+        step = self.step(data, self.CLOSER)
+        step["run"] = step["run"].replace(
+            check_workflows.ISSUE_NEWER_REPORT_LENGTH,
+            check_workflows.ISSUE_NEWER_REPORT,
+        )
+        self.assert_fails(data, "does not compare run ids by length first")
+
 
 class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
     """The pin audit's reporter, whose branch chain still sits in the step.
