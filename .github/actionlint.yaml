@@ -1,0 +1,6 @@
+# actionlint 1.7.12 predates GitHub's `concurrency.queue` key. `Tools/check-workflows.py`
+# validates the key, its values, and the queue/max conflict, so ignore only this exact message.
+paths:
+  .github/workflows/*.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'

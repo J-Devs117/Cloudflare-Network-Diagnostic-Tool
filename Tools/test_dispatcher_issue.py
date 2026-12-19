@@ -82,6 +82,10 @@ class DispatcherIssueRule(unittest.TestCase):
                 str(self.log),
                 "--run-url",
                 URL,
+                "--attempt",
+                "1",
+                "--observed-at",
+                "1700000000",
                 "--drill",
                 drill,
                 "--body",
@@ -123,6 +127,10 @@ class DispatcherIssueRule(unittest.TestCase):
         self.assertNotIn("notice", plan)
         body = self.written(self.body)
         self.assertIn(CLAIM, body)
+        # Only text inside this marker counts as a failure report for the closer.
+        self.assertIn(
+            f"<!-- failure-report: {URL} attempt=1 at=1700000000 -->", body
+        )
         self.assertIn(f"on run {URL} found", body)
         # The line read becomes one bullet, so a body quoting two lines reads as two.
         self.assertIn(f"\n\n- {STALLED}\n\n", body)
@@ -156,8 +164,12 @@ class DispatcherIssueRule(unittest.TestCase):
         self.assertNotIn("notice", plan)
         comment = self.written(self.comment)
         self.assertIn(CLEAR, comment)
+        self.assertNotIn("failure-report", comment)
         self.assertIn("One press of Run workflow leaves one run", comment)
         self.assertIn("Another stop files a new issue.", comment)
+        self.assertIn(
+            f"<!-- resolution: {URL} attempt=1 at=1700000000 -->", comment
+        )
         self.assertEqual(self.written(self.body), "")
         # A run that is not a drill clears a drill's issue even when it closed a real one.
         self.assertNotEqual(self.written(self.cleanup), "")

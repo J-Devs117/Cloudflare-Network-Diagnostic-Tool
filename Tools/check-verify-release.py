@@ -23,10 +23,15 @@ one hole and left three:
   from a row in a list nobody watches.
 
 So this asks, once per published release: is there a run of the verifier, created at or
-after the release was published, that concluded `success`? If there is not, the release is
-reported, and the report says which of the three it is — no run at all, or the conclusions
-of the runs that did arrive — because "never asked" and "asked and failed" need different
-fixes.
+after the release was published, whose two verification jobs both concluded `success`? If
+there is not, the release is reported, and the report says which of the three it is — no
+run at all, or the conclusions of the runs that did arrive — because "never asked" and
+"asked and failed" need different fixes. A workflow's own conclusion is not enough: both
+verification jobs can pass and then a report or reconcile job can fail on an issue-history
+read, leaving the workflow unsuccessful even though the bytes were checked. For a run that
+did not conclude `success`, this reads its jobs and accepts the run only when both
+`VERIFICATION_JOBS` concluded `success`; a failed jobs read fails the audit rather than
+guessing that the bytes were unchecked.
 
 Drafts are skipped: a draft is not served to anyone, and it becomes a published release
 when it is flipped, which is when it starts being judged. Prereleases are judged: their
@@ -39,15 +44,20 @@ release cut before a fix).
 
 The tag is not compared with the run's ref. The verifier is dispatched on the default
 branch on purpose, so a release's verification run carries `refs/heads/main` rather than
-the tag; matching them would report every release this repository verifies itself. The
-only thing that ties a run to a release is time: it must have been created at or after the
-publish. Timestamps are second-precision, so a run created in the same second counts — the
-dispatch happens after the publishing step has finished, so it is still after the publish.
+the tag; matching them would report every release this repository verifies itself. Instead
+the workflow sets `run-name` to `Verify release <tag>`, and the API returns that exact
+value as `display_title`; a run counts only when its display title matches the release
+tag. That binds a run to the release it inspected. It must also have been created at or
+after the publish. Timestamps are second-precision, so a run created in the same second
+counts — the dispatch happens after the publishing step has finished, so it is still after
+the publish.
 
 The list is newest first, and `--max-releases` (ten by default) keeps the audit a handful
-of requests: each release costs one runs read, and a repository with a hundred releases
-would make the audit slow enough to be dropped rather than fixed. Releases past the limit
-are not judged, which the report says rather than leaving the reader to assume they were.
+of requests: each release costs one runs read, plus a jobs read for each non-success run
+newer than the newest successful workflow conclusion, and a repository with a hundred
+releases would make the audit slow enough to be dropped rather than fixed. Releases past
+the limit are not judged, which the report says rather than leaving the reader to assume
+they were.
 
 A read that fails fails the audit. A run that cannot say whether a release was verified has
 not judged it, and exiting zero would claim something it never saw. The retry, the
@@ -82,11 +92,23 @@ RULESET_AUDIT = HERE / "check-ruleset.py"
 # The verifier's file name, which is how its runs are read: the API takes the workflow
 # file rather than a name, so this is also what a rename would have to change here.
 VERIFIER = "verify-release.yml"
+# The two jobs whose conclusions prove the published bytes were checked. A workflow
+# conclusion can be failure or cancelled after both passed, when report or reconcile fails
+# on an issue-history read, so those runs are judged by these job names instead of the
+# workflow's own conclusion. `Tools/check-workflows.py` pins the names in the workflow.
+VERIFICATION_JOBS = (
+    "Verify published assets",
+    "Verify published assets (Windows)",
+)
+RUNNING_STATUSES = ("queued", "in_progress", "waiting", "requested", "pending")
+RUN_TITLE_PREFIX = "Verify release "
 API = "https://api.github.com/repos/{repo}"
 TIMEOUT = 30
 # One page of releases or runs, and how many pages are walked at most. The ceiling is what
 # keeps a repository that keeps answering full pages from looping forever; ten pages is a
-# thousand releases, far past any list this repository is likely to hold.
+# thousand releases, far past any list this repository is likely to hold. A runs list that
+# still holds a full page at the ceiling fails closed: the tag title is filtered here, so a
+# capped answer cannot prove that no run for the tag exists on a page not read.
 PAGE_SIZE = 100
 MAX_PAGES = 10
 # How many published releases are judged unless `--max-releases` says otherwise. Each one
@@ -114,11 +136,13 @@ class Release(NamedTuple):
 
 
 class Run(NamedTuple):
-    """One run of the verifier created after a release was published."""
+    """One run of the verifier for a release's tag created after it was published."""
 
     created: datetime
     conclusion: str
     url: str
+    run_id: str = ""
+    title: str = ""
 
 
 class Verdict(NamedTuple):
@@ -272,14 +296,19 @@ def releases(repo, token=None, read=None):
     return found
 
 
-def runs_after(repo, published, token=None, read=None):
-    """Every run of the verifier the API places at or after `published`.
+def run_title(tag):
+    """The workflow run name that binds a verification to one release tag."""
+    return f"{RUN_TITLE_PREFIX}{tag}"
 
-    The API filters by the run's own `created` time, which is the only thing that ties a
-    run to a release: the verifier is dispatched on the default branch, so its ref is
-    never the tag. The filter is a request, not a promise — the returned runs are compared
-    with the publish time again, so a run the API answered for that belongs to an earlier
-    release is not counted for this one.
+
+def runs_after(repo, published, tag, token=None, read=None):
+    """Every run of the verifier for `tag` placed at or after `published`.
+
+    The verifier is dispatched on the default branch, so its ref is never the tag; its
+    top-level `run-name` carries the exact tag and the API returns it as `display_title`.
+    The API's `created` filter is a request, not a promise — the returned runs are compared
+    with the publish time again, so a run answered for an earlier release is not counted.
+    A run whose display title names another tag is not proof for this release.
     """
     read = read or api
     created = urllib.parse.quote(published.strftime(STAMP), safe="")
@@ -300,6 +329,9 @@ def runs_after(repo, published, token=None, read=None):
         for entry in chunk:
             if not isinstance(entry, dict):
                 continue
+            title = str(entry.get("display_title") or "")
+            if title != run_title(tag):
+                continue
             moment = stamp(entry.get("created_at"))
             if moment is None or moment < published:
                 continue
@@ -309,31 +341,114 @@ def runs_after(repo, published, token=None, read=None):
                     str(entry.get("conclusion") or "")
                     or str(entry.get("status") or "not concluded"),
                     str(entry.get("html_url") or ""),
+                    str(entry.get("id") or ""),
+                    title,
                 )
             )
         if len(chunk) < PAGE_SIZE:
             break
+    else:
+        raise ReadError(
+            f"the API answered with at least {MAX_PAGES * PAGE_SIZE} runs of {VERIFIER} "
+            f"since {published.strftime(STAMP)}, which is the page limit; a run for {tag} "
+            "may be on a page this audit did not read, so no release was judged"
+        )
     return found
 
 
-def judge(release, runs):
+def verification_jobs_passed(repo, run, token=None, read=None):
+    """Whether both verification jobs in `run` concluded `success`.
+
+    Used when the workflow run did not conclude `success`: report or reconcile can fail on
+    an issue-history read after both verification jobs passed. A missing job list, a missing
+    job name, a non-success conclusion or a failed read is never read as verified. A read
+    failure raises `ReadError` so the audit fails closed instead of guessing.
+    """
+    read = read or api
+    if not run.run_id:
+        raise ReadError(
+            f"run {run.url or 'after the publish'} has no id, so its verification jobs "
+            "cannot be read and no release was judged"
+        )
+    answer = read(
+        repo,
+        f"/actions/runs/{run.run_id}/jobs?per_page={PAGE_SIZE}&filter=latest&page=1",
+        token,
+    )
+    jobs = answer.get("jobs") if isinstance(answer, dict) else None
+    if not isinstance(jobs, list):
+        raise ReadError(
+            f"the API answered for run {run.url or run.run_id}'s jobs with no jobs "
+            "list, so no release was judged"
+        )
+    conclusions = {}
+    for job in jobs:
+        if not isinstance(job, dict):
+            continue
+        name = str(job.get("name") or "")
+        if name in VERIFICATION_JOBS:
+            conclusions[name] = str(job.get("conclusion") or "") or str(
+                job.get("status") or "not concluded"
+            )
+    return all(conclusions.get(name) == "success" for name in VERIFICATION_JOBS)
+
+
+def verified_runs(repo, runs, token=None, read=None):
+    """The run URLs whose verification jobs both concluded success.
+
+    A run whose workflow concluded `success` needs no jobs request. For the rest, a run
+    older than the newest successful workflow conclusion cannot replace it; remaining
+    non-success runs are read newest first and the newest one with both verification jobs
+    green is enough. A jobs read that fails for a candidate does not discard a successful
+    workflow conclusion already in `passed`; without one, no proof is available and the
+    read error propagates so the audit fails closed.
+    """
+    passed = {run.url for run in runs if run.conclusion == "success"}
+    newest = max((run.created for run in runs if run.url in passed), default=None)
+    candidates = [
+        run
+        for run in runs
+        if run.url not in passed
+        and run.conclusion not in RUNNING_STATUSES
+        and (newest is None or run.created > newest)
+    ]
+    error = None
+    for run in sorted(candidates, key=lambda item: item.created, reverse=True):
+        try:
+            if verification_jobs_passed(repo, run, token, read):
+                passed.add(run.url)
+                break
+        except ReadError as exc:
+            if passed:
+                break
+            error = exc
+    if not passed and error is not None:
+        raise error
+    return passed
+
+
+def judge(release, runs, verified=None):
     """The run that verified `release`, or `None` when no run after the publish passed.
 
     A red run does not count, but it is kept: the report names the conclusions, so a
-    release whose verifier failed reads differently from one that was never asked.
+    release whose verifier failed reads differently from one that was never asked. A run
+    whose workflow conclusion is not `success` counts when `verified` holds its URL,
+    which `verified_runs` obtains from both verification jobs' own conclusions.
     """
+    if verified is None:
+        verified = {run.url for run in runs if run.conclusion == "success"}
     winner = None
     for run in runs:
-        if run.conclusion == "success":
-            # The newest success is the one to name: a release verified twice (a re-run
-            # after a fixed check) should point at the run that stands.
+        if run.url in verified:
+            # The newest verified run is the one to name: a release verified twice (a
+            # re-run after a fixed check) should point at the run that stands.
             if winner is None or run.created >= winner.created:
                 winner = run
     return Verdict(release, tuple(runs), winner)
 
 
 def audit(repo, token=None, max_releases=DEFAULT_MAX_RELEASES, read=None):
-    """(verdicts, problems); a read that fails leaves the rest empty.
+    """(verdicts, problems); a failed release read leaves the other verdicts intact.
 
     The reader is a parameter so the self-test can hand it an answer without the network,
     and so the same function can judge a repository other than this one.
@@ -345,20 +460,25 @@ def audit(repo, token=None, max_releases=DEFAULT_MAX_RELEASES, read=None):
     read = read or api
     try:
         found = releases(repo, token, read)[:max_releases]
-        verdicts = []
-        for release in found:
-            verdicts.append(
-                judge(release, runs_after(repo, release.published, token, read))
-            )
     except ReadError as error:
         return [], [str(error)]
-    return verdicts, []
+    verdicts = []
+    problems = []
+    for release in found:
+        try:
+            runs = runs_after(repo, release.published, release.tag, token, read)
+            verdicts.append(
+                judge(release, runs, verified_runs(repo, runs, token, read))
+            )
+        except ReadError as error:
+            problems.append(str(error))
+    return verdicts, problems
 
 
 def summary_of(verdict):
     """The runs that came after the publish, as one phrase for a report line."""
     if not verdict.runs:
-        return "no run of the verifier was created after the publish"
+        return "no run of the verifier for this tag was created after the publish"
     listed = ", ".join(
         f"{run.conclusion} at {run.created.strftime(STAMP)}" for run in verdict.runs
     )
@@ -377,44 +497,52 @@ def report(repo, verdicts, problems):
     workflow's issue carries; the passes and the summary go to stdout, so a green run
     still names the releases it judged rather than only saying nothing failed.
     """
-    for problem in problems:
-        print(f"FAIL: {problem}", file=sys.stderr)
-    if problems:
-        return 1
-
     verified = 0
     unverified = []
     for verdict in verdicts:
         release = verdict.release
         if verdict.winner is not None:
             verified += 1
-            print(
-                f"ok release {release.tag}: {VERIFIER} concluded success on "
-                f"{verdict.winner.url or 'its run'} "
-                f"({verdict.winner.created.strftime(STAMP)}, after the publish at "
-                f"{release.published.strftime(STAMP)})"
-            )
+            if verdict.winner.conclusion == "success":
+                line = (
+                    f"ok release {release.tag}: {VERIFIER} concluded success on "
+                    f"{verdict.winner.url or 'its run'} "
+                    f"({verdict.winner.created.strftime(STAMP)}, after the publish at "
+                    f"{release.published.strftime(STAMP)})"
+                )
+            else:
+                line = (
+                    f"ok release {release.tag}: both {VERIFIER} verification jobs "
+                    f"concluded success on {verdict.winner.url or 'its run'} "
+                    f"(workflow concluded {verdict.winner.conclusion}; "
+                    f"{verdict.winner.created.strftime(STAMP)}, after the publish at "
+                    f"{release.published.strftime(STAMP)})"
+                )
+            print(line)
         else:
             unverified.append(release.tag)
             print(
                 f"FAIL: release {release.tag} (published "
-                f"{release.published.strftime(STAMP)}) has no green {VERIFIER} run "
+                f"{release.published.strftime(STAMP)}) has no green verification run "
                 f"created after it: {summary_of(verdict)}; the bytes GitHub serves for "
                 f"this tag were never checked — run `{dispatch_hint(release.tag)}` and "
                 f"let the next audit confirm it ({release.url or 'no release url'})",
                 file=sys.stderr,
             )
+    for problem in problems:
+        print(f"FAIL: {problem}", file=sys.stderr)
     if unverified:
         print(
             f"{len(unverified)} of {len(verdicts)} published release(s) in {repo} have no "
-            f"green {VERIFIER} run created after their publish: "
+            f"green verification run created after their publish: "
             f"{', '.join(unverified)}",
             file=sys.stderr,
         )
+    if problems or unverified:
         return 1
     print(
         f"ok {len(verdicts)} published release(s) in {repo}: each has a green "
-        f"{VERIFIER} run created after its publish"
+        "verification run created after its publish"
     )
     return 0
 

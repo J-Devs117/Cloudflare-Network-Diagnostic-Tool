@@ -417,11 +417,14 @@ jobs:
           echo "${RUNNER_TEMP}/shellcheck-v${SHELLCHECK_VERSION}" >> "${GITHUB_PATH}"
 
       # Runs the pinned binary against the whole tree, with the shellcheck above on
-      # `PATH` so every `run:` block is linted too.
+      # `PATH` so every `run:` block is linted too. actionlint 1.7.12 predates GitHub's
+      # `concurrency.queue` key (`single`/`max`); `Tools/check-workflows.py` validates that
+      # key, its values and the queue/max conflict, so only this exact unsupported-key
+      # message is ignored.
       - name: Lint GitHub Actions workflows
         run: |
           actionlint --version
-          actionlint
+          actionlint -ignore 'unexpected key "queue" for "concurrency" section'
 
       - name: Lint shell scripts
         run: |
