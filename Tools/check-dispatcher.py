@@ -34,7 +34,7 @@ the reason `Tools/check-audit-runs.py` gives: an outage in the API that reports 
 dispatcher that stopped.
 
 The report is a line, not a failure. `stalled: ` is what the issue step in
-`.github/workflows/dispatcher-watch.yml` greps, so a finding reaches a reader as one
+`.github/workflows/main-health-audit.yml` greps, so a finding reaches a reader as one
 issue rather than as a red row in a list nobody watches, and `state: complete` or
 `state: incomplete` is what tells that step whether silence on this run is a clear: only a
 run that answered may close the issue a fault filed.
@@ -56,7 +56,7 @@ from pathlib import Path
 
 # The repository the Worker dispatches into. Named rather than read from the context,
 # because the same default is what a reader runs by hand.
-DEFAULT_REPO = "hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0"
+DEFAULT_REPO = "hyrated117/Cloudflare-Network-Diagnostic-Tool"
 # The workflow the timer starts, and the branch it starts it on: both are what the Worker
 # sends, and a dispatch on another ref proves nothing about this one.
 WORKFLOW = "main-health-audit.yml"

@@ -302,6 +302,15 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- `Tools/check-dispatcher.py` now defaults to
+  `hyrated117/Cloudflare-Network-Diagnostic-Tool` and names
+  `.github/workflows/main-health-audit.yml` in its docstring.
+  `Tools/test_check_dispatcher.py` checks both against the Worker and the tree.
+- Every audit workflow's issue lookup now matches the Actions bot login `gh issue list
+  --json author` returns, `app/github-actions`, as well as REST's `github-actions[bot]`.
+  Matching only the REST form made every scheduled run miss the open issue and file a new
+  copy. The shared `ISSUE_LOOKUP` accepts both and still excludes participant logins;
+  `Tools/test_check_workflows.py` pins the two logins.
 - `Tools/check-pr-runs.py` now reads each stalled pull request's merge state and names
   merge conflicts with `main` as the fault to fix first: GitHub does not start
   `pull_request` workflows while a branch has conflicts, so the finding says to merge
