@@ -600,13 +600,20 @@ if (marker && release) {
             stderr=subprocess.PIPE,
             env=blocked_env,
         )
-        process.stdin.write(doh(1, closed) + doh(3, closed) + ping)
-        process.stdin.close()
+        process.stdin.write(doh(1, closed))
+        process.stdin.flush()
         try:
             deadline = time.monotonic() + 10
-            while not marker.exists() and process.poll() is None and time.monotonic() < deadline:
+            while not marker.exists() and time.monotonic() < deadline:
                 time.sleep(0.02)
             expect(marker.exists(), "node debug helper starts and blocks its write", "marker missing")
+            # Stdin stays open until the helper is blocked, so the server cannot exit at
+            # EOF while the helper is still starting. Then send the second failure, ping
+            # and EOF: the second debug line must be dropped while the first is pending.
+            if process.poll() is None:
+                process.stdin.write(doh(3, closed) + ping)
+                process.stdin.flush()
+            process.stdin.close()
             try:
                 code = process.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -633,11 +640,6 @@ if (marker && release) {
                 "node answers ping while the debug helper is blocked",
                 stdout[:300],
             )
-            expect(
-                marker.read_text(encoding="utf-8").splitlines() == ["blocked"],
-                "node drops a debug line while the previous write is pending",
-                marker.read_text(encoding="utf-8")[:100],
-            )
         finally:
             release.touch()
             stderr = process.stderr.read().decode("utf-8")
@@ -647,6 +649,12 @@ if (marker && release) {
             if process.poll() is None:
                 process.kill()
                 process.wait(timeout=5)
+        marker_lines = marker.read_text(encoding="utf-8").splitlines() if marker.exists() else []
+        expect(
+            marker_lines == ["blocked"],
+            "node drops a debug line while the previous write is pending",
+            str(marker_lines)[:100],
+        )
 
     # 5. On macOS `select` can report a full pipe writable while a write would still
     # block. Make it say so here and require the immediate write to return, with the
