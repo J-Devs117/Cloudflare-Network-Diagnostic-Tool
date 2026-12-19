@@ -11480,11 +11480,19 @@ class DispatcherIssueRule(unittest.TestCase):
     def test_a_worker_that_drops_the_dispatcher_marker_fails(self):
         worker = self.repo(check_workflows.DISPATCHER_WORKER).replace(
             check_workflows.DISPATCHER_WORKER_BODY,
-            "body: JSON.stringify({ ref: REF }),",
+            'inputs: { dispatched_by: "main-health-dispatch" }',
         )
         problems = self.failures(self.shipped(), worker=worker)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("inputs.dispatched_by", problems[0])
+
+    def test_a_worker_that_does_not_sign_the_heartbeat_fails(self):
+        worker = self.repo(check_workflows.DISPATCHER_WORKER).replace(
+            check_workflows.DISPATCHER_WORKER_SIGN, 'crypto.subtle.verify("HMAC"'
+        )
+        problems = self.failures(self.shipped(), worker=worker)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not sign its dispatch heartbeat with HMAC", problems[0])
 
     def test_a_workflow_without_the_dispatched_by_input_fails(self):
         data = self.shipped()
@@ -11492,6 +11500,13 @@ class DispatcherIssueRule(unittest.TestCase):
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("declares no 'dispatched_by' input", problems[0])
+
+    def test_a_workflow_without_the_worker_proof_input_fails(self):
+        data = self.shipped()
+        del data["on"]["workflow_dispatch"]["inputs"]["worker_proof"]
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("declares no 'worker_proof' input", problems[0])
 
     def test_a_dispatched_by_input_that_is_not_a_string_fails(self):
         data = self.shipped()
@@ -11524,13 +11539,36 @@ class DispatcherIssueRule(unittest.TestCase):
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("does not pin the Worker run-name", problems[0])
 
-    def test_a_checker_that_ignores_display_title_fails(self):
+    def test_a_checker_that_ignores_signed_worker_runs_fails(self):
         checker = self.repo(check_workflows.DISPATCHER_CHECKER).replace(
-            check_workflows.DISPATCHER_CHECKER_FILTER, "True"
+            check_workflows.DISPATCHER_CHECKER_FILTER,
+            "runs = list(all_runs)",
         )
         problems = self.failures(self.shipped(), checker=checker)
         self.assertEqual(len(problems), 1, problems)
-        self.assertIn("does not select runs by the Worker title", problems[0])
+        self.assertIn("does not filter runs with from_worker(run, secret)", problems[0])
+
+    def test_a_checker_without_the_heartbeat_secret_fails(self):
+        checker = self.repo(check_workflows.DISPATCHER_CHECKER).replace(
+            check_workflows.DISPATCHER_CHECKER_SECRET,
+            'HEARTBEAT_SECRET_ENV = "OTHER_SECRET"',
+        )
+        problems = self.failures(self.shipped(), checker=checker)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not read WORKER_HEARTBEAT_SECRET", problems[0])
+
+    def test_a_reader_without_the_heartbeat_secret_fails(self):
+        data = self.shipped()
+        reader = next(
+            step
+            for job in data["jobs"].values()
+            for step in job.get("steps") or []
+            if "Tools/check-dispatcher.py" in str(step.get("run") or "")
+        )
+        del reader["env"][check_workflows.DISPATCHER_HEARTBEAT_SECRET]
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not receive WORKER_HEARTBEAT_SECRET", problems[0])
 
     def test_a_missing_checker_self_test_fails(self):
         problems = self.failures(self.shipped(), checker_test="")

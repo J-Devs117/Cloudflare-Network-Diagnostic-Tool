@@ -88,6 +88,19 @@ class AgreementTest(unittest.TestCase):
     def test_a_name_in_the_code_and_the_readme_agrees(self):
         self.assertEqual(checker.check(CODE, README), [])
 
+    def test_a_second_binding_and_its_readme_name_pass(self):
+        second = "WORKER_HEARTBEAT_SECRET"
+        code = CODE.replace(
+            "  const token = env." + BINDING_NAME + ";",
+            "  const token = env." + BINDING_NAME + ";\n"
+            "  const key = env." + second + ";",
+        )
+        readme = README.replace(
+            "stored as the secret `" + BINDING_NAME + "`.",
+            "stored as the secrets `" + BINDING_NAME + "` and `" + second + "`.",
+        )
+        self.assertEqual(checker.check(code, readme), [])
+
     def test_one_stale_name_in_the_prose_is_a_finding_at_its_line(self):
         stale = README.replace(BINDING_NAME, STALE_NAME, 1)
         findings = checker.check(CODE, stale)

@@ -30,7 +30,7 @@
 # from `Tools/check-dispatcher.py`:
 #
 #     action: file    file or refresh the issue from `--body`: a dispatch is past the bound
-#     action: close   close the issue with `--comment`: a marked Worker dispatch is inside
+#     action: close   close the issue with `--comment`: a signed Worker dispatch is inside
 #                     the bound and the audit passed, so the timer is running again
 #     action: keep    close nothing. A failed audit never clears one, an answer that could
 #                     not be read is not a clear either, and a step that never ran leaves no
@@ -157,12 +157,13 @@ if [ -n "$stalled" ]; then
         printf 'The main health audit on run %s found that the Cloudflare Worker in `infra/main-health-dispatch/` has stopped starting this workflow inside the bound it gives it. The timer lives outside this repository, so the record of why it stopped is in that Worker, not here.\n\n' "$run_url"
         printf '%s\n\n' "$list"
         # shellcheck disable=SC2016 # prose again: `main` here is the branch, not a command
-        printf '`infra/main-health-dispatch/README.md` names the token, the two ways to set it, and the logs a failed cron writes. This workflow keeps its own cron as the fallback, so `main` is still judged: what stopped is the quarter-hour timer. Only runs the Worker marked with its dispatch input and run-name count here, so a hand dispatch of this workflow cannot clear this issue, and a single marked dispatch inside the bound is a clear. A later run that finds the timer starting this workflow again closes this issue.\n'
+        # shellcheck disable=SC2016 # prose again: `main` here is the branch, not a command
+        printf '`infra/main-health-dispatch/README.md` names the token, the two ways to set it, and the logs a failed cron writes. Before you write the secret, check the failing log line in Workers Logs to confirm the binding the live Worker reads, especially after a rename or rollback. This workflow keeps its own cron as the fallback, so `main` is still judged: what stopped is the quarter-hour timer. Only runs the Worker signed with its dispatch proof count here, so a hand dispatch of this workflow cannot clear this issue, and a single signed dispatch inside the bound is a clear. A later run that finds the timer starting this workflow again closes this issue.\n'
     } > "$body_out"
 elif [ "$state" = 'complete' ]; then
     if [ "$job_status" = 'success' ]; then
         action=close
-        printf 'The main health audit on run %s found a Worker dispatch inside the bound, so the timer is starting this workflow again. A hand dispatch leaves no marker and counts as nothing. Another stop files a new issue.\n' "$run_url" > "$comment_out"
+        printf 'The main health audit on run %s found a signed Worker dispatch inside the bound, so the timer is starting this workflow again. A hand dispatch leaves no valid signature and counts as nothing. Another stop files a new issue.\n' "$run_url" > "$comment_out"
     else
         action=keep
         notice='the audit itself did not pass, so this run does not clear the dispatcher issue: a failed run may report a stopped timer, but only a passing run closes one'

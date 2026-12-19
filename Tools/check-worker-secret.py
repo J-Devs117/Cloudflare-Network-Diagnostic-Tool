@@ -28,8 +28,10 @@ least one of them must name it. A placeholder for another token, like `API_TOKEN
 Part G, sits in a paragraph that names no Worker there and is left alone.
 
 The code is read as text rather than through a parser. No parser of JavaScript is in the
-suite's packages, and the three facts this needs — one binding, one thrown message, one
-name — are each a single pattern.
+suite's packages, and the facts this needs — the bindings, the primary thrown message,
+the names — are each a single pattern. The first binding is the token whose thrown line
+the README quotes; every other binding the code reads must also be named in the README,
+and no README line may name a credential the code does not read.
 
     python3 Tools/check-worker-secret.py
 
@@ -60,8 +62,9 @@ DOCS = (
         ROOT / "docs" / "Workers-Builds.artifact.md",
     ),
 )
-# The binding the Worker reads: `env.NAME`. Only the first is taken, since one Worker
-# here has one secret to set.
+# The bindings the Worker reads: `env.NAME`. The first is the token whose thrown line the
+# README quotes; later bindings are additional secrets the Worker needs, and every
+# credential name the README or a runbook paragraph gives must be one of them.
 BINDING = re.compile(r"\benv\.([A-Za-z_$][\w$]*)")
 # The message a `throw new Error` is given, quoted either way or as a template. The
 # message is what a cron's log row carries, so it is the sentence the README quotes.
@@ -86,10 +89,20 @@ COMMAND = re.compile(r"^\s*(?:npx\s+)?wrangler\b")
 PROPERTY = re.compile(r"env\.[A-Za-z_$][\w$]*")
 
 
+def binding_names(code_text):
+    """Every distinct name the code reads from `env`, in first-seen order."""
+    names = []
+    for found in BINDING.finditer(code_text):
+        name = found.group(1)
+        if name not in names:
+            names.append(name)
+    return names
+
+
 def binding_name(code_text):
-    """The name the code reads from `env`; None when it reads none."""
-    found = BINDING.search(code_text)
-    return found.group(1) if found else None
+    """The first name the code reads from `env`; None when it reads none."""
+    names = binding_names(code_text)
+    return names[0] if names else None
 
 
 def error_line(code_text, binding):
@@ -185,15 +198,16 @@ def stale_quotes(quotes, clause):
     return stale
 
 
-def readme_line_findings(index, line, binding, clause, tail):
+def readme_line_findings(index, line, bindings, clause, tail):
     """Findings for one README line, plus whether it quotes the error line."""
+    primary = bindings[0]
     observed = names_on(line) | put_names(line)
-    wrong = sorted(name for name in observed if name != binding)
-    quotes = error_quotes(line, binding, tail)
+    wrong = sorted(name for name in observed if name not in bindings)
+    quotes = error_quotes(line, primary, tail)
     if wrong:
         return [
             f"{README_NAME}:{index} names the secret {', '.join(wrong)}, but "
-            f"{CODE_NAME} reads {binding}"
+            f"{CODE_NAME} reads {primary}"
         ], bool(quotes)
     stale = stale_quotes(quotes, clause)
     if stale:
@@ -212,14 +226,14 @@ def readme_line_findings(index, line, binding, clause, tail):
     return [], bool(quotes)
 
 
-def readme_findings(readme_text, binding, clause, tail):
+def readme_findings(readme_text, bindings, clause, tail):
     """Every finding in the README, in line order."""
     findings = []
     quoted_error = False
     numbered = list(enumerate(readme_text.splitlines(), 1))
     for index, line in logical_lines(numbered):
         line_findings, quotes_error = readme_line_findings(
-            index, line, binding, clause, tail
+            index, line, bindings, clause, tail
         )
         findings.extend(line_findings)
         if quotes_error:
@@ -236,27 +250,29 @@ def readme_findings(readme_text, binding, clause, tail):
     return findings
 
 
-def doc_line_findings(doc_name, index, line, binding):
-    """Findings for one runbook line, its binding and its stale name."""
+def doc_line_findings(doc_name, index, line, bindings):
+    """Findings for one runbook line, its allowed bindings and its stale name."""
+    primary = bindings[0]
     observed = names_on(line) | put_names(line)
-    wrong = sorted(name for name in observed if name != binding)
+    wrong = sorted(name for name in observed if name not in bindings)
     findings = []
     if wrong:
         findings.append(
             f"{doc_name}:{index} names the secret {', '.join(wrong)}, but "
-            f"{CODE_NAME} reads {binding}"
+            f"{CODE_NAME} reads {primary}"
         )
-    return findings, binding in observed, bool(wrong)
+    return findings, primary in observed, bool(wrong)
 
 
-def doc_paragraph_findings(doc_name, lines, binding):
+def doc_paragraph_findings(doc_name, lines, bindings):
     """Line findings in one Worker paragraph, and whether it names or drifts."""
+    primary = bindings[0]
     findings = []
     named = False
     stale = False
     for index, line in logical_lines(lines):
         line_findings, names_binding, names_stale = doc_line_findings(
-            doc_name, index, line, binding
+            doc_name, index, line, bindings
         )
         findings.extend(line_findings)
         if names_binding:
@@ -266,8 +282,9 @@ def doc_paragraph_findings(doc_name, lines, binding):
     return findings, named, stale
 
 
-def doc_findings(doc_name, doc_text, binding):
+def doc_findings(doc_name, doc_text, bindings):
     """Every finding in one runbook note."""
+    primary = bindings[0]
     findings = []
     named = False
     stale = False
@@ -275,7 +292,7 @@ def doc_findings(doc_name, doc_text, binding):
         if not any(WORKER in line for _, line in lines):
             continue
         paragraph_findings, paragraph_named, paragraph_stale = (
-            doc_paragraph_findings(doc_name, lines, binding)
+            doc_paragraph_findings(doc_name, lines, bindings)
         )
         findings.extend(paragraph_findings)
         if paragraph_named:
@@ -286,7 +303,7 @@ def doc_findings(doc_name, doc_text, binding):
     # name at all cannot say whether it followed a rename.
     if not named and not stale:
         findings.append(
-            f"{doc_name} names no {binding} in a paragraph naming {WORKER}: the "
+            f"{doc_name} names no {primary} in a paragraph naming {WORKER}: the "
             f"note must give the name {CODE_NAME} reads"
         )
     return findings
@@ -294,14 +311,15 @@ def doc_findings(doc_name, doc_text, binding):
 
 def check(code_text, readme_text, docs=()):
     """Every finding for one Worker, its README and its runbook notes, one line each."""
-    binding = binding_name(code_text)
-    if binding is None:
+    bindings = binding_names(code_text)
+    if not bindings:
         # With no binding there is no name a README copy could agree with, so every copy
         # would be reported as a second finding about the one fault.
         return [
             f"{CODE_NAME} reads no env.<name>: nothing says which secret the Worker "
             "expects, so no copy in the README can be checked against it"
         ]
+    binding = bindings[0]
     message = error_line(code_text, binding)
     if message is None:
         return [
@@ -312,9 +330,9 @@ def check(code_text, readme_text, docs=()):
     # within it are what a line quoting that sentence carries too.
     clause = message.split(":", 1)[0].strip()
     tail = clause[len(binding):].strip() if clause.startswith(binding) else ""
-    findings = readme_findings(readme_text, binding, clause, tail)
+    findings = readme_findings(readme_text, bindings, clause, tail)
     for doc_name, doc_text in docs:
-        findings.extend(doc_findings(doc_name, doc_text, binding))
+        findings.extend(doc_findings(doc_name, doc_text, bindings))
     return findings
 
 

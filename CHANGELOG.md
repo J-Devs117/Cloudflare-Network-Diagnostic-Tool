@@ -312,19 +312,23 @@ entries have been removed. The first version in this repository is `1.0.0`.
 - `Tools/check-dispatcher.py` no longer reads a hand dispatch as the Cloudflare Worker
   starting the audit. A press of **Run workflow** and a drill create the same
   `workflow_dispatch` event the Worker's dispatch creates, and GitHub records no account on
-  it, so the runs alone cannot say who asked. The Worker now sends the input
-  `dispatched_by: main-health-dispatch`, the workflow's `run-name` appends
-  `[main-health-dispatch]` only for that value, and the checker counts only runs whose
-  `display_title` carries the marker. A hand press or drill never counts, however many
-  times it is pressed; one marked dispatch inside the bound is a clear, because it says
-  the Worker is asking for runs again. Before any marked run exists, a recent unmarked
-  dispatch leaves the timer unknown with `state: incomplete`, so the issue step keeps an
-  open finding and files nothing. On 2026-12-12 a drill's hand dispatch, two minutes old,
-  closed the real finding #399 that was 44.6h old, with "the timer is starting this
-  workflow again"; that finding is reopened. `Tools/test_check_dispatcher.py` pins the
-  marked and unmarked answers, and `Tools/test_dispatcher_issue.py` pins that an unknown
-  answer closes nothing. `infra/main-health-dispatch/README.md` states the
-  marked-dispatcher rule.
+  it, so the runs alone cannot say who asked. The Worker now signs a heartbeat with
+  HMAC-SHA256 using a shared `WORKER_HEARTBEAT_SECRET` and sends it as `worker_proof`
+  beside `dispatched_by: main-health-dispatch`; the workflow's `run-name` appends
+  `[main-health-dispatch] <proof>`, and the checker verifies the signature and that the
+  signed time is within five minutes of the run's creation. A hand press or drill leaves
+  no valid signature and never counts, however many times it is pressed, and an old proof
+  cannot be replayed on a newer run; one signed dispatch inside the bound is a clear,
+  because it proves the Worker is asking for runs again. Before any signed run exists, a
+  recent unverified dispatch leaves the timer unknown with `state: incomplete`, so the
+  issue step keeps an open finding and files nothing. On 2026-12-12 a drill's hand
+  dispatch, two minutes old, closed the real finding #399 that was 44.6h old, with "the
+  timer is starting this workflow again"; that finding is reopened.
+  `Tools/test_check_dispatcher.py` pins the signed, tampered, replayed and unverified
+  answers, and `Tools/test_dispatcher_issue.py` pins that an unknown answer closes nothing.
+  `Tools/check-worker-secret.py` now accepts every binding the Worker reads and still
+  rejects a README name the code does not read. `infra/main-health-dispatch/README.md`
+  states the signed-heartbeat rule and both secrets.
 
 ## [1.0.2] - 2026-12-10
 

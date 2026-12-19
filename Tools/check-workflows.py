@@ -746,26 +746,34 @@ DISPATCHER_ISSUE_INPUT = "simulate_dispatcher"
 # `gh issue close` takes no body file, so the step reads them back with `cat`, and a flag
 # dropped here names a file nothing wrote.
 DISPATCHER_ISSUE_OUTPUTS = ("--body", "--comment", "--cleanup")
-# The Cloudflare Worker that holds the timer, and the marker that attributes its dispatch
-# runs. GitHub records no account on a workflow_dispatch run, so a maintainer press and the
-# Worker's dispatch look alike in the event; the Worker sends an input, the workflow's
-# run-name puts it in `display_title`, and the checker counts only runs whose title carries
-# it. Every piece is pinned so a hand dispatch cannot count as the timer again.
+# The Cloudflare Worker that holds the timer, and the signed marker that proves its
+# dispatches. GitHub records no account on a workflow_dispatch run, so a maintainer press
+# and the Worker's dispatch look alike in the event; the Worker signs a heartbeat with a
+# shared secret and sends it as `worker_proof`, the workflow's run-name puts the marker and
+# proof in `display_title`, and the checker verifies the HMAC and the signed time before it
+# counts a run. Every piece is pinned so a hand dispatch cannot count as the timer again.
 DISPATCHER_WORKER = "infra/main-health-dispatch/src/index.js"
 DISPATCHER_WORKER_BODY = (
-    'body: JSON.stringify({ ref: REF, inputs: { dispatched_by: "main-health-dispatch" } }),'
+    'inputs: { dispatched_by: "main-health-dispatch", worker_proof: proof }'
 )
+DISPATCHER_WORKER_SIGN = 'crypto.subtle.sign("HMAC"'
 DISPATCHER_CHECKER = "Tools/check-dispatcher.py"
 DISPATCHER_CHECKER_TEST = "Tools/test_check_dispatcher.py"
 DISPATCHER_ATTRIBUTION_INPUT = "dispatched_by"
 DISPATCHER_ATTRIBUTION_VALUE = "main-health-dispatch"
+DISPATCHER_PROOF_INPUT = "worker_proof"
+DISPATCHER_HEARTBEAT_SECRET = "WORKER_HEARTBEAT_SECRET"
+DISPATCHER_HEARTBEAT_VALUE = "${{ secrets.WORKER_HEARTBEAT_SECRET }}"
 DISPATCHER_RUN_TITLE = "Main health [main-health-dispatch]"
 DISPATCHER_RUN_NAME = (
     "Main health${{ inputs.dispatched_by == 'main-health-dispatch' && "
-    "' [main-health-dispatch]' || '' }}"
+    "inputs.worker_proof != '' && ' [main-health-dispatch] ' || '' }}"
+    "${{ inputs.dispatched_by == 'main-health-dispatch' && "
+    "inputs.worker_proof != '' && inputs.worker_proof || '' }}"
 )
 DISPATCHER_CHECKER_TITLE = f'WORKER_TITLE = "{DISPATCHER_RUN_TITLE}"'
-DISPATCHER_CHECKER_FILTER = 'run.get("display_title") == WORKER_TITLE'
+DISPATCHER_CHECKER_FILTER = "runs = [run for run in all_runs if from_worker(run, secret)]"
+DISPATCHER_CHECKER_SECRET = f'HEARTBEAT_SECRET_ENV = "{DISPATCHER_HEARTBEAT_SECRET}"'
 DISPATCHER_JOB_STATUS_ENV = "JOB_STATUS"
 DISPATCHER_JOB_STATUS_VALUE = "${{ job.status }}"
 DISPATCHER_JOB_STATUS = r'--job-status\s+(?:"\$JOB_STATUS"|\$JOB_STATUS)(?=$|[\s|;&<>()])'
@@ -4992,12 +5000,14 @@ def check_dispatcher_issue(label, data, sources=None):
     timer is found: a guard on `success()` skips the read, leaves the drill with no log to
     stage, and files nothing.
 
-    A hand dispatch creates the same `workflow_dispatch` event as the Worker's cron, and
-    GitHub records no account on it, so attribution is pinned on all three sides: the
-    Worker sends `inputs.dispatched_by = main-health-dispatch`, the workflow declares that
-    input and puts the marker in its `run-name`, and `Tools/check-dispatcher.py` counts
-    only runs whose `display_title` carries the marker. A maintainer press leaves the
-    marker empty, so no number of presses can clear a stop.
+    A hand dispatch creates the same `workflow_dispatch` event as the Worker's cron, so
+    attribution is pinned on all sides: the Worker signs a heartbeat with the shared
+    `WORKER_HEARTBEAT_SECRET` and sends `inputs.dispatched_by = main-health-dispatch` and
+    `inputs.worker_proof`, the workflow declares both inputs and puts the marker and proof
+    in its `run-name`, the checker step receives the same secret, and
+    `Tools/check-dispatcher.py` counts only runs whose `display_title` carries a proof that
+    verifies. A maintainer press leaves the inputs empty, or carries a proof the shared
+    secret does not verify, so no number of presses can clear a stop.
 
     A failed audit may file the stopped timer, but it may not close the issue: the script
     is handed `job.status` and turns a clear into `keep` unless the audit passed. The close
@@ -5198,30 +5208,38 @@ def check_dispatcher_issue(label, data, sources=None):
     events = spec_now if isinstance(spec_now, dict) else None
     dispatch = events.get("workflow_dispatch") if isinstance(events, dict) else None
     declared_inputs = dispatch.get("inputs") if isinstance(dispatch, dict) else None
-    declared = (
-        declared_inputs.get(DISPATCHER_ATTRIBUTION_INPUT)
-        if isinstance(declared_inputs, dict)
-        else None
-    )
-    if not isinstance(declared, dict):
-        fail(
-            f"{label}: workflow_dispatch declares no {DISPATCHER_ATTRIBUTION_INPUT!r} "
-            "input, so the Worker cannot mark its dispatch runs and a hand press cannot "
-            "be told apart from the timer"
+    for input_name, purpose in (
+        (
+            DISPATCHER_ATTRIBUTION_INPUT,
+            "so the Worker cannot mark its dispatch runs and a hand press cannot be told apart from the timer",
+        ),
+        (
+            DISPATCHER_PROOF_INPUT,
+            "so the Worker cannot send its signed heartbeat and a hand press cannot be told apart from the timer",
+        ),
+    ):
+        declared = (
+            declared_inputs.get(input_name)
+            if isinstance(declared_inputs, dict)
+            else None
         )
-    else:
-        if str(declared.get("type") or "") != "string":
+        if not isinstance(declared, dict):
             fail(
-                f"{label}: the {DISPATCHER_ATTRIBUTION_INPUT!r} input is "
-                f"{declared.get('type')!r}, not 'string', so the Worker's marker cannot be "
-                "sent through the dispatch input"
+                f"{label}: workflow_dispatch declares no {input_name!r} input, {purpose}"
             )
-        if declared.get("default") != "":
-            fail(
-                f"{label}: the {DISPATCHER_ATTRIBUTION_INPUT!r} input defaults to "
-                f"{declared.get('default')!r} instead of an empty string, so a hand "
-                "dispatch could carry the Worker's marker without the Worker sending it"
-            )
+        else:
+            if str(declared.get("type") or "") != "string":
+                fail(
+                    f"{label}: the {input_name!r} input is "
+                    f"{declared.get('type')!r}, not 'string', so the Worker's value cannot be "
+                    "sent through the dispatch input"
+                )
+            if declared.get("default") != "":
+                fail(
+                    f"{label}: the {input_name!r} input defaults to "
+                    f"{declared.get('default')!r} instead of an empty string, so a hand "
+                    "dispatch could carry the Worker's value without the Worker sending it"
+                )
     worker = body_source(DISPATCHER_WORKER, sources)
     if not worker:
         fail(
@@ -5232,8 +5250,24 @@ def check_dispatcher_issue(label, data, sources=None):
         fail(
             f"{label}: {DISPATCHER_WORKER} does not send "
             f"inputs.{DISPATCHER_ATTRIBUTION_INPUT} = "
-            f"{DISPATCHER_ATTRIBUTION_VALUE!r} with its dispatch, so the workflow's "
-            "run-name never carries the Worker's marker and the timer can never clear a stop"
+            f"{DISPATCHER_ATTRIBUTION_VALUE!r} and inputs.{DISPATCHER_PROOF_INPUT} with its "
+            "dispatch, so the workflow's run-name never carries the signed Worker marker "
+            "and the timer can never clear a stop"
+        )
+    elif DISPATCHER_WORKER_SIGN not in worker:
+        fail(
+            f"{label}: {DISPATCHER_WORKER} does not sign its dispatch heartbeat with HMAC, "
+            "so a hand dispatch can copy the marker and count as the timer"
+        )
+    reader_env = reader.get("env") if isinstance(reader, dict) else None
+    if reader is not None and (
+        not isinstance(reader_env, dict)
+        or reader_env.get(DISPATCHER_HEARTBEAT_SECRET) != DISPATCHER_HEARTBEAT_VALUE
+    ):
+        fail(
+            f"{label}: the read of the timer does not receive "
+            f"{DISPATCHER_HEARTBEAT_SECRET} from repository secrets, so it cannot verify "
+            "the Worker's signed heartbeat and a hand dispatch can clear a stop"
         )
     checker_source = body_source(DISPATCHER_CHECKER, sources)
     if not checker_source:
@@ -5249,8 +5283,13 @@ def check_dispatcher_issue(label, data, sources=None):
         )
     elif DISPATCHER_CHECKER_FILTER not in checker_source:
         fail(
-            f"{label}: {DISPATCHER_CHECKER} does not select runs by the Worker title on "
-            "`display_title`, so a hand dispatch can still count as a timer and clear a stop"
+            f"{label}: {DISPATCHER_CHECKER} does not filter runs with from_worker(run, secret), "
+            "so a hand dispatch can still count as a timer and clear a stop"
+        )
+    elif DISPATCHER_CHECKER_SECRET not in checker_source:
+        fail(
+            f"{label}: {DISPATCHER_CHECKER} does not read {DISPATCHER_HEARTBEAT_SECRET} from "
+            "the environment, so it cannot verify the Worker's signed heartbeat"
         )
     checker_test = body_source(DISPATCHER_CHECKER_TEST, sources)
     if not checker_test:
