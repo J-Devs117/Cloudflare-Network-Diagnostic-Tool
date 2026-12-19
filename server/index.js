@@ -41,6 +41,9 @@ const DOH_INCOMPLETE_MESSAGE = 'DoH response ended before its body was complete'
 // text names the endpoint, the certificate and the platform: detail for an operator, not
 // for a caller.
 const DOH_REQUEST_FAILED_MESSAGE = 'Request failed';
+// A trace that failed for a reason the caller cannot act on: the detail is logged when
+// CNDT_DEBUG is set and the result carries this fixed message. Mirrored in server/index.py.
+const REQUEST_FAILED_MESSAGE = 'Request failed';
 
 // A timer that fired, a socket the guard closed, a lookup raced against the deadline and
 // a stream destroyed by the abort all mean the same thing: the deadline ended the request,
@@ -473,7 +476,14 @@ class DiagnosticServer {
       if (child.error) {
         if (child.error.code === 'ENOENT') continue;
         // The utility exists but could not run (timeout, permissions): no exit code.
-        return { tool: 'trace_route', destination: target, status: 'error', error: child.error.message, timestamp: timestamp() };
+        // Keep the detail out of the caller's answer; CNDT_DEBUG puts it on stderr.
+        if ((process.env.CNDT_DEBUG || '').trim()) {
+          const detail = `trace_route failed: ${child.error.message ?? child.error}`
+            .replace(/[^\x20-\x7E]/g, (char) => `\\u${char.codePointAt(0).toString(16).padStart(4, '0')}`)
+            .slice(0, MAX_DEBUG_CHARS);
+          log(detail);
+        }
+        return { tool: 'trace_route', destination: target, status: 'error', error: REQUEST_FAILED_MESSAGE, timestamp: timestamp() };
       }
       const output = (child.stdout || '').trim() || (child.stderr || '').trim() || 'No output captured';
       return { tool: 'trace_route', destination: target, status: child.status === 0 ? 'ok' : 'error', returnCode: child.status, output, timestamp: timestamp() };

@@ -49,6 +49,10 @@ DOH_INCOMPLETE_MESSAGE = "DoH response ended before its body was complete"
 # own text names the endpoint, the certificate and the platform: detail for an operator,
 # not for a caller.
 DOH_REQUEST_FAILED_MESSAGE = "Request failed"
+# A trace that failed for a reason the caller cannot act on: the detail is logged to
+# stderr when CNDT_DEBUG is set and the result carries this fixed message. Mirrored in
+# server/index.js.
+REQUEST_FAILED_MESSAGE = "Request failed"
 # The connect, status line, headers and body, after the name is resolved; see
 # read_with_deadline() and docs/Modules.md.
 DOH_TIMEOUT_SECONDS = 5
@@ -1000,8 +1004,12 @@ class DiagnosticServer:
                 continue
             except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
                 # A binary that exists but cannot run (wrong format, permissions) is a
-                # failed trace, not a reason to lose the rest of the session.
-                return {"tool": "trace_route", "destination": destination, "status": "error", "error": str(exc), "timestamp": now()}
+                # failed trace, not a reason to lose the rest of the session. The detail
+                # stays out of the caller's answer; CNDT_DEBUG puts it on stderr.
+                if os.environ.get("CNDT_DEBUG", "").strip():
+                    with contextlib.suppress(Exception):
+                        write_debug(f"trace_route failed: {exc}")
+                return {"tool": "trace_route", "destination": destination, "status": "error", "error": REQUEST_FAILED_MESSAGE, "timestamp": now()}
             output = completed.stdout.strip() or completed.stderr.strip() or "No output captured"
             return {"tool": "trace_route", "destination": destination, "status": "ok" if completed.returncode == 0 else "error", "returnCode": completed.returncode, "output": output, "timestamp": now()}
         return {"tool": "trace_route", "destination": destination, "status": "unavailable", "message": "No traceroute, tracepath or tracert utility available on this system.", "timestamp": now()}

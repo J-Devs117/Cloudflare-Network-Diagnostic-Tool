@@ -113,6 +113,10 @@ entries have been removed. The first version in this repository is `1.0.0`.
   would close over a newer report with every check still green. The message names the
   workflow, job and step, and `Tools/test_check_workflows.py` holds an unguarded closer
   as a failure and the covered workflows as quiet.
+- A `trace_route` whose utility exists but cannot start now returns the shared `Request
+  failed` message on both servers instead of the utility's error text. Its detailed error
+  is written to stderr only when `CNDT_DEBUG` is set. `Tools/test_windows_trace_route.py`
+  pins the result, the quiet default and the debug log on both servers.
 - `verify-release.yml`'s closer now leaves its report issue open when a newer run wrote
   on it, as every audit's closer does: it reads the newest run id the issue's body and
   comments `github-actions[bot]` wrote, paging through the comments, and closes only when

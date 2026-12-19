@@ -30,8 +30,9 @@ The DoH cases are served by a loopback HTTP fixture listening on 127.0.0.1:0: it
 returns JSON bodies of exactly 64 KiB and one byte more,
 a body nested 20,000 levels deep, and a
 302, so the shared body cap, the shared parse depth and the refused redirect are asserted
-without contacting a DoH provider. `CNDT_DOH_TEST_ORIGIN` names that fixture's origin, so
-the session also proves a second private target is still refused with the switch set.
+without contacting a DoH provider. With `CNDT_ENV=test`, `CNDT_DOH_TEST_ORIGIN` names that
+fixture's origin, so the session also proves a second private target is still refused
+with the switch set.
 Every range in the expected set is probed with one literal from it, and each server's
 declared list is compared with that set, so neither a one-sided nor a both-sided change
 can pass unnoticed.
