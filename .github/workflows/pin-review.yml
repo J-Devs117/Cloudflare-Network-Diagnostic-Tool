@@ -63,11 +63,25 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # The rollback exception reads the base and PR number from the jobs API.
+      # The run's nested refs can follow the PR, and the list can be empty for forks.
+      - name: Pin review base ${{ github.event.pull_request.base.sha }} for PR ${{ github.event.pull_request.number }}
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -o errexit
+          if [ -z "$PR_BASE" ]; then
+            echo 'The pull request base commit is absent.' >&2
+            exit 1
+          fi
+
       # The paths filter the trigger cannot carry, over the range the event supplies: a
       # pull request is judged from its merge base, a push from the tip it replaces. It
       # only reads the diff, so the job reports a result either way: when nothing under
       # `.github/workflows/` changed, the audit steps are skipped and the check passes over
-      # pins that are already what the tree has.
+      # pins that are already what the tree has. A deletion counts too, so a rollback that
+      # removes a workflow is audited on the tree it would leave.
       - name: Check whether the change touches a workflow
         id: changed
         env:
@@ -87,12 +101,12 @@ jobs:
               base=''
             fi
             if [ -n "$base" ]; then
-              changed=$(git diff --name-only --diff-filter=ACMR "$base" "$PUSH_HEAD" -- '.github/workflows/**')
+              changed=$(git diff --name-only "$base" "$PUSH_HEAD" -- '.github/workflows/**')
             else
               changed=$(git ls-tree -r --name-only "$PUSH_HEAD" -- '.github/workflows')
             fi
           else
-            changed=$(git diff --name-only --diff-filter=ACMR "$PR_BASE...$PR_HEAD" -- '.github/workflows/**')
+            changed=$(git diff --name-only "$PR_BASE...$PR_HEAD" -- '.github/workflows/**')
           fi
           if [ -n "$changed" ]; then
             echo 'workflows=true' >> "$GITHUB_OUTPUT"

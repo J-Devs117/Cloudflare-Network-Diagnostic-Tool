@@ -494,6 +494,15 @@ class ActionPins(unittest.TestCase):
         self.assertIs(ok, False)
         self.assertIn("no release comment", message)
 
+    def test_release_tag_without_the_v_passes(self):
+        ok, message = check_pins.check_pin(
+            pin(f"checkmarx/ast-github-action@{PINNED}", "2.3.48"),
+            tags({("checkmarx/ast-github-action", "2.3.48"): PINNED}),
+            images({}),
+        )
+        self.assertIs(ok, True)
+        self.assertIn("2.3.48 resolves to the pinned commit", message)
+
     def test_comment_that_is_not_a_release_fails(self):
         ok, message = check_pins.check_pin(
             pin(f"actions/checkout@{PINNED}", "main"), tags({}), images({})

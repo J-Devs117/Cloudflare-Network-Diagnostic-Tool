@@ -41,9 +41,26 @@ entries have been removed. The first version in this repository is `1.0.0`.
   every later step can read it. `Tools/test_check_workflows.py`
   covers a cleared checkout, a missing `with:`, another key alone, a truthy value and a
   quoted `'false'`, and holds every shipped workflow to the rule. Eight workflows kept
-  the token until this change. This takes the workflow-check count from 30 to 31.
+  the token until this change. With the Checkmarx gate below, this takes the
+  workflow-check count to 32.
 
 ### Added
+- `.github/workflows/checkmarx-one.yml` runs the Checkmarx One scan on pull requests and
+  uploads `cx_result.sarif` to code scanning. A `preflight` job maps `CX_TENANT`,
+  `CX_CLIENT_ID` and `CX_CLIENT_SECRET` to booleans and publishes `ready`; `build` needs
+  that job and runs only when all three secrets exist, so a missing secret skips the
+  scan instead of reporting `build` green. `build` must not be a required check: GitHub
+  can count a skipped job as passing, so a required `build` would let a missing secret
+  or an excluded pull request satisfy it without a scan. The scan job holds only
+  `contents: read` and saves `cx_result.sarif` as the `checkmarx-sarif` artifact under
+  `!cancelled()`, so a policy violation that fails the scan still leaves its report for
+  upload. A separate `upload` job needs `build`, runs after a successful or failed scan
+  but not a skipped one, holds `security-events: write`, and uploads that artifact. Fork
+  and Dependabot runs skip the preflight, every action is pinned to a commit SHA, and
+  `checkmarx` joins the workflow allow-list. `Tools/check-pins.py` accepts the action's
+  unprefixed release tag (`2.3.48`), and `Tools/check-workflows.py` holds the secret
+  gate, the split job permissions, the artifact handoff and the scan step in place, and
+  rejects step env overrides or readiness writes outside the checked branches.
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
   `infra/main-health-dispatch/` last started it with `workflow_dispatch`, and files one
   issue when that is older than three hours, rather than leaving the fault in the Worker's
@@ -127,6 +144,20 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `/api/http` and `/api/health`, network-bound tools fit the free plan's CPU limit, and
   Vercel's Hobby plan is for non-commercial use only — and the `trace_route` gap that
   applies to either host.
+- `Tools/check-audit-runs.py` lets a pull request whose `Pin audit` on `main` is stale
+  pass when `Pin review` ran its pin check and passed on that pull request's head and
+  current base, so a rollback that removes a bad pin can merge and refresh `main`.
+  `ci.yml` passes the head, base and pull request number, `pin-review.yml` records the
+  base and pull request number in a step name and counts changed and deleted workflows
+  without a diff filter, and Validate waits for a bounded time while an in-flight review
+  finishes. It reads only that pull request's newest review by the recorded marker,
+  trusts the pin check only when both `.github/workflows/pin-review.yml` and
+  `Tools/check-pins.py` are identical at the pull request base and head so a pull
+  request that changes Pin review or its checker gets no exception, and checks that the
+  base is still the tip of `main`, including when the tip is read later in the run or
+  cannot be read. A changed or unreadable Pin review workflow or checker script, a
+  skipped pin check, an older or moved base, an unclear base, or an audit that never
+  succeeded does not get the exception.
 - Both servers cap one request line at 1 MiB of UTF-8 bytes. Python's
   `for line in sys.stdin` and Node's growing buffer read until a newline arrived, so one
   client could make either process hold a line of any size. A longer line now gets one
@@ -1542,7 +1573,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   which are clean today so any finding fails the job. `shellcheck` is installed in the
   job from its pinned release tarball and checked against the asset's SHA-256, so the
   runner image cannot move it
-- `Tools/check-workflows.py` plus a `Validate` step, asserting the 31 rules that fail
+- `Tools/check-workflows.py` plus a `Validate` step, asserting the 32 rules that fail
   silently on GitHub. It fails when `ci.yml`, `codeql.yml`, `dependency-review.yml` or
   `security-scan.yml` puts a `branches`/`branches-ignore` filter back on `pull_request` or
   drops the trigger (a filter only matches a listed base branch, so it skips a pull request

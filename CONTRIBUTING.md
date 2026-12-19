@@ -226,27 +226,44 @@ must be in a family, named in `NOT_HERE` with the workflow that runs it, or name
 belongs to the release procedure, `version_sites.py` is a module the version tools
 import, and `validate-json.py` is a skip because `ci.yml` runs it with a path.
 
-`Tools/check-workflows.py` uses the same pinned PyYAML and asserts 31 things that fail
+`Tools/check-workflows.py` uses the same pinned PyYAML and asserts 32 things that fail
 silently on GitHub. A `branches:` filter on `pull_request` only matches a pull request whose
 base is listed, so with `main` as the one long-lived branch it still skips a pull request
-opened from a fork against its own branch; in `ci.yml`, `codeql.yml`, `dependency-review.yml`
-or `security-scan.yml` that filter drops the review while the file still parses and GitHub
-simply never creates the run. The `push` trigger is left alone because it scans a branch
-once, when it lands. A job in any workflow with no `timeout-minutes` (or a value that is not
-a positive whole number) fails the check, because it would inherit the six-hour default; a
-job that calls a reusable workflow is skipped, since its timeout belongs to the callee. A
+opened from a fork against its own branch; in `checkmarx-one.yml`, `ci.yml`, `codeql.yml`,
+`dependency-review.yml`, `security-scan.yml` or `pin-review.yml` that filter drops the
+review while the file still parses and GitHub simply never creates the run. The `push`
+trigger is left alone because it scans a branch once, when it lands. A job in any workflow
+with no `timeout-minutes` (or a value that is not a positive whole number) fails the check,
+because it would inherit the six-hour default; a job that calls a reusable workflow is
+skipped, since its timeout belongs to the callee. A
 `uses:` that is not `owner/repo@<40-hex SHA>` or `docker://...@sha256:<64-hex digest>` fails
 too, so a tag-pinned action cannot slip in; a local `./...` workflow is exempt because there
 is nothing to pin. A `uses:` the repository's Actions allow-list would refuse fails beside
-that: a `docker://` image, an action from an owner other than `actions`, `github` or the
-repository's own owner, or a local path GitHub cannot execute — a step's must be a directory
+that: a `docker://` image, an action from an owner other than `actions`, `github`, the
+repository's own owner or a verified owner recorded in `ALLOWED_OWNERS` (`checkmarx`
+today), or a local path GitHub cannot execute — a step's must be a directory
 under `.github/` holding `action.yml` or `action.yaml`, a job's an existing reusable workflow
 under `.github/workflows/`, and the path is resolved first so `..` cannot climb out. GitHub
 refuses the whole workflow at startup for any of those, so the run arrives with no job under
 it — the one failure nothing inside a workflow can report, and how the `lint` job disappeared
 when its container step was refused. Verification in the Marketplace cannot be read from a
 reference, so a third-party action is refused rather than assumed; `ALLOWED_OWNERS` in the
-check is where an exception goes, with its listing checked by hand. A `run:` block line that
+check is where an exception goes, with its listing checked by hand.
+`.github/workflows/checkmarx-one.yml` scans pull requests with the Marketplace-verified
+`checkmarx/ast-github-action` when `CX_TENANT`, `CX_CLIENT_ID` and `CX_CLIENT_SECRET`
+exist: a `preflight` job publishes whether all three are set and `build` needs that
+output, so a missing secret skips `build` and `upload` instead of reporting `build`
+green. `build` must not be a required check: GitHub can count a skipped job as passing,
+so a required `build` would let a missing secret or a fork or Dependabot run satisfy it
+without a scan. The scan job holds only `contents: read` and saves `cx_result.sarif` as
+the `checkmarx-sarif` artifact under `!cancelled()`, failing if the report is missing. A
+separate `upload` job needs `build`, runs after a successful or failed scan but not a
+skipped one, holds `security-events: write`, downloads that artifact and uploads the
+report. The same rule holds the scan step unconditional, refuses `upload-sarif` in the
+scan job, and requires the upload step in `upload` to be unconditional. It also refuses
+secret-flag overrides on the step and readiness writes outside the checked branches, so
+the gate cannot be bypassed while `build` passes. The workflow joins the pull-request
+workflows with no branch filter. A `run:` block line that
 ends in a continuation character followed by whitespace fails too — a backtick in pwsh, a
 backslash in bash — because the shell ends the line there and runs the rest of the command as
 its own statement, which only a runner would report, and only at run time; which character to
@@ -693,6 +710,20 @@ unwatched. The stale line names the audit, its age and the event behind it, and 
 `.github/workflows/dispatch-stale-audits.yml` — not "the workflow": the check that prints it
 holds `actions: read` and cannot start a run, so the one thing the reader needs from a red
 required check is the file that can, and `Tools/test_check_audit_runs.py` pins the name.
+On a pull request whose `Pin audit` is stale on `main`, the script accepts a successful
+`Pin review` pin-check step only on that pull request's newest review for its head,
+current base and pull request number, waiting up to a bounded time while the review is
+in flight and checking that the base is still the tip of `main`: the merge's push then
+runs `Pin audit` on the repaired tree. It trusts that evidence only when both
+`.github/workflows/pin-review.yml` and `Tools/check-pins.py` are identical at the pull
+request base and head: a pull request that modifies Pin review or the checker it runs
+could change what its run reports as the checked step, so it gets no exception. The base
+and pull request number are read from a step name in the review's jobs listing, because
+the run's nested pull-request refs follow the current pull request and can be empty for
+forks. The exception is withdrawn if `main` has moved, or the tip read later in the run
+cannot be read. A changed or unreadable Pin review workflow or checker script, a skipped
+pin check, an unreadable answer, an older or moved base, an unclear base, or an audit that
+never succeeded does not get that exception.
 
 The cron was then put on trial directly, rather than inferred from the audits: a probe
 workflow merged to `main` on 2026-12-04 at 03:51:30Z carried one trigger — `schedule` with

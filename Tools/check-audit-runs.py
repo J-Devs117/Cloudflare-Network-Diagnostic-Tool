@@ -183,6 +183,18 @@ only on the path that was about to report a merge; if that second read cannot be
 answered, the audits are `unknown` rather than red, for the same reason every other
 unanswerable request is.
 
+A stale `Pin audit` on `main` has one pull-request exception: a rollback pull request can
+remove the bad pin, but it cannot refresh `main` before it merges. On a pull request with a
+head commit, a base commit and a number, this accepts a successful `Pin review` run for
+that pull request and head only when its pin check step concluded `success`, the base and
+triggering pull request number recorded in a step name match, and that base is still the
+tip of `main`. The exception is withdrawn if the tip read later in the run has moved or
+cannot be read. A review still in flight is read for a bounded time first. A skipped pin
+check, an older base, a moved base, an answer that cannot establish the marker, or a
+failed lookup still fails. The exception needs an earlier success on `main`, because
+an audit that never succeeded is not a stale rollback case. The merge's push then runs
+`Pin audit` on the repaired tree.
+
 A merge that landed a moment ago is the other way this can be wrong about itself. GitHub
 writes the five audit runs a moment after the push that triggers them, and another
 `Validate` can read the new tip in the gap before those rows exist: the commit is real but
@@ -409,6 +421,41 @@ SCHEDULE_SINCE = {
 # nothing to age, which is why `Tools/check-workflows.py` holds it to a cron that fires at
 # least weekly.
 CODEQL_WORKFLOW = "codeql.yml"
+# The pin audit and the pull-request review that runs the same pin checks on a candidate
+# tree. A rollback pull request that removes a bad pin makes Pin audit stale on `main` and
+# cannot refresh `main` before it merges; a passing Pin review on that pull request's head
+# and current base is the proof that the merged tree passes, so the merge can land and
+# refresh `main`.
+PIN_AUDIT = "pin-audit.yml"
+PIN_REVIEW = "pin-review.yml"
+# The Pin review workflow and the checker script it runs. Both files make up the evidence
+# that waives a stale Pin audit: a pull request that changes either can change what the
+# run reports, so the rollback exception trusts only their unchanged contents at the base
+# and head.
+PIN_REVIEW_TRUSTED = (
+    f".github/workflows/{PIN_REVIEW}",
+    "Tools/check-pins.py",
+)
+# The Pin review step that runs the pin check. A run of the review passes on every pull
+# request, and its pin step is skipped unless the change touches a workflow, so a green run
+# alone proves nothing about the pins the merge leaves. The rollback exception reads this
+# step's own conclusion, and a rename fails closed by no longer matching it.
+PIN_CHECK_STEP = "Audit every pin against its release"
+# The Pin review step whose name carries the pull request base commit and number. GitHub
+# resolves the expressions in the displayed step name, so the jobs API records the base
+# and pull request the run checked out; the run object's nested pull-request refs follow
+# the current PR instead.
+PIN_BASE_PREFIX = "Pin review base "
+PIN_BASE_STEP = re.compile(r"Pin review base ([0-9a-f]{40}) for PR ([1-9]\d*)")
+# How many times the rollback lookup reads an active Pin review run and how long between
+# reads. Validate can reach the lookup before Pin review finishes; twelve reads cover
+# about a minute, bounded so a review that never finishes still refuses the exception.
+PIN_REVIEW_TRIES = 12
+PIN_REVIEW_PAUSE = 5.0
+PIN_REVIEW_ACTIVE = ("queued", "in_progress", "waiting", "requested", "pending")
+# Per-run outcomes that are not an accept or refuse decision.
+PIN_REVIEW_SKIP = "skip"
+PIN_REVIEW_WAIT = "wait"
 # How much later than its own cron a delivered slot may be before the run is called
 # missing: a day. Measured here, a slot arrives hours late at best — the weekly scan's two
 # runs came 5h53m and 5h25m after their Friday — and a whole dropped slot of a daily cron
@@ -1502,6 +1549,11 @@ def runs_at_url(repo, workflow, sha, branch=MAIN):
     )
 
 
+def file_contents_url(repo, path, ref=MAIN):
+    """The contents lookup for one repository file at a ref."""
+    return f"https://api.github.com/repos/{repo}/contents/{path}?ref={ref}"
+
+
 def contents_url(repo, workflow, ref=MAIN):
     """Whether one workflow file is at a ref, asked only for an audit with no success.
 
@@ -1512,10 +1564,7 @@ def contents_url(repo, workflow, ref=MAIN):
     the one case where a fault about a missing success or a missing run at the tip is a
     fault about a change that has not landed yet.
     """
-    return (
-        f"https://api.github.com/repos/{repo}/contents/"
-        f".github/workflows/{workflow}?ref={ref}"
-    )
+    return file_contents_url(repo, f".github/workflows/{workflow}", ref)
 
 
 def tip_of(body):
@@ -1588,6 +1637,96 @@ def runs_url(repo, workflow, ref):
         f"https://api.github.com/repos/{repo}/actions/workflows/{workflow}/runs"
         f"?branch={ref}&status=success&per_page=1"
     )
+
+
+def review_runs_url(repo, sha):
+    """The lookup for Pin review runs on a pull request head, newest first.
+
+    The status filter is left off so an in-flight review can be awaited instead of read
+    as missing. Two pull requests can share a head commit, so the jobs marker records
+    which pull request and base the run reviewed.
+    """
+    return (
+        f"https://api.github.com/repos/{repo}/actions/workflows/{PIN_REVIEW}/runs"
+        f"?head_sha={sha}&event=pull_request&per_page=10"
+    )
+
+
+def review_jobs_url(repo, run_id):
+    """The jobs of a Pin review run, with the conclusion of each step.
+
+    Read to tell a review that ran its pin check from one that skipped it: the review runs
+    on every pull request, so a green run on an unrelated one proves nothing about pins.
+    """
+    return (
+        f"https://api.github.com/repos/{repo}/actions/runs/{run_id}/jobs?per_page=100"
+    )
+
+
+def pin_check_ran(body):
+    """Whether the Pin review run's pin check step completed successfully.
+
+    False for a skipped step, a missing step, or an answer this cannot read: the exception
+    is proof that the pins were checked, so anything short of that proof refuses it.
+    """
+    jobs = body.get("jobs") if isinstance(body, dict) else None
+    if not isinstance(jobs, list) or not all(
+        isinstance(job, dict) for job in jobs
+    ):
+        return False
+    steps = [
+        step
+        for job in jobs
+        if isinstance(job.get("steps"), list)
+        for step in job["steps"]
+    ]
+    if not all(isinstance(step, dict) for step in steps):
+        return False
+    return any(
+        step.get("name") == PIN_CHECK_STEP
+        and step.get("conclusion") == "success"
+        for step in steps
+    )
+
+
+def pin_review_step_names(body):
+    """Every step name in the jobs listing, or None when any part is malformed."""
+    jobs = body.get("jobs") if isinstance(body, dict) else None
+    if not isinstance(jobs, list) or not all(isinstance(job, dict) for job in jobs):
+        return None
+    names = []
+    for job in jobs:
+        steps = job.get("steps")
+        if not isinstance(steps, list):
+            continue
+        if not all(isinstance(step, dict) for step in steps):
+            return None
+        names.extend(
+            name
+            for step in steps
+            if isinstance((name := step.get("name")), str)
+        )
+    return names
+
+
+def pin_review_identity(body):
+    """Return the unique (base, PR number) marker recorded by the review's jobs.
+
+    The run's pull_requests list can be empty for forks, and its nested refs do not
+    record the base the workflow checked out.
+    """
+    names = pin_review_step_names(body)
+    if names is None:
+        return None
+    markers = set()
+    for name in names:
+        if not name.startswith(PIN_BASE_PREFIX):
+            continue
+        match = PIN_BASE_STEP.fullmatch(name)
+        if match is None:
+            return None
+        markers.add(match.groups())
+    return markers.pop() if len(markers) == 1 else None
 
 
 def any_runs_url(repo, workflow, ref):
@@ -1683,6 +1822,54 @@ def scan_record_note(name, body, problem, now):
     )
 
 
+def base_is_current(repo, base, read):
+    """Whether the saved pull request base is still the tip of `main`.
+
+    `PR_BASE_SHA` comes from the event that started the run. If `main` moved after that
+    event, a Pin review of the saved base no longer covers the tree the merge will make.
+    """
+    body, problem = read(commits_url(repo))
+    if problem is not None:
+        return False
+    tip = tip_of(body)
+    return tip is not None and tip["sha"] == base
+
+
+def file_blob_sha(repo, path, ref, read):
+    """The blob sha GitHub records for one repository file at a ref, or None if unreadable.
+
+    The contents API's `sha` is the Git blob hash: equal hashes at two commits mean the
+    same file bytes, without decoding the base64 content. A missing file or an unreadable
+    answer is None, which refuses trust rather than assuming the file is unchanged.
+    """
+    body, problem = read(file_contents_url(repo, path, ref))
+    if problem is not None or not isinstance(body, dict):
+        return None
+    if body.get("type") != "file":
+        return None
+    sha = body.get("sha")
+    return sha if isinstance(sha, str) and sha else None
+
+
+def pin_review_unchanged(repo, base, head, read):
+    """Whether the Pin review workflow and its checker match at base and head.
+
+    A pull request that modifies `pin-review.yml` runs its own copy of the workflow, and
+    one that modifies `Tools/check-pins.py` changes the code that workflow runs. Either
+    can make the pin-check step and base marker report a result the trusted code did not
+    produce. Only unchanged contents of both files are trusted for the rollback
+    exception; any difference or unreadable answer refuses it.
+    """
+    for path in PIN_REVIEW_TRUSTED:
+        base_sha = file_blob_sha(repo, path, base, read)
+        if base_sha is None:
+            return False
+        head_sha = file_blob_sha(repo, path, head, read)
+        if head_sha is None or head_sha != base_sha:
+            return False
+    return True
+
+
 def ask(url, token=None):
     """The parsed body, or None and why there is none.
 
@@ -1702,6 +1889,124 @@ def ask(url, token=None):
         return None, f"cannot reach api.github.com: {error.reason}"
     except (ValueError, OSError) as error:
         return None, f"api.github.com returned something this cannot read ({error})"
+
+
+def lookup_with(request, token):
+    """A request callable that uses the given request function and token."""
+    return lambda url: (request or ask)(url, token)
+
+
+def pin_review_checked(repo, pull, read, pause=None):
+    """Whether Pin review completed its pin check and passed on a head and current base.
+
+    The review reports green on every pull request and skips its pin check unless the
+    change touches a workflow, so a green run alone proves nothing: the step's own
+    conclusion is the proof, read through the run's jobs. Only runs for this pull request
+    are read, and the run must have completed on the current base, because a review of an
+    earlier base did not check the tree the merge will create. The workflow records
+    both the base and pull request number in a step name. A pull request that modifies
+    `pin-review.yml` or the `Tools/check-pins.py` script it runs can change what the
+    review reports, so the exception is refused unless both files match at base and head.
+    A queued or working run is read again up to `PIN_REVIEW_TRIES` times, so Validate
+    does not fail a rollback while Pin review is finishing. Any answer short of a
+    successful pin check on this head and base, a changed Pin review workflow or checker
+    script, or a base that is no longer the tip of `main`, refuses the rollback exception.
+    """
+    head, base, number = pull
+    if not isinstance(base, str) or not base or not number:
+        return False
+    if not pin_review_unchanged(repo, base, head, read):
+        return False
+    return pin_review_wait(repo, pull, read, pause)
+
+
+def pin_review_wait(repo, pull, read, pause):
+    """Read the pull request's Pin review runs up to the retry bound."""
+    head = pull[0]
+    for attempt in range(PIN_REVIEW_TRIES):
+        body, problem = read(review_runs_url(repo, head))
+        if problem is not None:
+            return False
+        outcome = pin_review_runs(repo, pull, body, read)
+        if outcome is not None:
+            return outcome
+        if attempt + 1 < PIN_REVIEW_TRIES:
+            (pause or time.sleep)(PIN_REVIEW_PAUSE)
+    return False
+
+
+def pin_review_runs(repo, pull, body, read):
+    """Decide from one runs listing: True, False, or None to wait."""
+    runs = body.get("workflow_runs") if isinstance(body, dict) else None
+    if not isinstance(runs, list):
+        return False
+    return pin_review_listed(repo, pull, runs, read)
+
+
+def pin_review_listed(repo, pull, runs, read):
+    """Read listed runs until one refuses, accepts, or waits."""
+    for run in runs:
+        outcome = pin_review_run(repo, pull, run, read)
+        if outcome == PIN_REVIEW_WAIT:
+            return None
+        if outcome != PIN_REVIEW_SKIP:
+            return outcome
+    return False
+
+
+def pin_review_run(repo, pull, run, read):
+    """'skip', 'wait', True, or False for one listed Pin review run."""
+    if not isinstance(run, dict):
+        outcome = False
+    elif run.get("head_sha") != pull[0]:
+        outcome = PIN_REVIEW_SKIP
+    else:
+        outcome = pin_review_matching_run(repo, pull, run, read)
+    return outcome
+
+
+def pin_review_matching_run(repo, pull, run, read):
+    """Read the run's jobs and decide its outcome for this pull request."""
+    number = pull[2]
+    jobs, identity, readable = read_review_jobs(repo, run, read)
+    if not readable:
+        outcome = False
+    elif identity is not None and identity[1] != str(number):
+        outcome = PIN_REVIEW_SKIP
+    elif run.get("status") in PIN_REVIEW_ACTIVE:
+        # A queued review may not have published its marker yet. Wait
+        # rather than passing over a potentially newer run for this PR.
+        outcome = PIN_REVIEW_WAIT
+    elif identity is None:
+        outcome = False
+    else:
+        outcome = pin_review_passed(repo, pull[1], (identity, run, jobs), read)
+    return outcome
+
+
+def pin_review_passed(repo, base, found, read):
+    """Whether one completed review proves the pin check passed on this base."""
+    identity, run, jobs = found
+    if (
+        identity[0] != base
+        or run.get("status") != "completed"
+        or run.get("conclusion") != "success"
+    ):
+        return False
+    if not pin_check_ran(jobs):
+        return False
+    return base_is_current(repo, base, read)
+
+
+def read_review_jobs(repo, run, read):
+    """The jobs, identity marker, and readability of one Pin review run."""
+    run_id = run.get("id")
+    if not isinstance(run_id, int) or isinstance(run_id, bool):
+        return None, None, False
+    jobs, problem = read(review_jobs_url(repo, run_id))
+    if problem is not None:
+        return None, None, False
+    return jobs, pin_review_identity(jobs), True
 
 
 def open_runs_url(repo, workflow, ref):
@@ -2008,6 +2313,24 @@ def press_step_summary(lines, bound, ref):
     return True
 
 
+def pull_request_ref():
+    """The head, base and number GitHub gives a pull request run, or None."""
+    if os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
+        return None
+    values = tuple(
+        os.environ.get(key)
+        for key in ("PR_HEAD_SHA", "PR_BASE_SHA", "PR_NUMBER")
+    )
+    return values if all(values) else None
+
+
+def rollback_candidate(name, state, body, args):
+    """Whether this run can excuse a stale Pin audit with a Pin review."""
+    if args.dispatch_stale or name != PIN_AUDIT or state is not False:
+        return False
+    return newest_success(body) is not None
+
+
 def main(argv=None, request=None, send=None, now=None, pause=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -2221,6 +2544,7 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             press_step_summary(press, args.max_age_hours, args.ref)
             return 1
 
+    rollback = None
     for name in names:
         body, problem = success(name)
         if problem:
@@ -2240,6 +2564,31 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             state, message = verdict(
                 name, newest_success(body), moment_now, args.max_age_hours
             )
+            # A rollback pull request can remove the bad pin that made Pin audit stale on
+            # `main`, but required Validate still reads `main`'s last success. On a pull
+            # request only, accept that Pin review ran its pin check and passed on its head
+            # and current base as proof that the merged tree passes: the merge's push runs
+            # Pin audit on the repaired `main`. A review that skipped the pin check or ran
+            # against an earlier base proves nothing, and a review still in flight is
+            # awaited for a bounded time before it is refused.
+            event = pull_request_ref()
+            if (
+                rollback_candidate(name, state, body, args)
+                and event is not None
+            ):
+                head, base, number = event
+                lookup = lookup_with(request, token)
+                if pin_review_checked(
+                    args.repo, (head, base, number), lookup, pause
+                ):
+                    stale_message = message
+                    message = (
+                        f"{name} last succeeded on {MAIN} more than the "
+                        f"{args.max_age_hours:g}h bound ago, but {PIN_REVIEW}'s pin "
+                        f"check passed on this pull request's head {head[:7]} "
+                        f"against base {base[:7]}: the merge runs Pin audit on {MAIN}"
+                    )
+                    rollback = (base, stale_message, message)
         # The count the documentation points at instead of writing down, asked for every
         # audit on every judged run and printed whatever the audit's own state is: it
         # records what the trigger has done rather than judging the audit. An answer that
@@ -2250,6 +2599,8 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
                 schedule_runs_url(args.repo, name), token
             )
             print(f"record {scheduled_note(name, counted, trouble)}")
+        if name == PIN_AUDIT and rollback is not None:
+            continue  # Report the exemption after the later tip lookups.
         if state == "new":
             added += 1
             say(f"waiting {message}")
@@ -2822,6 +3173,8 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             if again is None:
                 # Which commit covers the merge is now unknown, and an answer this could
                 # not read is never a failure: the red would be this tool's own outage.
+                # A rollback exemption accepted earlier cannot stand without this read.
+                tip = None
                 problem = problem or (
                     "api.github.com returned something this cannot read (not a commit)"
                 )
@@ -2837,6 +3190,15 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             if again["sha"] == tip["sha"]:
                 break
             tip = again
+        if rollback is not None:
+            base, stale_message, passed_message = rollback
+            if tip is None or tip["sha"] != base:
+                stale += 1
+                say(f"FAIL: {stale_message}", problem=True)
+            else:
+                fresh += 1
+                say(f"ok {passed_message}")
+
         if young is not None:
             judgements = {
                 name: (
