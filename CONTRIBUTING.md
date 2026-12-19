@@ -226,7 +226,7 @@ must be in a family, named in `NOT_HERE` with the workflow that runs it, or name
 belongs to the release procedure, `version_sites.py` is a module the version tools
 import, and `validate-json.py` is a skip because `ci.yml` runs it with a path.
 
-`Tools/check-workflows.py` uses the same pinned PyYAML and asserts 31 things that fail
+`Tools/check-workflows.py` uses the same pinned PyYAML and asserts 32 things that fail
 silently on GitHub. A `branches:` filter on `pull_request` only matches a pull request whose
 base is listed, so with `main` as the one long-lived branch it still skips a pull request
 opened from a fork against its own branch; in `ci.yml`, `codeql.yml`, `dependency-review.yml`
@@ -428,13 +428,15 @@ and returns nonzero.
 `verify-release.yml` records reports and resolutions without changing state, and its
 per-tag serialized `reconcile` job owns the close and reopen. `ISSUE_RECONCILE_CALL` and
 `ISSUE_RECONCILE_LINES` pin the scheduled audits' call and the helper.
-Scheduled reporters and closers compare only `github.run_id`, not `github.run_attempt`.
-GitHub keeps `github.run_id` unchanged on reruns, so a failed rerun of the same run id
-cannot be distinguished from an earlier resolution: if run 100 is closing an issue based on
-run 200's passing attempt and run 200's failed rerun reports while the issue is still open,
-the rerun leaves it open and run 100's reread sees failure 200 and resolution 200 and leaves
-the issue closed. `verify-release.yml` records and compares attempts; the scheduled audits
-do not.
+Scheduled reporters and closers compare observation time, run id and attempt through
+`is_newer`; GitHub keeps `github.run_id` unchanged on reruns, so the attempt and the
+observation time order a rerun and a fresh read of an older run id correctly.
+`verify-release.yml` uses its own release key with the same ordering. Only comments from
+the three app logins count, pinned as `ISSUE_APP_COMMENT_FILTER`; `ISSUE_COMMENTS` and
+`ISSUE_COMMENTS_KEPT` pin the paged, filtered comment read. The rule requires exactly one
+`/comments` line in a closer, the pinned filtered line, so a second unfiltered read or a
+commented-out filter cannot hide an unfiltered read beside it. Run ids and times past 18
+digits are ignored, so an oversized number cannot become the newest report.
 The reporter also names `GH_REPO: ${{ github.repository }}` in
 its own env: a failed checkout leaves `gh` no `origin` to infer the repository from, and that
 reporter is the step such a run reaches, so without it the body is written and nothing is

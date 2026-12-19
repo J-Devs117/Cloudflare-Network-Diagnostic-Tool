@@ -35,6 +35,8 @@ jobs:
       # way every other workflow here pins them, so a moved tag cannot change what runs.
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Both runtimes are supported and either one can serve the MCP server, but the
       # checks compare them, so both are installed. The versions must match one leg of

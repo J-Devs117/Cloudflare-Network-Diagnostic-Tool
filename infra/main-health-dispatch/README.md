@@ -30,15 +30,29 @@ npx wrangler secret put GITHUB_DISPATCH_TOKEN
 The token is not in this repository and is not written to it. GitHub shows it once; give
 it an expiry you will renew, because an expired token makes every dispatch fail.
 
+### Confirm the live binding first
+
+The commands here and the stalled-dispatch report read the secret name from `src/index.js`
+in this checkout. After a rename or a Worker-only rollback, the running Worker can read a
+different binding. Before you write the secret, check the failing cron line in Workers Logs,
+or run `npx wrangler tail main-health-dispatch`, and confirm the binding name the live
+Worker reports. Write the secret under that name. `npx wrangler secret list` can show a
+saved name that the live Worker does not read.
+
 ### Set the secret in the dashboard
 
 The dashboard is the second way to set the same secret. It does not need the CLI or an
-account API token on your machine.
+account API token on your machine. The Worker is in the Cloudflare account with id
+`28812e930e353da2e817e82da88582f1`. A read of the Workers API on 2026-12-13 named that
+account and this script, and no other account this login can see holds a script with this
+name. This link opens the Worker's settings page with that account selected:
 
-1. Open the Cloudflare dashboard and select the account that holds **main-health-dispatch**.
-   **[unconfirmed: that this Worker is in account `28812e930e353da2e817e82da88582f1`, the
-   account `docs/Workers-Builds.md` ties to `cloudflarediagnostictool-v1`]** Confirm the
-   account id in the address bar is the one you want before the next step.
+<https://dash.cloudflare.com/28812e930e353da2e817e82da88582f1/workers/services/view/main-health-dispatch/production/settings>
+
+1. Open the Cloudflare dashboard and select the account whose id is
+   `28812e930e353da2e817e82da88582f1`. A login with more than one account picks the
+   account in the address bar, so check the id there is
+   `28812e930e353da2e817e82da88582f1` before the next step.
 2. Go to **Workers & Pages**.
 3. Open the Worker **main-health-dispatch**.
 4. Open **Settings**.
@@ -64,9 +78,11 @@ npx wrangler secret put GITHUB_DISPATCH_TOKEN
 npx wrangler secret list
 ```
 
-`wrangler.toml` sets no `account_id`, so a login that picked another account sets the
-secret on the wrong Worker. Check the account `npx wrangler whoami` names against the
-account in step 1 first, or export `CLOUDFLARE_ACCOUNT_ID` as that account id.
+`wrangler.toml` pins `account_id` to `28812e930e353da2e817e82da88582f1`, the account the
+Worker is in, so a deploy or a secret write lands there whatever account `wrangler login`
+picked. `npx wrangler whoami` then checks only that the login is the one you meant, and a
+login with no access to that account fails on the next command rather than writing to
+another one. No `CLOUDFLARE_ACCOUNT_ID` export is needed.
 
 `npx wrangler secret put` asks for the value on stdin, so the token does not enter your
 shell history, and it uploads a new version of the Worker, so the secret is live at once.

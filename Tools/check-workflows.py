@@ -3,7 +3,7 @@
 unpinned code, drop half of a command without saying so, discard a command's failure,
 cancel a run that is waiting for a runner, or hold a step no job reads.
 
-All 31 checks are about failures GitHub reports as nothing at all.
+All 32 checks are about failures GitHub reports as nothing at all.
 Keys: a workflow file is a set of mappings — the top level, each job, each step, the
 filter under each `on` event and a job's `strategy` — and GitHub reads a fixed set of keys
 in each. A key outside that set is not a syntax error: the file parses, the workflow
@@ -95,6 +95,15 @@ names nothing it can execute, so a step's must be a directory under `.github/` h
 `action.yml` and a job's must be an existing reusable workflow under
 `.github/workflows/` — resolved first, since a path that climbs out with `..` is written
 like an allowed one.
+
+Checkout credentials: unless `persist-credentials: false` is set, `actions/checkout`
+leaves the token it cloned with where Git's configuration for the clone can read it —
+since v6 in a file under `$RUNNER_TEMP` that `.git/config` includes — and every later
+step in the job can use it. No job here pushes, tags or opens a pull request with that
+token, so it is standing access that nothing asks for. Every checkout must therefore
+clear it, and the value must be written out, because the default is the token. A workflow
+that does need to push passes the token to that one step itself, and every checkout keeps
+`persist-credentials: false`; the checker has no exception.
 
 Continuations: a pwsh line break is a backtick and a POSIX one is a backslash, and
 either must be the last character on the line. Whitespace after it ends the line
@@ -928,8 +937,9 @@ DRILL_PASS_CLAIM = "A run that passes closes this issue."
 # Every step that closes an issue therefore reads the newest run the issue's body and
 # comments name, and closes only when that run is not newer than its own — main-health's
 # four closing steps as well as each audit's pass closer. `unread` is what goes wrong
-# without the read, `uncompared` without an id to compare against, and `unguarded` without
-# the comparison itself.
+# without the read, `unpaged` when the comments read is not paged, `unauthored` when it
+# reads other accounts or more than one comment line, `uncompared` without an id to compare
+# against, and `unguarded` without the comparison itself.
 NEWEST_RUN = {
     "unread": (
         "does not read the newest run the issue's body and comments name, so it cannot "
@@ -994,8 +1004,12 @@ NEWEST_RUN = {
         "newer passing run cannot supersede an older reported failure"
     ),
     "participants": (
-        "reads comments from every participant without keeping only the app's logins, "
-        "so a participant comment can keep or reopen an issue as if an audit wrote it"
+        "reads comments from every participant, including accounts other than the app's "
+        "logins, so a participant comment can keep or reopen an issue as if an audit wrote it"
+    ),
+    "unauthored": (
+        "reads comments from accounts other than the app's logins, or reads them more "
+        "than once, so a participant can steer the close with a comment of their own"
     ),
     "unpaged": (
         "reads the issue's comments with a call that does not page them, so a report "
@@ -2074,6 +2088,19 @@ ISSUE_LAST_RUN = issue_last_run("body", "comments")
 # The steps that compose a body to file read the existing issue into separate variables.
 ISSUE_LAST_RUN_KEPT = issue_last_run("issue_body", "issue_comments")
 ISSUE_LAST_RUN_FORMS = (ISSUE_LAST_RUN, ISSUE_LAST_RUN_KEPT)
+
+
+def issue_comments(name):
+    """The pinned paged comment read, selecting only the exact app logins."""
+    return (
+        f"{name}=$(gh api --paginate "
+        '"repos/${{ github.repository }}/issues/$1/comments" '
+        "--jq '.[] | " + ISSUE_APP_COMMENT_FILTER + "') || return 1"
+    )
+
+
+ISSUE_COMMENTS = issue_comments("comments")
+ISSUE_COMMENTS_KEPT = issue_comments("issue_comments")
 # The id that guard compares against, kept in a shell variable: compared as the expression
 # itself, the value is what shellcheck reads as an invalid number, and an unquoted expansion
 # there is the one place the step could compare the wrong thing.
@@ -2387,8 +2414,26 @@ def newest_run_problems(script, messages):
         for line in script.splitlines()
     ):
         yield messages["unpaged"]
-    if not any(form in script for form in ISSUE_LAST_RUN_FORMS):
+    read_form = next(
+        (form for form in ISSUE_LAST_RUN_FORMS if form in script), None
+    )
+    if read_form is None:
         yield messages["unread"]
+    else:
+        allowed = {ISSUE_COMMENTS, ISSUE_COMMENTS_KEPT}
+        fetches = [
+            line.strip() for line in script.splitlines() if "/comments" in line
+        ]
+        if (
+            not fetches
+            or len(fetches) != len(set(fetches))
+            or any(line not in allowed for line in fetches)
+        ):
+            yield (
+                f"{messages['unauthored']} — its comment read must be only pinned "
+                "filtered `/comments` lines, each once, and its script "
+                f"has {len(fetches)} such line(s)"
+            )
     if ISSUE_RUN_ID not in script:
         yield messages["uncompared"]
     if ISSUE_RUN_ATTEMPT not in script:
@@ -3575,6 +3620,57 @@ def check_pins(label, data):
                 "passed"
             )
     print(f"ok {label}: {pinned} action/image reference(s) pinned")
+
+
+def checkout_steps(data):
+    """Yield (where, step) for every `actions/checkout` step in a workflow."""
+    for job_name, job in (data.get("jobs") or {}).items():
+        if not isinstance(job, dict):
+            continue
+        for number, step in enumerate(job.get("steps") or [], 1):
+            if not isinstance(step, dict):
+                continue
+            uses = step.get("uses")
+            if isinstance(uses, str) and uses.split("@", 1)[0].strip().lower() == (
+                "actions/checkout"
+            ):
+                yield f"job {job_name!r} step {number}", step
+
+
+def check_checkout_credentials(label, data):
+    """Fail on a checkout that leaves the job's token in the clone.
+
+    `actions/checkout` leaves the token it cloned with where Git's configuration for the
+    clone can read it — in a file under `$RUNNER_TEMP` that `.git/config` includes since
+    v6 — for every later step. Every job here reads its tree and stops:
+    none pushes, tags or opens a pull request with that token, so it is access nothing
+    asked for, held where a later step or a script it runs can use it. The key has to be
+    written out rather than left to the default, because the default is the token.
+    """
+    before = len(problems)
+    checked = 0
+    for where, step in checkout_steps(data):
+        checked += 1
+        settings = step.get("with")
+        if not isinstance(settings, dict):
+            settings = {}
+        value = settings.get("persist-credentials", MISSING)
+        if value is False:
+            continue
+        if value is MISSING:
+            fail(
+                f"{label}: {where} runs actions/checkout without "
+                "`persist-credentials: false`, so the token it cloned with stays where "
+                "Git can read it for every later step; a job that only reads its tree "
+                "holds the credential for nothing"
+            )
+        else:
+            fail(
+                f"{label}: {where} sets `persist-credentials: {value!r}`; expected "
+                "`false`, the only value that clears the token after the clone"
+            )
+    if len(problems) == before:
+        print(f"ok {label}: {checked} checkout(s) clear the job token")
 
 
 def local_uses_problem(value, step, root):
@@ -9016,6 +9112,7 @@ def main():
         check_timeouts(label, data)
         check_needs_guards(label, data)
         check_pins(label, data)
+        check_checkout_credentials(label, data)
         check_allowed_actions(label, data)
         check_piped_status(label, data)
         run_block_count += check_continuations(label, data)
