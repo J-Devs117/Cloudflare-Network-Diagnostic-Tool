@@ -12,7 +12,8 @@ and comes back as the same flake in the tools that were not edited.
 This compares them instead, read as source rather than imported. The retry bounds —
 `ATTEMPTS`, `RETRY_DELAY`, `RETRY_STATUSES` — must hold the same value in all of them, and
 `with_retries` must be the same function down to its statements, defaults included.
-`retrieve` must be the same body, since the copies differ in one way that is not drift:
+`retrieve` must be the same body, including the refusal of a redirect away from HTTPS,
+since the copies differ in one way that is not drift:
 `check-pins.py` returns the response headers beside the body, because its 403
 classification reads `x-ratelimit-remaining` and `retry-after` from them, while the ruleset
 and key-audit copies default the timeout to their own `TIMEOUT` and the pins copy requires
@@ -21,11 +22,12 @@ the same code as the untyped ones. What is left is the retry itself.
 
 The comparison is handed strings, so the self-test also proves it catches drift: a copy
 with a changed attempt count, a retry status dropped from the set, a pause that no longer
-doubles, a `retrieve` that stops opening with its timeout, a helper that went missing, an
-unparseable copy, and a copy returning its headers first are each shown to fail
-with the file named. Two more hold the comparison open: annotations and docstrings of
-their own are not drift, and a copy of either helper in `Tools/` that is not one of the
-three listed below fails the list rather than being compared with nothing.
+doubles, a `retrieve` that stops opening with its timeout, one that allows an HTTPS
+downgrade, a helper that went missing, an unparseable copy, and a copy returning its
+headers first are each shown to fail with the file named. Two more hold the comparison
+open: annotations and docstrings of their own are not drift, and a copy of either helper
+in `Tools/` that is not one of the three listed below fails the list rather than being
+compared with nothing.
 
     python3 Tools/test_retry_drift.py
 
@@ -277,7 +279,13 @@ class ThisTree(unittest.TestCase):
         read = " ".join(ast.dump(piece) for piece in pieces(parsed, "retrieve"))
         for wanted in ("RETRY_STATUSES", "Pow", "URLError", "HTTPError"):
             self.assertIn(wanted, retry)
-        for wanted in ("urlopen", "with_retries"):
+        for wanted in (
+            "build_opener",
+            "HTTPRedirectHandler",
+            "HTTPSOnlyRedirects",
+            "LookupError",
+            "with_retries",
+        ):
             self.assertIn(wanted, read)
 
 
@@ -302,6 +310,17 @@ class Drift(unittest.TestCase):
     def test_a_retrieve_that_forgets_its_timeout_is_named(self):
         found = drift(
             edited("check-ruleset.py", "timeout=timeout", "timeout=None")
+        )
+        self.assertEqual(1, len(found), found)
+        self.assertIn("check-ruleset.py's retrieve differs", found[0])
+
+    def test_a_retrieve_that_allows_an_https_downgrade_is_named(self):
+        found = drift(
+            edited(
+                "check-ruleset.py",
+                'if source == "https" and target.scheme != "https":',
+                "if False:",
+            )
         )
         self.assertEqual(1, len(found), found)
         self.assertIn("check-ruleset.py's retrieve differs", found[0])

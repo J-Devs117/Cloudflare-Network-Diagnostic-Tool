@@ -24,11 +24,12 @@ failing) without a `Validate` run saying so:
   a partial one, and so does one whose definitions are complete but read as no event;
 - `--record` on a fixture writes the reading and passes, a schema key the rule refuses
   exits 1 and names it, an unreadable schema exits 1, and an unknown argument exits 2;
-- the schema read is retried and a refusal is not: HTTP 500, 502, 503 or 504, 408, 425,
-  429 or the shedding 400 is asked again, and a Python 3.8 `socket.timeout` during the
-  read is retried too, a 401, 403 or 404 is reported at once, the pause doubles, the
-  attempts are bounded and the last failure keeps its code, while a body that does not
-  parse is read once because asking again returns the same bytes.
+- the schema read is retried and a refusal is not: every status in `RETRY_STATUSES`
+  (HTTP 500, 502, 503 or 504, 408, 425, 429 or the shedding 400) is asked again, and a
+  Python 3.8 `socket.timeout` during the read is retried too, a 401, 403 or 404 is
+  reported at once, the pause doubles, the attempts are bounded and the last failure
+  keeps its code, while a body that does not parse is read once because asking again
+  returns the same bytes and an HTTPS-to-HTTP redirect is refused before it is followed.
 
 Stdlib only, and no network: the fixture is a dictionary, and `--schema` reads it from a
 temporary file.
@@ -343,27 +344,42 @@ class ReadSchema(unittest.TestCase):
     def setUp(self):
         self.asked = []
         self.slept = []
+        self.handlers = []
         self.addCleanup(mock.patch.stopall)
 
     def patched(self, *answers):
-        """Point `urlopen` at `answers` in turn and record every URL asked for."""
+        """Point the opener at `answers` in turn and record every URL asked for."""
         queue = list(answers)
+        opener = mock.Mock()
 
-        def urlopen(request, timeout=None):
+        def open_request(request, timeout=None):
             self.asked.append(request.full_url)
             answer = queue.pop(0)
             if isinstance(answer, Exception):
                 raise answer
             return answer
 
-        mock.patch.object(check_keys.urllib.request, "urlopen", urlopen).start()
+        def build_opener(*handlers):
+            self.handlers.extend(handlers)
+            return opener
+
+        opener.open.side_effect = open_request
+        mock.patch.object(
+            check_keys.urllib.request, "build_opener", build_opener
+        ).start()
         mock.patch.object(check_keys.time, "sleep", self.slept.append).start()
 
-    def test_a_rate_limited_read_is_retried(self):
-        self.patched(http_error(429), io.BytesIO(b"schema"))
-        self.assertEqual(check_keys.fetch("https://example.test/schema"), b"schema")
-        self.assertEqual(len(self.asked), 2)
-        self.assertEqual(self.slept, [check_keys.RETRY_DELAY])
+    def test_every_retry_status_is_retried(self):
+        for code in sorted(check_keys.RETRY_STATUSES):
+            with self.subTest(code=code):
+                self.asked.clear()
+                self.slept.clear()
+                self.patched(http_error(code), io.BytesIO(b"schema"))
+                self.assertEqual(
+                    check_keys.fetch("https://example.test/schema"), b"schema"
+                )
+                self.assertEqual(len(self.asked), 2)
+                self.assertEqual(self.slept, [check_keys.RETRY_DELAY])
 
     def test_a_read_timeout_is_retried(self):
         class TimedOut(io.BytesIO):
@@ -375,13 +391,39 @@ class ReadSchema(unittest.TestCase):
         self.assertEqual(len(self.asked), 2)
         self.assertEqual(self.slept, [check_keys.RETRY_DELAY])
 
-    def test_a_refused_read_is_reported_at_once(self):
-        self.patched(http_error(404))
-        with self.assertRaises(LookupError) as caught:
-            check_keys.fetch("https://example.test/schema")
-        self.assertIn("HTTP 404", str(caught.exception))
-        self.assertEqual(len(self.asked), 1)
-        self.assertEqual(self.slept, [])
+    def test_refused_statuses_are_reported_at_once(self):
+        for code in (401, 403, 404):
+            with self.subTest(code=code):
+                self.asked.clear()
+                self.slept.clear()
+                self.patched(http_error(code))
+                with self.assertRaises(LookupError) as caught:
+                    check_keys.fetch("https://example.test/schema")
+                self.assertIn(f"HTTP {code}", str(caught.exception))
+                self.assertEqual(len(self.asked), 1)
+                self.assertEqual(self.slept, [])
+
+    def handler(self):
+        self.patched(io.BytesIO(b"schema"))
+        self.assertEqual(check_keys.fetch("https://example.test/schema"), b"schema")
+        self.assertEqual(len(self.handlers), 1)
+        return self.handlers[0]
+
+    def test_an_https_to_http_redirect_is_refused(self):
+        handler = self.handler()
+        request = check_keys.urllib.request.Request("https://example.test/schema")
+        with self.assertRaisesRegex(LookupError, "refused redirect to non-HTTPS"):
+            handler.redirect_request(
+                request, None, 302, "Found", {}, "http://example.test/schema"
+            )
+
+    def test_an_https_redirect_is_followed(self):
+        handler = self.handler()
+        request = check_keys.urllib.request.Request("https://example.test/schema")
+        redirect = handler.redirect_request(
+            request, None, 302, "Found", {}, "https://other.test/schema"
+        )
+        self.assertEqual(redirect.full_url, "https://other.test/schema")
 
     def test_attempts_are_bounded_and_the_last_error_keeps_its_code(self):
         codes = (500, 502, 503, 504, 429)
