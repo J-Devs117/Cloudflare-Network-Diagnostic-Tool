@@ -2094,7 +2094,7 @@ class VerifyReportRule(unittest.TestCase):
         )
         self.assert_fails(
             self.workflow(closing=script),
-            "reads comments from accounts other than `github-actions[bot]`",
+            "reads comments from accounts other than the app's logins",
         )
 
     def test_a_closer_that_pages_issue_comments_for_a_comments_read_fails(self):
@@ -3683,17 +3683,19 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
 
 
 class IssueLookupBotAuthorTest(unittest.TestCase):
-    """The lookup accepts the Actions bot login `gh issue list` returns.
+    """The lookup accepts all three logins the Actions app renders as.
 
-    `gh issue list --json author` returns the GraphQL login `app/github-actions`, while
-    REST uses `github-actions[bot]`. Matching only the REST form made every scheduled run
-    miss the open issue and file a new copy.
+    `gh issue list --json author` returns `app/github-actions` or `github-actions` for the
+    app, while REST uses `github-actions[bot]`. Matching only one form made every scheduled
+    run miss the open issue and file a new copy.
     """
 
-    def test_the_lookup_accepts_both_actions_bot_logins(self):
+    def test_the_lookup_accepts_the_three_app_logins(self):
         self.assertIn("github-actions[bot]", check_workflows.ISSUE_LOOKUP)
         self.assertIn("app/github-actions", check_workflows.ISSUE_LOOKUP)
+        self.assertIn('== \\"github-actions\\"', check_workflows.ISSUE_LOOKUP)
         self.assertIn(" or ", check_workflows.ISSUE_LOOKUP)
+        self.assertNotIn("test(", check_workflows.ISSUE_LOOKUP)
 
 
 class KeyAuditNewestReportRule(unittest.TestCase):

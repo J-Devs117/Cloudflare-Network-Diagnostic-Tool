@@ -236,10 +236,11 @@ guarded by `if: success()` must close it
 again, or the issue outlives the fault it describes. Both steps find the issue by one
 title, kept in a job-level `AUDIT_ISSUE` each step must read: a copy in a step is a second
 place to edit, and one character apart leaves the closer looking for an issue nobody filed.
-The lookup takes the author as well — the Actions bot, whose `gh issue list --json author`
-login is `app/github-actions` while REST uses `github-actions[bot]`, and the lookup accepts
-both — because a participant can file an issue with the audit's title, and a title alone
-would hand that issue the report, or close it as the audit's own.
+The lookup takes the author as well — one of the three logins the `github-actions` app
+renders as (`github-actions[bot]`, `app/github-actions` and `github-actions`), named one by
+one rather than matched as a substring — because a participant can file an issue with the
+audit's title, and a title alone would hand that issue the report, or close it as the
+audit's own.
 Both steps must also set `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}` in their own env, since
 `gh` with no token refuses the write and the failure it exists to report reaches nobody,
 and the reporter must name `GH_REPO: ${{ github.repository }}` as well, since a failed
@@ -887,18 +888,18 @@ DRILL_PASS_CLAIM = "A run that passes closes this issue."
 # A pass proves only its own checkout: an older run can finish after a newer one has
 # already reported a failure, and a closer that closes there takes the newer report away.
 # Every step that closes an issue therefore reads the newest run the issue's body and the
-# comments `github-actions[bot]` wrote, and closes only when that run is not newer than its
+# comments the app's logins wrote, and closes only when that run is not newer than its
 # own — main-health's four closing steps as well as each audit's pass closer. `unread` is
 # what goes wrong without the read, `unpaged` when the comments read is not paged,
-# `unauthored` without limiting comments to the bot, `uncompared` without an id to compare
-# against, and `unguarded` without the comparison itself.
+# `unauthored` without limiting comments to the app's logins, `uncompared` without an id
+# to compare against, and `unguarded` without the comparison itself.
 NEWEST_RUN = {
     "unread": (
         "does not read the newest run the issue's body and comments name, so it cannot "
         "tell a fault it repaired from one a newer run reported"
     ),
     "unauthored": (
-        "reads comments from accounts other than `github-actions[bot]`, so a "
+        "reads comments from accounts other than the app's logins, so a "
         "participant can steer the close with a comment of their own"
     ),
     "uncompared": (
@@ -1507,22 +1508,25 @@ ERREXIT = re.compile(r"(?:^|\s)(?:-[A-Za-z]*e[A-Za-z]*|-o\s+errexit|--errexit)\b
 # that stripped comments and split commands read prose as code; here every line of a step
 # that names the command must be this line, so a comment cannot stand in for it and a second
 # lookup is never covered by the first one's arguments. The lookup also takes the author:
-# `gh issue list --json author` gives the Actions bot as `app/github-actions` while REST
-# uses `github-actions[bot]`; the lookup accepts both, and a participant can file an issue
-# with the audit's own title, so a title alone would hand that issue the report — or close
-# it as the audit's. The author is part of the pinned line, so a step that reads the title
-# alone does not carry the lookup the rule judged.
+# one of the three logins the `github-actions` app renders as — `github-actions[bot]`,
+# `app/github-actions` and `github-actions` — because that login renders more than one way
+# and a participant can file an issue with the audit's own title, so a title alone would
+# hand that issue the report — or close it as the audit's. The three names are matched one
+# by one, not as a substring, since a participant can register a login that only holds the
+# name. The author is part of the pinned line, so a step that reads the title alone does
+# not carry the lookup the rule judged.
 ISSUE_LOOKUP = (
     "number=$(gh issue list --state open --limit 1000 --json number,title,author "
     '--jq ".[] | select(.title == \\"$AUDIT_ISSUE\\" and '
     '(.author.login == \\"github-actions[bot]\\" or '
-    '.author.login == \\"app/github-actions\\")) | .number" | head -1)'
+    '.author.login == \\"app/github-actions\\" or '
+    '.author.login == \\"github-actions\\")) | .number" | head -1)'
 )
 # A pass closes the issue only when no newer run has written on it. An older run can finish
 # after a newer revision has already reported a failure, and closing there would take that
 # report away: every body and comment the audits write names the run that wrote it, and a
 # run id only grows, so the newest id the issue names says whether anything was written
-# since this run started. Only comments from `github-actions[bot]` count: the issue lookup
+# since this run started. Only comments from the app's three logins count: the issue lookup
 # already checks the issue author, but a participant can comment on that issue, and a run
 # link in their comment must not steer the close. The read and the guard it feeds are
 # pinned whole, because a closer that dropped either would close a report it never read.
@@ -1548,20 +1552,24 @@ ISSUE_LAST_RUN_FORMS = (ISSUE_LAST_RUN, ISSUE_LAST_RUN_KEPT)
 # The comments read that feeds it, pinned whole as well. `gh issue view --json comments`
 # answers with the first hundred comments, and the newest report in a long thread is the
 # last one: a closer that read the comments that way would close over a report it never
-# saw. `--jq` keeps only comments written by `github-actions[bot]`, because a participant
+# saw. `--jq` keeps only comments written by the app's three logins, because a participant
 # can comment on the issue and must not steer its closure. The `reported=` line above is a
 # second pin, so a closer that kept the read and lost the page is still named.
 ISSUE_COMMENTS = (
     "comments=$(gh api --paginate "
     '"repos/${{ github.repository }}/issues/$1/comments" --jq '
-    '\'.[] | select(.user.login == "github-actions[bot]") | .body\')'
+    '\'.[] | select(.user.login == "github-actions[bot]" or '
+    '.user.login == "app/github-actions" or '
+    '.user.login == "github-actions") | .body\')'
 )
 # The same read for a step that composes a body of its own, under the names that keep the
 # issue's words out of it.
 ISSUE_COMMENTS_KEPT = (
     "issue_comments=$(gh api --paginate "
     '"repos/${{ github.repository }}/issues/$1/comments" --jq '
-    '\'.[] | select(.user.login == "github-actions[bot]") | .body\')'
+    '\'.[] | select(.user.login == "github-actions[bot]" or '
+    '.user.login == "app/github-actions" or '
+    '.user.login == "github-actions") | .body\')'
 )
 # The same paged reads without the author filter, so a closer that pages but lets another
 # account steer the close fails the author rule rather than the paging one.
@@ -3192,8 +3200,8 @@ def check_verify_report(label, data):
     # `ISSUE_COMMENTS`, `ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` — and each is pinned whole,
     # because a closer that dropped one would close a report it never read. The comments
     # read is its own pin, because `gh issue view` answers with the first hundred of them,
-    # and it keeps only `github-actions[bot]`'s comments, because a participant can comment
-    # on the issue and must not steer its closure.
+    # and it keeps only comments from the app's three logins, because a participant can
+    # comment on the issue and must not steer its closure.
     for _, _, closing_step in closers:
         closing_script = closing_step["run"]
         who = (
@@ -4132,9 +4140,10 @@ def check_scheduled_audit(label, data, audit, sources=None):
     since both steps find the issue by its title and by the account that filed it, that
     title lives once in the job-level `AUDIT_ISSUE`, which each step must read, so neither
     can carry its own copy a character away from the other's; the lookup takes the Actions
-    bot as `app/github-actions` from `gh issue list` or `github-actions[bot]` from REST,
-    because a participant can file an issue with the audit's title and a lookup that read
-    the title alone would write to it;
+    as one of the three logins the app renders as — `github-actions[bot]`,
+    `app/github-actions` and `github-actions` — because a participant can file an issue
+    with the audit's title and a lookup that read the title alone would write to it, and a
+    substring test would accept a participant's login that only holds the name;
     and each must set `GH_TOKEN` to `${{ secrets.GITHUB_TOKEN }}`,
     because an unauthenticated `gh` refuses the write and the issue is never filed or never
     closed; and each must run under `set -o pipefail`, since both read the issue number out

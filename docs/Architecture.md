@@ -211,9 +211,9 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   that row's issue open over a fault already fixed, and both issue steps must read the
   job-level `AUDIT_ISSUE`, since the title is the only thing either uses to find the issue
   and a copy in one step would be a second place to drift from, and the lookup also takes
-  the author, the Actions bot (`app/github-actions` from `gh issue list --json author`,
-  `github-actions[bot]` from REST), because an issue a participant files under the audit's
-  title is neither written to nor closed as the audit's, and both must set
+  the author, one of the app's three logins (`github-actions[bot]`, `app/github-actions`
+  and `github-actions`) named one by one, because an issue a participant files under the
+  audit's title is neither written to nor closed as the audit's, and both must set
   `GH_TOKEN` to `${{ secrets.GITHUB_TOKEN }}` in their own env, since an unauthenticated
   `gh` refuses the write and the issue would be neither filed nor closed, and the reporter
   names `GH_REPO` from the context as well, since a failed checkout leaves `gh` no `origin`
@@ -226,7 +226,7 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   first failure, and so the first off that page — on it, and whose author names the account
   that filed it, while a comment or a second lookup beside the pinned line fails rather
   than standing in for it, and every step that can close an issue reads the newest run id
-  the issue's body and `github-actions[bot]`'s comments name and leaves it open when a
+  the issue's body and the app's three logins' comments name and leaves it open when a
   newer run wrote there, so a participant's comment cannot steer the close and an older
   pass cannot close a newer report, comparing digit strings by length then order so an
   out-of-range id cannot fail open, and `verify-release.yml`'s closer reads the same run
