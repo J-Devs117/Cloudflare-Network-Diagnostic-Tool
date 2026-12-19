@@ -422,6 +422,11 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- The observation times in the five scheduled audits now come from the `Date` header of
+  a GitHub API response, not the runner's clock, so clock skew between runners cannot
+  flip the order of markers. `Tools/check-workflows.py` holds each audit step and issue
+  step to that source, and `Tools/test_check_workflows.py` covers the header read and
+  the runner-clock failures.
 - `Tools/check-workflows.py` now rejects an explicit `concurrency.queue: null` alongside
   values other than `single` or `max`, so the actionlint suppression for the newer key
   cannot hide an invalid value; `Tools/test_check_workflows.py` pins the null case.

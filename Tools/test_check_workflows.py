@@ -109,6 +109,7 @@ runs — need it, and skip without.
 """
 
 import ast
+import calendar
 import contextlib
 import importlib.util
 import io
@@ -143,12 +144,19 @@ CAP = (
     "fi\n"
 )
 
+def audit_run(script):
+    """The audit step's observation time lines and the command that runs the audit."""
+    return "\n".join(check_workflows.AUDIT_OBSERVED_AT) + "\n" + f"python {script}"
+
+
 def read_runs_helper():
     """The closer comparison helper, read helper, post-close retry and definitions."""
     return (
         "\n".join(check_workflows.ISSUE_NEWER_FUNCTION)
         + "\n"
         + check_workflows.ISSUE_RUN_ATTEMPT
+        + "\n"
+        + check_workflows.ISSUE_OBSERVED_AT
         + "\n"
         + "read_runs() {\n"
         '  body=$(gh issue view "$1" --json body --jq \'.body\') || return 1\n'
@@ -3742,7 +3750,7 @@ class ScheduledAuditRule:
     ):
         step = {
             "name": "Run the audit",
-            "run": run if run is not None else f"python {self.AUDIT['script']}",
+            "run": run if run is not None else audit_run(self.AUDIT["script"]),
         }
         if env is not None:
             step["env"] = env
@@ -4064,13 +4072,66 @@ class ScheduledAuditRule:
         )
 
     def test_an_interpreter_with_flags_and_a_version_passes(self):
+        run = (
+            "\n".join(check_workflows.AUDIT_OBSERVED_AT)
+            + "\n"
+            + f"python3.12 -u -B {self.AUDIT['script']}"
+        )
         self.assertEqual(
-            self.failures(
-                self.workflow(
-                    env=self.token(), run=f"python3.12 -u -B {self.AUDIT['script']}"
-                )
-            ),
+            self.failures(self.workflow(env=self.token(), run=run)),
             [],
+        )
+
+    def audit_step(self, data):
+        return next(
+            step
+            for step in data["jobs"]["audit"]["steps"]
+            if step.get("name") == "Run the audit"
+        )
+
+    def test_an_audit_step_that_uses_the_runner_clock_fails(self):
+        data = self.workflow(env=self.token())
+        self.audit_step(data)["run"] = (
+            'echo "OBSERVED_AT=$(date +%s)" >> "$GITHUB_ENV"\n'
+            + f"python {self.AUDIT['script']}"
+        )
+        self.assert_fails(
+            data,
+            "does not record the observation time from a GitHub API response header",
+        )
+
+    def test_an_audit_step_that_records_the_time_after_the_audit_fails(self):
+        data = self.workflow(env=self.token())
+        self.audit_step(data)["run"] = (
+            f"python {self.AUDIT['script']}\n"
+            + "\n".join(check_workflows.AUDIT_OBSERVED_AT)
+        )
+        self.assert_fails(
+            data,
+            "records its observation time only after the audit started",
+        )
+
+    def test_an_audit_step_that_also_reads_the_runner_clock_fails(self):
+        data = self.workflow(env=self.token())
+        self.audit_step(data)["run"] += (
+            '\necho "OBSERVED_AT=$(date +%s)" >> "$GITHUB_ENV"'
+        )
+        self.assert_fails(
+            data,
+            "reads its observation time from the runner clock",
+        )
+
+    def test_a_report_that_also_reads_the_runner_clock_fails(self):
+        data = self.workflow(env=self.token())
+        step = next(
+            step
+            for step in data["jobs"]["audit"]["steps"]
+            if step.get("name") == "Open or refresh the audit issue"
+        )
+        step["run"] += "\nobserved_at=${OBSERVED_AT:-$(date +%s)}"
+        self.assert_fails(
+            data,
+            "also reads the observation time from the runner clock",
         )
 
     def test_a_dropped_issue_step_fails(self):
@@ -5344,6 +5405,105 @@ gh() {
         self.assertEqual(log, "reopen: 42\nclose: 42\n")
 
 
+@unittest.skipUnless(
+    shutil.which("bash"),
+    "running the observation-time helper offline needs Bash",
+)
+class ObservedAtClockRule(unittest.TestCase):
+    """The marker time comes from GitHub's response header, not the runner's clock."""
+
+    DATE = "Fri, 19 Dec 2026 12:34:56 GMT"
+    EPOCH = calendar.timegm((2026, 12, 19, 12, 34, 56, 0, 0, 0))
+
+    def run_shell(self, body):
+        with tempfile.TemporaryDirectory() as directory:
+            script = pathlib.Path(directory) / "step.sh"
+            script.write_text(body, encoding="utf-8")
+            env = {
+                "PATH": os.environ.get("PATH", os.defpath),
+                "LC_ALL": "C",
+                "FAKE_DATE": self.DATE,
+            }
+            bash = shutil.which("bash")
+            # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
+            return subprocess.run(
+                [bash, "--noprofile", "--norc", "-eo", "pipefail", "step.sh"],
+                cwd=directory,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                encoding="utf-8",
+                timeout=5,
+            )
+
+    def gh_stub(self, header="Date"):
+        return (
+            "gh() {\n"
+            '  [ "$1 $2 $3" = "api --include rate_limit" ] || {\n'
+            '    printf \'unexpected gh call: %s\\n\' "$*" >&2\n'
+            "    return 8\n"
+            "  }\n"
+            f"  printf 'HTTP/2.0 200 OK\\r\\n{header}: %s\\r\\n\\r\\n{{}}' \"$FAKE_DATE\"\n"
+            "}\n"
+        )
+
+    def test_the_response_date_header_sets_the_observation_time(self):
+        for header in ("Date", "date"):
+            with self.subTest(header=header):
+                body = (
+                    "set -o errexit\n"
+                    + self.gh_stub(header)
+                    + "unset OBSERVED_AT\n"
+                    + check_workflows.ISSUE_OBSERVED_AT
+                    + "\nprintf '%s\\n' \"$observed_at\"\n"
+                )
+                result = self.run_shell(body)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, f"{self.EPOCH}\n")
+
+    def test_a_set_observation_time_is_kept_without_calling_the_api(self):
+        body = (
+            "set -o errexit\n"
+            "gh() { printf 'gh must not be called\\n' >&2; return 8; }\n"
+            "OBSERVED_AT=123\n"
+            + check_workflows.ISSUE_OBSERVED_AT
+            + "\nprintf '%s\\n' \"$observed_at\"\n"
+        )
+        result = self.run_shell(body)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "123\n")
+
+    def test_the_audit_step_records_server_time_in_the_env_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env_file = pathlib.Path(directory) / "github-env"
+            body = (
+                "set -o errexit\n"
+                + self.gh_stub()
+                + "unset OBSERVED_AT\n"
+                + "\n".join(check_workflows.AUDIT_OBSERVED_AT).replace(
+                    "$GITHUB_ENV", str(env_file)
+                )
+                + "\n"
+            )
+            result = self.run_shell(body)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                env_file.read_text(encoding="utf-8"),
+                f"OBSERVED_AT={self.EPOCH}\n",
+            )
+
+    def test_a_response_without_a_date_header_fails(self):
+        body = (
+            "set -o errexit\n"
+            "gh() { printf 'HTTP/2.0 200 OK\\r\\n\\r\\n{}'; }\n"
+            "unset OBSERVED_AT\n"
+            + check_workflows.ISSUE_OBSERVED_AT
+            + "\nprintf '%s\\n' \"$observed_at\"\n"
+        )
+        result = self.run_shell(body)
+        self.assertNotEqual(result.returncode, 0)
+
+
 class KeyAuditNewestReportRule(unittest.TestCase):
     """A passing run must not close an issue a newer run has written on.
 
@@ -5389,7 +5549,7 @@ class KeyAuditNewestReportRule(unittest.TestCase):
         }
         audit = {
             "name": "Audit the key sets against the schema",
-            "run": f"python {self.AUDIT['script']}",
+            "run": audit_run(self.AUDIT["script"]),
             "env": {"GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}"},
         }
         drill = {
@@ -5464,6 +5624,18 @@ class KeyAuditNewestReportRule(unittest.TestCase):
         run = self.close().replace(check_workflows.ISSUE_RUN_ID + "\n", "", 1)
         problems = self.problems_for(self.closer(run))
         self.assertTrue(any("no id of its own" in problem for problem in problems), problems)
+
+    def test_a_closer_without_its_observation_time_fails(self):
+        run = self.close().replace(check_workflows.ISSUE_OBSERVED_AT + "\n", "", 1)
+        problems = self.problems_for(self.closer(run))
+        self.assertTrue(
+            any(
+                "does not record when it observed what it judged from a GitHub API "
+                "response header" in problem
+                for problem in problems
+            ),
+            problems,
+        )
 
     def test_a_closer_without_the_newest_run_read_fails(self):
         problems = self.problems_for(self.closer(self.close(read=False)))
@@ -5696,6 +5868,20 @@ class MainHealthNewestReportRule(unittest.TestCase):
                         ]
                     ),
                     1,
+                )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_a_step_that_stops_recording_the_server_clock_fails(self):
+        for name in self.STEPS:
+            with self.subTest(step=name):
+                data = self.shipped()
+                step = self.step(data, name)
+                self.assertIn(check_workflows.ISSUE_OBSERVED_AT, step["run"])
+                self.without(step, [check_workflows.ISSUE_OBSERVED_AT])
+                self.assertIn(
+                    f"the step {name!r} does not record when it observed what it judged "
+                    "from a GitHub API response header",
+                    "\n".join(self.failures(data)),
                 )
 
     @unittest.skipUnless(HAVE_YAML, PATTERN)
@@ -8759,6 +8945,7 @@ class KeyDriftClosedResolution(unittest.TestCase):
             env["DRILL_TITLE"] = drill_title
             env["AUDIT_ISSUE"] = real_title
             env["AUDIT_DRILL_ISSUE"] = drill_title
+            env["OBSERVED_AT"] = "1797683696"
             # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
             result = subprocess.run(
                 [bash, "--noprofile", "--norc", "-c", fake_gh + script],

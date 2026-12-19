@@ -943,6 +943,10 @@ NEWEST_RUN = {
         "compares the newest report without this run's attempt, so a rerun of the same "
         "run id cannot be ordered against it"
     ),
+    "unclocked": (
+        "does not record when it observed what it judged from a GitHub API response "
+        "header, so clock skew between runners can flip the marker order"
+    ),
     "unkeyed": (
         "does not define is_newer to compare observation time, run id and attempt, so "
         "a rerun of an older run id cannot be ordered against a later observation"
@@ -2077,8 +2081,22 @@ ISSUE_RUN_ID = "run_id=${{ github.run_id }}"
 ISSUE_RUN_ATTEMPT = "run_attempt=${{ github.run_attempt }}"
 # The time this run observed what it judged, set before the audit step and carried with
 # every failure marker, so a fresh observation from a rerun of an older run id can update
-# the issue while a delayed older observation still cannot replace a newer one.
-ISSUE_OBSERVED_AT = "observed_at=${OBSERVED_AT:-$(date +%s)}"
+# the issue while a delayed older observation still cannot replace a newer one. The time
+# comes from the Date header of a GitHub API response, not the runner's clock: markers
+# from different runners are compared by time, and a clock difference between those
+# runners can flip the order. `gh api --include` prints the response headers, whose Date
+# line is GitHub's GMT time, and `date -u -d` turns that time into an epoch.
+GITHUB_CLOCK = (
+    "api_date=$(gh api --include rate_limit | tr -d '\\r' | "
+    "sed -n 's/^[Dd][Aa][Tt][Ee]:[[:space:]]*//p' | head -1); "
+    "[ -n \"$api_date\" ] || exit 1; date -u -d \"$api_date\" +%s"
+)
+ISSUE_OBSERVED_AT = "observed_at=${OBSERVED_AT:-$(" + GITHUB_CLOCK + ")}"
+AUDIT_OBSERVED_AT = (
+    "observed_at=$(" + GITHUB_CLOCK + ")",
+    'echo "OBSERVED_AT=$observed_at" >> "$GITHUB_ENV"',
+)
+RUNNER_CLOCK = re.compile(r"\$\(\s*date(?:\s+-u)?\s+\+%s\s*\)")
 # Compare two markers by observation time when both carry one, and by run id and attempt
 # otherwise. Older markers without a time or attempt stay ordered by run id and count as
 # attempt 1. The shared helper keeps reruns of an older run id from being judged by that
@@ -2375,6 +2393,8 @@ def newest_run_problems(script, messages):
         yield messages["uncompared"]
     if ISSUE_RUN_ATTEMPT not in script:
         yield messages["unattempted"]
+    if ISSUE_OBSERVED_AT not in script:
+        yield messages["unclocked"]
     if ISSUE_NEWER_REPORT not in script:
         yield messages["unguarded"]
         return
@@ -5735,6 +5755,10 @@ past 65,536 characters is refused with a 422 that files nothing.
     is chosen inside a branch on both drill inputs and before the lookup, and a run that
     is not a drill closes the drill's issue again, so it does not outlive the drill.
 
+    Every audit step records the observation time from the Date header of a GitHub API
+    response, not the runner's clock, and every issue step carries the same source; a
+    clock difference between runners could otherwise flip the marker order.
+
     Every reporter also has to name the repository for `gh` in its own env, whatever
     composes its body: a failed checkout leaves no `origin` for `gh` to infer, and the step
     that reports that failure is the one such a run reaches, so without it that step writes
@@ -5910,6 +5934,31 @@ past 65,536 characters is refused with a 422 that files nothing.
                     f"{audit['request']}s run on whatever that value authorises, or on no "
                     "token at all"
                 )
+            if not has_lines(script, AUDIT_OBSERVED_AT):
+                fail(
+                    f"{label}: the step running {audit['script']} does not record the "
+                    "observation time from a GitHub API response header before it runs "
+                    "the audit, so clock skew between runners can flip the marker order"
+                )
+            elif RUNNER_CLOCK.search(script):
+                fail(
+                    f"{label}: the step running {audit['script']} reads its observation "
+                    "time from the runner clock, so clock skew between runners can flip "
+                    "the marker order"
+                )
+            else:
+                observed_span = lines_span(script, AUDIT_OBSERVED_AT)
+                invoked = invocation.search(script)
+                if (
+                    observed_span is not None
+                    and invoked is not None
+                    and observed_span[1] > invoked.start()
+                ):
+                    fail(
+                        f"{label}: the step running {audit['script']} records its "
+                        "observation time only after the audit started, so the marker "
+                        "can carry a time later than the data the audit read"
+                    )
     if not auditing:
         fail(
             f"{label}: no step invokes {audit['script']} through python, so "
@@ -5941,6 +5990,16 @@ past 65,536 characters is refused with a 422 that files nothing.
         )
         return
     script = guarded[0]["script"]
+    if (
+        not audit.get("body_compare")
+        and ISSUE_RUN_MARKER in script
+        and ISSUE_OBSERVED_AT not in script
+    ):
+        fail(
+            f"{label}: the failure report never records when it observed what it "
+            "judged from a GitHub API response header, so clock skew between runners "
+            "can flip the marker order"
+        )
     # The pinned reconcile helper comments only when it reopens an issue after a close,
     # so it is not the per-run refresh comment the form rule bars or requires.
     scan_script = script
@@ -6019,8 +6078,9 @@ past 65,536 characters is refused with a 422 that files nothing.
             ),
             (
                 ISSUE_OBSERVED_AT,
-                "never records when it observed what it judged",
-                "so a rerun of an older run id cannot update a newer body",
+                "never records when it observed what it judged from a GitHub API "
+                "response header",
+                "so clock skew between runners can flip the marker order",
             ),
             (
                 ISSUE_RUN_ATTEMPT,
@@ -7571,6 +7631,12 @@ past 65,536 characters is refused with a 422 that files nothing.
             for problem in [*newest_run_problems(script, newest), *checks]:
                 fail(f"{label}: {who} {problem}")
     for entry in reports:
+        if ISSUE_OBSERVED_AT in entry["script"] and RUNNER_CLOCK.search(entry["script"]):
+            who = f"the step {entry['name']!r}" if entry.get("name") else "a step"
+            fail(
+                f"{label}: {who} also reads the observation time from the runner "
+                "clock, so clock skew between runners can flip the marker order"
+            )
         for problem in reporter_reconcile_problems(entry["script"]):
             who = f"the step {entry['name']!r}" if entry.get("name") else "a step"
             fail(f"{label}: {who} {problem}")
