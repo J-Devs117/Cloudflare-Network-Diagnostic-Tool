@@ -6304,6 +6304,10 @@ NOT_CHECKS = {
         "the width rule `check-changelog-width.py` and `check-doc-width.py` import, "
         "not a script"
     ),
+    "observed_at.py": (
+        "a module the five scheduled audit scripts import to record OBSERVED_AT from "
+        "the Date header of their own API response, not a script"
+    ),
 }
 # The subprocess entry points that take a text mode. A call naming one of these with
 # `text=True` or `universal_newlines=True` and no `encoding` decodes with the locale's

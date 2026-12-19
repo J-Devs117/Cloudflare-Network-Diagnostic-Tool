@@ -111,6 +111,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import observed_at
+
 HERE = Path(__file__).resolve().parent
 WORKFLOW_RULE = HERE / "check-workflows.py"
 # The ruleset this repository keeps `main` behind. The API has no notion of "the one that
@@ -379,7 +381,9 @@ def retrieve(request, timeout=TIMEOUT):
 
     def ask():
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read()
+            body = response.read()
+            observed_at.record(response.headers)
+            return body
 
     return with_retries(ask)
 
@@ -399,6 +403,7 @@ def read_ruleset(repo, ruleset, token=None):
     try:
         return json.loads(retrieve(request).decode("utf-8")), None
     except urllib.error.HTTPError as error:
+        observed_at.record(error.headers)
         detail = error.read().decode("utf-8", "replace")
         if error.code == 403 and rate_limited(error, detail):
             return None, rate_limited_message(error, detail)
@@ -413,6 +418,7 @@ def read_ruleset(repo, ruleset, token=None):
 
 
 def main(argv=None):
+    observed_at.reset()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--repo",

@@ -129,6 +129,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -o errexit
+          : "${OBSERVED_AT:?the audit recorded no observation time from a GitHub API response header}"
           # The issue lookup below pipes `gh` into `head`, and a pipeline reports the status
           # of its last command: without pipefail a failed lookup reads as "no issue", so
           # this step would file a second issue instead of rewriting one.
@@ -222,6 +223,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -o errexit
+          : "${OBSERVED_AT:?the audit recorded no observation time from a GitHub API response header}"
           # `head` is the last command of the pipeline, so on its own it decides the
           # pipeline's status: a refused or failed lookup would look like "no issue open",
           # the step would exit 0, and the issue would stay open over a fault already

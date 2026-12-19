@@ -312,6 +312,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
   the last one reported, and the single read for an unparseable body;
   `Tools/test_retry_drift.py` now holds all three copies of the helper equal, including
   this one.
+- The five scheduled audit scripts now record `OBSERVED_AT` in `GITHUB_ENV` from the
+  `Date` header of their own GitHub API response through `Tools/observed_at.py`. Issue and
+  close steps require that value and fail when it is missing. `Tools/test_observed_at.py`
+  covers header parsing, the one-time write and the workflow wiring, and
+  `Tools/test_retry_drift.py` holds all three retry copies to recording the response
+  `Date`.
 - `Tools/check-dispatcher.py` now defaults to
 
   `hyrated117/Cloudflare-Network-Diagnostic-Tool` and names

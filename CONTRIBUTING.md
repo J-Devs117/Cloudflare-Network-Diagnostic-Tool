@@ -334,7 +334,10 @@ order, so an out-of-range value cannot make `[ -gt ]` fail open into the close b
 rule also requires exactly one `/comments` line in a closer, the pinned filtered line, so
 a second unfiltered read or a commented-out filter cannot hide an unfiltered read beside
 it. All five `SCHEDULED_AUDITS` entries declare them with `newest`, so an audit added
-without them fails `Validate`. `.github/workflows/verify-release.yml`'s closer carries the
+without them fails `Validate`. Each scheduled audit script records `OBSERVED_AT` in
+`GITHUB_ENV` from the `Date` header of its own GitHub API response through
+`Tools/observed_at.py`; its issue and close steps require that value and fail when it is
+missing. `.github/workflows/verify-release.yml`'s closer carries the
 same lines, held by `check_verify_report` in that file's rule: an older verification of a
 tag can finish after a newer one reported a failure, and a close there takes that report
 away. The rule holds every step whose script can close an issue,

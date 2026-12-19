@@ -354,6 +354,8 @@ class ReadSchema(unittest.TestCase):
             answer = queue.pop(0)
             if isinstance(answer, Exception):
                 raise answer
+            if not hasattr(answer, "headers"):
+                answer.headers = {}
             return answer
 
         mock.patch.object(check_keys.urllib.request, "urlopen", urlopen).start()
