@@ -66,7 +66,9 @@ Store the same value as the GitHub Actions repository secret
 The workflow reads it into the checker step, so a missing or different value means no run
 verifies. A missing Actions secret prints a `::warning` at the start of the audit log and
 step summary, and signed dispatches that do not verify report a stop once they are older
-than the bound. A missing Worker secret throws a line naming `WORKER_HEARTBEAT_SECRET`
+than the bound. When a proof does not verify, the log and step summary name the cause:
+`stale timestamp`, `wrong signature`, or `missing secret`, without printing the secret
+value. A missing Worker secret throws a line naming `WORKER_HEARTBEAT_SECRET`
 once per cron; the dashboard steps below apply to both secret names.
 
 ### Confirm the live binding first

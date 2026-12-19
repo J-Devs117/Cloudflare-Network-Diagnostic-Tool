@@ -24,6 +24,8 @@ copy. That holds the two signers together without a second implementation of the
 The unknown state is bounded too: signed dispatches that do not verify hold it for at most
 the same bound, then report a stop that names the heartbeat secret. A missing secret in
 the checker prints a clear warning at once, because no dispatch can verify without it.
+When a proof fails, the log and step summary name the cause: stale timestamp, wrong
+signature, or missing secret, and never print the secret value.
 """
 
 import contextlib
@@ -191,6 +193,8 @@ class VerdictTest(unittest.TestCase):
         fresh, line = self.judge(run(hours=0.05, secret=OTHER_SECRET))
         self.assertIsNone(fresh)
         self.assertIn("signature does not verify", line)
+        self.assertIn("wrong signature", line)
+        self.assertNotIn(OTHER_SECRET, line)
 
     def test_a_tampered_proof_does_not_count(self):
         created = AT - timedelta(hours=0.05)
@@ -200,6 +204,7 @@ class VerdictTest(unittest.TestCase):
         )
         self.assertIsNone(fresh)
         self.assertIn("signature does not verify", line)
+        self.assertIn("wrong signature", line)
 
     def test_an_old_proof_replayed_on_a_new_run_does_not_count(self):
         old_issued = int((AT - timedelta(hours=4.0)).timestamp())
@@ -207,12 +212,14 @@ class VerdictTest(unittest.TestCase):
             run(hours=0.05, proof_token=proof(old_issued))
         )
         self.assertIsNone(fresh)
-        self.assertIn("signature does not verify", line)
+        self.assertIn("stale timestamp", line)
+        self.assertNotIn("wrong signature", line)
 
     def test_a_missing_secret_verifies_nothing(self):
         fresh, line = self.judge(run(hours=0.05), secret="")
         self.assertIsNone(fresh)
         self.assertIn("unverified dispatch", line)
+        self.assertIn("missing secret", line)
 
     def test_unverified_signed_attempts_inside_the_bound_stay_unknown(self):
         fresh, line = self.judge(
@@ -221,6 +228,7 @@ class VerdictTest(unittest.TestCase):
         self.assertIsNone(fresh)
         self.assertIn("does not report a stop yet", line)
         self.assertIn("more than 3h old", line)
+        self.assertIn("wrong signature", line)
 
     def test_unverified_signed_attempts_past_the_bound_report_a_stop(self):
         # A Worker that signs with the wrong secret, or a missing Actions secret, keeps
@@ -234,6 +242,7 @@ class VerdictTest(unittest.TestCase):
         self.assertIn("more than the 3h bound", line)
         self.assertIn("does not match", line)
         self.assertIn("secret is missing", line)
+        self.assertIn("wrong signature", line)
         self.assertIn("npx wrangler secret put WORKER_HEARTBEAT_SECRET", line)
 
     def test_the_unverified_bound_moves_with_the_flag(self):
@@ -247,6 +256,7 @@ class VerdictTest(unittest.TestCase):
         )
         self.assertIs(fresh, False)
         self.assertIn("secret is missing", line)
+        self.assertIn("missing secret", line)
         self.assertIn("WORKER_HEARTBEAT_SECRET", line)
 
     def test_unsigned_marker_runs_do_not_start_the_unverified_bound(self):
@@ -446,7 +456,53 @@ class ReportTest(unittest.TestCase):
         self.assertIn("::warning::WORKER_HEARTBEAT_SECRET is not set", text)
         self.assertIn("\nstalled: ", "\n" + text)
         self.assertIn("secret is missing", text)
+        self.assertIn("missing secret", text)
+        self.assertNotIn(SECRET, text)
         self.assertTrue(text.rstrip().endswith("state: complete"))
+
+    def test_each_failed_proof_cause_reaches_the_log_and_summary(self):
+        old_issued = int((AT - timedelta(hours=4.0)).timestamp())
+        cases = (
+            (
+                "stale timestamp",
+                {"workflow_runs": [run(hours=0.05, proof_token=proof(old_issued))]},
+                SECRET,
+            ),
+            (
+                "wrong signature",
+                {"workflow_runs": [run(hours=0.05, secret=OTHER_SECRET)]},
+                SECRET,
+            ),
+            ("missing secret", {"workflow_runs": [run(hours=0.05)]}, ""),
+        )
+        for cause, body, secret in cases:
+            with self.subTest(cause=cause):
+                folder = tempfile.TemporaryDirectory()
+                self.addCleanup(folder.cleanup)
+                path = Path(folder.name) / "summary.md"
+                held = os.environ.get(dispatcher.STEP_SUMMARY)
+                os.environ[dispatcher.STEP_SUMMARY] = str(path)
+                out = io.StringIO()
+                try:
+                    with contextlib.redirect_stdout(out):
+                        dispatcher.main(
+                            [],
+                            reader=lambda repo, token, body=body: (body, None),
+                            now=AT,
+                            secret=secret,
+                        )
+                finally:
+                    if held is None:
+                        os.environ.pop(dispatcher.STEP_SUMMARY, None)
+                    else:
+                        os.environ[dispatcher.STEP_SUMMARY] = held
+                text = out.getvalue()
+                summary = path.read_text(encoding="utf-8")
+                self.assertIn(cause, text)
+                self.assertIn(cause, summary)
+                for value in (SECRET, OTHER_SECRET):
+                    self.assertNotIn(value, text)
+                    self.assertNotIn(value, summary)
 
     def test_a_run_with_no_date_ends_incomplete_and_files_nothing(self):
         # The issue step reads `state: ` to decide whether silence is a clear, and a run

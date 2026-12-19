@@ -754,7 +754,8 @@ jobs:
       # the timer unknown; signed dispatches that do not verify hold that unknown state for
       # at most the same three hours, then report a stop that names
       # `WORKER_HEARTBEAT_SECRET`. A missing Actions secret prints a warning in the checker
-      # step on every run.
+      # step on every run. When a proof does not verify, the log and step summary name the
+      # cause: stale timestamp, wrong signature, or missing secret, without printing it.
       # This read and the issue step below run after a failed audit too, and neither is
       # gated on `success()`: a red tip and a stopped timer are two faults, and the audit's
       # own issue names only the first. A run that finds both files both issues. A failed

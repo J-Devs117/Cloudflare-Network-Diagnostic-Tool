@@ -324,7 +324,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
   issue step keeps an open finding and files nothing. That unknown state is bounded:
   signed dispatches that do not verify report a stop once the oldest is older than the
   bound, naming `WORKER_HEARTBEAT_SECRET`, and a missing Actions secret prints a
-  `::warning` on every run. On 2026-12-12 a drill's hand
+  `::warning` on every run. When a proof fails to verify, the checker names the cause in
+  the log and step summary (`stale timestamp`, `wrong signature`, or `missing secret`)
+  without printing the secret value. On 2026-12-12 a drill's hand
   dispatch, two minutes old, closed the real finding #399 that was 44.6h old, with "the
   timer is starting this workflow again"; that finding is reopened.
   `Tools/test_check_dispatcher.py` pins the signed, tampered, replayed and unverified

@@ -32,7 +32,9 @@ new history. That unknown state is bounded by the same `--max-age-hours` value: 
 signed dispatches that do not verify have been in the listing for longer than that bound,
 this reports a stop and names `WORKER_HEARTBEAT_SECRET`, because the Worker and the
 repository secret do not match or one is missing. A missing secret in this step prints a
-`::warning` at once, since no run can verify without it. Once a signed run exists, hand
+`::warning` at once, since no run can verify without it. When a proof does not verify, the
+log and step summary also name the cause: `missing secret`, `wrong signature`, or
+`stale timestamp`, without printing the secret. Once a signed run exists, hand
 dispatches still cannot hide a stop. The bound is
 `--max-age-hours` (3 by default): the timer asks for a run every fifteen minutes, so
 twelve slots in a row with none is a fault, and three hours is far longer than the write a
@@ -179,6 +181,53 @@ def proof_of(run):
     return int(issued_text), signature
 
 
+def proof_failure(run, secret):
+    """Why a run's proof fails to verify, or None when it verifies or is absent.
+
+    The answer is `missing secret`, `wrong signature`, or `stale timestamp`, or None when
+    the run carries no readable proof or the proof verifies. The secret value is never
+    part of the answer.
+    """
+    if not isinstance(run, dict):
+        return None
+    parsed = proof_of(run)
+    if parsed is None:
+        return None
+    if not isinstance(secret, str) or not secret:
+        return "missing secret"
+    issued, signature = parsed
+    message = f"{PROOF_SCOPE}:{issued}"
+    expected = hmac.new(
+        secret.encode("utf-8"), message.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    if not hmac.compare_digest(expected, signature):
+        return "wrong signature"
+    created = started_of(run)
+    if created is not None:
+        issued_at = datetime.fromtimestamp(issued, tz=timezone.utc)
+        if abs((created - issued_at).total_seconds()) > PROOF_SKEW_SECONDS:
+            return "stale timestamp"
+    return None
+
+
+def proof_cause(run, secret):
+    """A sentence naming why a run's proof failed, or None when no cause is known."""
+    cause = proof_failure(run, secret)
+    if cause == "missing secret":
+        return f"missing secret: {HEARTBEAT_SECRET_ENV} is not set in this step"
+    if cause == "wrong signature":
+        return (
+            "wrong signature: the proof does not match "
+            f"{HEARTBEAT_SECRET_ENV}"
+        )
+    if cause == "stale timestamp":
+        return (
+            f"stale timestamp: the signed time is more than {PROOF_SKEW_SECONDS} "
+            "seconds from the run's creation time"
+        )
+    return None
+
+
 def valid_proof(run, secret):
     """Whether a run carries a fresh, valid HMAC proof from the Worker's shared secret.
 
@@ -186,24 +235,9 @@ def valid_proof(run, secret):
     within `PROOF_SKEW_SECONDS` of the run's creation, so a proof copied from an old run
     cannot be replayed on a new one. A missing secret verifies nothing.
     """
-    if not isinstance(run, dict) or not isinstance(secret, str) or not secret:
+    if not isinstance(run, dict):
         return False
-    parsed = proof_of(run)
-    if parsed is None:
-        return False
-    issued, signature = parsed
-    message = f"{PROOF_SCOPE}:{issued}"
-    expected = hmac.new(
-        secret.encode("utf-8"), message.encode("utf-8"), hashlib.sha256
-    ).hexdigest()
-    if not hmac.compare_digest(expected, signature):
-        return False
-    created = started_of(run)
-    if created is not None:
-        issued_at = datetime.fromtimestamp(issued, tz=timezone.utc)
-        if abs((created - issued_at).total_seconds()) > PROOF_SKEW_SECONDS:
-            return False
-    return True
+    return proof_of(run) is not None and proof_failure(run, secret) is None
 
 
 def from_worker(run, secret):
@@ -291,18 +325,26 @@ def verdict(runs, now, bound_hours, binding=FROM_CODE, secret=""):
     if not runs:
         recent = []
         attempts = []
+        recent_cause = None
+        attempt_cause = None
         for run in all_runs:
             moment = started_of(run)
             if moment is None:
                 continue
+            cause = proof_cause(run, secret)
             if (now - moment).total_seconds() / 3600.0 <= bound_hours:
                 recent.append(moment)
+                if cause and (recent_cause is None or moment > recent_cause[0]):
+                    recent_cause = (moment, cause)
             if proof_of(run) is not None:
                 attempts.append(moment)
+                if cause and (attempt_cause is None or moment > attempt_cause[0]):
+                    attempt_cause = (moment, cause)
         if attempts:
             oldest = min(attempts)
             if (now - oldest).total_seconds() / 3600.0 > bound_hours:
                 at = oldest.strftime(STAMP)
+                cause = f" Cause: {attempt_cause[1]}." if attempt_cause else ""
                 return False, (
                     f"no {EVENT} run of {WORKFLOW} on {BRANCH} carries a valid signed "
                     f"Worker heartbeat: the oldest signed dispatch that does not verify "
@@ -312,17 +354,18 @@ def verdict(runs, now, bound_hours, binding=FROM_CODE, secret=""):
                     f"`{HEARTBEAT_SECRET_ENV}` to one random value in both the Worker "
                     f"(`npx wrangler secret put {HEARTBEAT_SECRET_ENV}`) and Settings -> "
                     "Secrets and variables -> Actions, then wait for the next dispatch. "
-                    "Hand dispatches cannot provide a valid signature, so they do not "
-                    "clear this finding"
+                    f"Hand dispatches cannot provide a valid signature, so they do not "
+                    f"clear this finding.{cause}"
                 )
         if recent:
             at = max(recent).strftime(STAMP)
+            cause = f" Cause: {recent_cause[1]}." if recent_cause else ""
             return None, (
                 f"no {EVENT} run of {WORKFLOW} on {BRANCH} carries a valid signed Worker "
                 f"heartbeat yet, and an unverified dispatch began at {at} inside "
                 f"the {bound_hours:g}h bound: it could be an older Worker, a hand "
                 f"dispatch, or a run whose `{HEARTBEAT_SECRET_ENV}` signature does not "
-                "verify, so this run does not report a stop yet. Signed dispatches that "
+                f"verify, so this run does not report a stop yet.{cause} Signed dispatches that "
                 f"do not verify report a stop once they are more than {bound_hours:g}h "
                 "old. Deploy the Worker with the shared heartbeat secret so a signed run "
                 "establishes the new history"
