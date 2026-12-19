@@ -34,6 +34,7 @@ as `Test session survival after a failed tool call`.
 Usage: python3 Tools/test_session_survival.py
 """
 
+import importlib.util
 import json
 import os
 import shutil
@@ -432,8 +433,9 @@ def debug_stderr(env):
     quotes a malformed status line a remote endpoint sent. Both servers are driven
     through three paths: the line is one escaped ASCII record, a closed stderr pipe
     cannot turn the tool result into -32602, and a full stderr pipe nobody drains cannot
-    hold the reply or the exit. A fourth, Python-only probe makes `select` report a full
-    pipe writable, as macOS can, and requires the immediate write to return.
+    hold the reply or the exit; Node's detached helper must not hold shutdown when its
+    write is blocked. A fifth, Python-only probe makes `select` report a full pipe
+    writable, as macOS can, and requires the immediate write to return.
     """
     def doh(message_id, origin):
         message = {
@@ -560,9 +562,98 @@ def debug_stderr(env):
         shared_reply(stdout.decode("utf-8"), f"{label} with a full stderr pipe")
         expect(process.returncode == 0, f"{label} exits cleanly with a full stderr pipe", str(process.returncode))
 
-    # 4. On macOS `select` can report a full pipe writable while a write would still
+    # 4. Node's debug helper is detached, so a write that never finishes must not hold
+    # the reply or the exit. Make the helper's stderr write block in a preload, and send
+    # two failed requests: both must be answered, the second debug line must be dropped,
+    # and the process must exit while the helper is still blocked.
+    block_helper = """
+const fs = require('node:fs');
+const marker = process.env.CNDT_TEST_DEBUG_BLOCK;
+const release = process.env.CNDT_TEST_DEBUG_RELEASE;
+if (marker && release) {
+  const writeSync = fs.writeSync;
+  fs.writeSync = (fd, ...args) => {
+    if (fd !== 2) return writeSync.call(fs, fd, ...args);
+    fs.appendFileSync(marker, 'blocked\\n');
+    const wait = new Int32Array(new SharedArrayBuffer(4));
+    while (!fs.existsSync(release)) Atomics.wait(wait, 0, 0, 25);
+    return 0;
+  };
+}
+"""
+    with tempfile.TemporaryDirectory() as scratch:
+        preload = Path(scratch) / "block-debug-helper.cjs"
+        preload.write_text(block_helper, encoding="utf-8")
+        marker = Path(scratch) / "blocked"
+        release = Path(scratch) / "release"
+        blocked_env = dict(
+            closed_env,
+            CNDT_TEST_DEBUG_BLOCK=str(marker),
+            CNDT_TEST_DEBUG_RELEASE=str(release),
+            NODE_OPTIONS=f'--require "{preload.as_posix()}"',
+        )
+        # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
+        process = subprocess.Popen(
+            dict(servers)["node"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=blocked_env,
+        )
+        process.stdin.write(doh(1, closed) + doh(3, closed) + ping)
+        process.stdin.close()
+        try:
+            deadline = time.monotonic() + 10
+            while not marker.exists() and process.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            expect(marker.exists(), "node debug helper starts and blocks its write", "marker missing")
+            try:
+                code = process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                expect(False, "node exits while the debug helper is blocked", "timed out")
+                process.kill()
+                process.wait(timeout=5)
+            else:
+                expect(code == 0, "node exits while the debug helper is blocked", str(code))
+            stdout = process.stdout.read().decode("utf-8")
+            messages = [json.loads(line) for line in stdout.splitlines() if line.strip()]
+            failed = [
+                ((message.get("result") or {}).get("structuredContent") or {})
+                for message in messages
+                if message.get("id") in (1, 3)
+            ]
+            expect(
+                len(failed) == 2
+                and all(result.get("status") == "error" and result.get("error") == "Request failed" for result in failed),
+                "node answers both requests while the debug helper is blocked",
+                stdout[:300],
+            )
+            expect(
+                any(message.get("id") == 2 and message.get("result") == {} for message in messages),
+                "node answers ping while the debug helper is blocked",
+                stdout[:300],
+            )
+            expect(
+                marker.read_text(encoding="utf-8").splitlines() == ["blocked"],
+                "node drops a debug line while the previous write is pending",
+                marker.read_text(encoding="utf-8")[:100],
+            )
+        finally:
+            release.touch()
+            stderr = process.stderr.read().decode("utf-8")
+            expect(stderr == "", "blocked node debug helper writes nothing", repr(stderr[:200]))
+            process.stderr.close()
+            process.stdout.close()
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+
+    # 5. On macOS `select` can report a full pipe writable while a write would still
     # block. Make it say so here and require the immediate write to return, with the
-    # descriptor flags it found restored.
+    # descriptor flags it found restored. Windows has no `fcntl`, so skip this probe.
+    if importlib.util.find_spec("fcntl") is None:
+        print("skip python writable-pipe probe: fcntl is unavailable")
+        return
     read_end, write_end = full_stderr_pipe()
     probe = """
 import fcntl

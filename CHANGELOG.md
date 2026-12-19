@@ -15,12 +15,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 ### Security
 - Node's `CNDT_DEBUG` diagnostic now escapes remote text to one ASCII line, caps it at
-  1024 characters and writes it on one worker thread that does not keep the process
-  alive: a line that arrives while the previous write is pending is dropped, so a stalled
-  stderr reader cannot hold the reply or the exit. Python keeps at most one fallback
-  diagnostic worker when `select` cannot check stderr, so a full pipe cannot add one
-  thread per failed request. Documentation and the workflow checker now name the debug
-  scope, the DoH fallback message and the checkout v6+ credential file accurately.
+  1024 characters and writes it through a detached helper process that cannot hold the
+  process open: only one line is in flight, and a line that arrives while the previous
+  write is pending is dropped, so a stalled stderr reader cannot hold the reply or the
+  exit. Python keeps at most one fallback diagnostic worker when `select` cannot check
+  stderr, so a full pipe cannot add one thread per failed request. Documentation and the
+  workflow checker now name the debug scope, the DoH fallback message and the checkout
+  v6+ credential file accurately.
 - Python's `CNDT_DEBUG` diagnostic for a failed `doh_test` is now escaped to one ASCII
   line and written by `write_debug()`, so it cannot change the reply or stall the
   session. The exception text can quote a malformed status line a remote endpoint sent;

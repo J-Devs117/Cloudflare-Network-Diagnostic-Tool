@@ -1,13 +1,12 @@
 #!/usr/bin/env node
 
 /** Cloudflare network diagnostics over newline-delimited JSON-RPC on stdio. */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import dns from 'node:dns';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import { domainToASCII, pathToFileURL } from 'node:url';
-import { Worker } from 'node:worker_threads';
 
 const PROTOCOL_VERSION = '2024-11-05';
 // The only version this server speaks. `initialize` echoes it when a client asks for it
@@ -265,61 +264,51 @@ const validHostname = (name) =>
   /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$/.test(name);
 const log = (...args) => console.error(...args);
 
-// `CNDT_DEBUG` lines are written by one worker thread: `console.error` writes a pipe
-// synchronously on Windows and a terminal synchronously on POSIX, so a stalled stderr
-// reader would hold the reply. Only one line is in flight; a line arriving while the
-// previous write is pending is dropped, as Python's `write_debug()` does. The worker is
-// not referenced, so a blocked write cannot keep the process alive at EOF.
+// `CNDT_DEBUG` lines are written by a short detached helper process: `console.error`
+// writes a pipe synchronously on Windows and a terminal synchronously on POSIX, and a
+// worker thread is joined when the process exits, so a stalled stderr reader could hold
+// the reply or the exit. Only one line is in flight; a line arriving while the previous
+// write is pending is dropped, as Python's `write_debug()` does. The helper is detached
+// and not referenced, so a blocked write cannot keep this process alive at EOF.
 const DEBUG_LOG_WAIT_MS = 500;
-const DEBUG_WRITER_SOURCE = `
+const DEBUG_HELPER_SOURCE = `
 const fs = require('node:fs');
-const { parentPort } = require('node:worker_threads');
-parentPort.on('message', (line) => {
-  try { fs.writeSync(2, line); } catch {}
-  parentPort.postMessage(true);
-});
+const data = fs.readFileSync(0);
+try { fs.writeSync(2, data); } catch {}
 `;
-let debugWorker = null;
-let debugWorkerFailed = false;
+let debugFailed = false;
 let debugPending = false;
 let debugWaiters = [];
 
 const writeDebug = (line) => {
-  if (debugPending || debugWorkerFailed) return;
-  if (debugWorker === null) {
-    try {
-      const worker = new Worker(DEBUG_WRITER_SOURCE, { eval: true });
-      const finish = () => {
-        debugPending = false;
-        for (const resolve of debugWaiters.splice(0)) resolve();
-      };
-      worker.on('message', finish);
-      worker.on('error', () => {
-        debugWorkerFailed = true;
-        debugWorker = null;
-        finish();
-      });
-      worker.on('exit', () => {
-        debugWorker = null;
-        finish();
-      });
-      worker.unref();
-      debugWorker = worker;
-    } catch {
-      debugWorkerFailed = true;
-      return;
-    }
-  }
+  if (debugPending || debugFailed) return;
   debugPending = true;
   try {
-    debugWorker.postMessage(`${line}\n`);
+    const child = spawn(process.execPath, ['-e', DEBUG_HELPER_SOURCE], {
+      stdio: ['pipe', 'ignore', 'inherit'],
+      detached: true,
+      windowsHide: true,
+    });
+    const finish = () => {
+      debugPending = false;
+      for (const resolve of debugWaiters.splice(0)) resolve();
+    };
+    child.once('error', () => {
+      debugFailed = true;
+      finish();
+    });
+    child.once('exit', finish);
+    child.unref();
+    child.stdin.once('error', () => {});
+    child.stdin.end(`${line}\n`);
   } catch {
+    debugFailed = true;
     debugPending = false;
   }
 };
 
 // At EOF a pending line gets a short time to land on a normal stderr; after that the
-// unreferenced worker cannot hold the process open.
+// detached helper cannot hold the process open.
 const waitForDebug = () => {
   if (!debugPending) return Promise.resolve();
   return new Promise((resolve) => {
