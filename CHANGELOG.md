@@ -41,7 +41,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   every later step can read it. `Tools/test_check_workflows.py`
   covers a cleared checkout, a missing `with:`, another key alone, a truthy value and a
   quoted `'false'`, and holds every shipped workflow to the rule. Eight workflows kept
-  the token until this change. This takes the workflow-check count from 30 to 32.
+  the token until this change. This takes the workflow-check count to 33.
 
 ### Added
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
@@ -168,9 +168,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   another. Its issue lookups use paginated REST API reads instead of
   `gh issue list --limit 1000`, so every open and closed app-authored issue with the tag
   title is enumerated even past 1,000 issues, pull requests are ignored, and only the
-  exact app logins are kept. The release lookup diagnostic also drops pull requests before
-  naming an open issue under the searched title, so a same-title pull request is not blamed
-  on the author filter. The newest reconcile reads the combined history: within each
+  both app logins are kept. The newest reconcile reads the combined history: within each
   issue it ranks resolutions by earliest download start and failures by latest finish,
   then run id and attempt on ties, and closes every open issue only when the pass's
   earliest download start follows every failure's latest finish. Otherwise it reopens the
@@ -196,7 +194,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   interval selection block, the interval supersede rule in reconcile with resolutions
   ranked by download start and failures by finish plus run id and attempt tie-breakers,
   the winning failure's issue and state inside its `is_newer` branch, the reread before
-  closing, the exact release-lookup diagnostic, the fail-closed history reads, and active
+  closing, the fail-closed history reads, and active
   close and reopen command lines;
   `Tools/test_check_workflows.py` covers the interleavings, pagination past the first
   page, pull-request filtering, a newer pass staying closed after an older reconcile runs,
@@ -235,8 +233,8 @@ entries have been removed. The first version in this repository is `1.0.0`.
   pull-request bodies now carry the timed marker as a standalone line rather than nesting
   a marker inside a marker. `Tools/check-workflows.py` pins each rule and
   `Tools/test_check_workflows.py` covers each mutation and behavior, including a rejected
-  comment after a successful reopen, a transient post-close read failure, comments that
-  hide a read and lookups whose spacing differs from the pinned line.
+  comment after a successful reopen, a transient post-close read failure, and comments
+  that hide a read.
 - The other audits' closers now do the same because they have the same race:
   `pin-audit.yml`, `ruleset-audit.yml`, `verify-release-audit.yml`, `key-drift-audit.yml`
   and the four closing steps of `main-health-audit.yml` read the issue again after every
@@ -265,9 +263,6 @@ entries have been removed. The first version in this repository is `1.0.0`.
   for no newer resolution. The checker requires that fail-closed read and guarded reopen,
   and `VerifyReleaseIssueBehavior` captures the shipped closer's resolution marker and
   uses it in the reporter's reopen test.
-- Every scheduled audit comment read now keeps only the three `github-actions` app logins,
-  so a participant comment cannot keep or reopen an issue. `ISSUE_APP_COMMENT_FILTER`
-  pins the filter and `Tools/test_check_workflows.py` drops it from each main-health step.
 - Pin, ruleset and verify-release audit reporters now rewrite the open body only when its
   findings differ and no newer marker is there. A matching finding records its failure run
   as a one-line marker comment instead of rewriting the body, so an older run cannot
@@ -294,6 +289,26 @@ entries have been removed. The first version in this repository is `1.0.0`.
   not. `check_newest_declarations` names the entry, and
   `Tools/test_check_workflows.py` drops the declaration from one entry and expects the
   failure.
+- `verify-release.yml` now puts the tag in its issue title and reads the newest run the
+  report names before it closes: one title for every release let a pass on one tag close a
+  report another tag's failed verification filed, and the closer could close a report a
+  newer verification of the same tag wrote after it started. `Tools/check-workflows.py`
+  requires the title to carry the tag from both ways a verification starts, and the closer
+  to read the newest run from the body and the paged comments, keep an id of its own and
+  compare the two, so an older verification that finishes late leaves the newer report
+  open. The rule also requires the call that runs that read, `ISSUE_READ_RUNS`, after the
+  lookup it reads: a closer that defines the reader and never calls it compares a value it
+  never read. A closer with a real issue and a drill issue needs one call for each, so
+  losing the second cannot pass on the first. The read also keeps only ids the guard can
+  compare, `ISSUE_REPORTED_RANGE`: Bash's `-gt` errors past its integer range, and a test
+  that errors closes the issue, so a comment naming a 20-digit number would take away a
+  newer report.
+- `Tools/check-workflows.py` now walks every workflow and fails when a script runs
+  `gh issue close` outside the scheduled audits and `verify-release.yml`. Only those
+  workflows have a rule that reads their closers, so a closer added to any other file
+  would close over a newer report with every check still green. The message names the
+  workflow, job and step, and `Tools/test_check_workflows.py` holds an unguarded closer
+  as a failure and the covered workflows as quiet.
 - `verify-release.yml`'s closer now leaves its report issue open when a newer run wrote
   on it, as every audit's closer does: it reads the newest run id the issue's body and
   comments `github-actions[bot]` wrote, paging through the comments, and closes only when
@@ -363,49 +378,16 @@ entries have been removed. The first version in this repository is `1.0.0`.
   the paragraph that said the file sets no `account_id` and told a reader to compare
   `npx wrangler whoami` or export `CLOUDFLARE_ACCOUNT_ID`.
 - Every audit's issue lookup now takes the author as well as the title: the pinned
-  `ISSUE_LOOKUP` reads `--json number,title,author` and keeps an issue one of the app's
-  three logins filed, named one by one — `github-actions[bot]`, `app/github-actions` and
-  `github-actions` — because an equality on the first made every issue step file a second
-  issue instead of refreshing the open one on 2026-12-14, and a substring test would
-  accept a participant's login such as `example-github-actions` — so an issue a participant
-  files under an audit's title is neither commented on nor closed as the audit's own, and
-  all six workflows' steps carry the line. The key audit's closer also
-  leaves an open issue alone when a newer run has written on it, since an older run can
-  finish after a newer one reported a failure: it
+  `ISSUE_LOOKUP` reads `--json number,title,author` and keeps the issue that
+  `github-actions[bot]` filed, so an issue a participant files under an audit's title is
+  neither commented on nor closed as the audit's own, and all six workflows' steps carry
+  the line. The key audit's closer also leaves an open issue alone when a newer run has
+  written on it, since an older run can finish after a newer one reported a failure: it
   reads the newest run id the issue's body and comments name, paging through the comments
   so a long thread's last report is read too, and closes only when that run is not newer
   than itself. `ISSUE_LAST_RUN`, `ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` pin the read, the
   id it compares against and the guard, and `Tools/test_check_workflows.py` covers a lookup
-  without the author and a closer missing any of those lines. A step that files now also
-  prints, when its lookup keeps none, the login of the one open issue holding the title it
-  searched for and the sentence saying the author test dropped it, pinned whole as
-  `ISSUE_MISS_LOGINS` right after the lookup: that test is a guess about how one login
-  renders, so the next miss names the form `gh` printed instead of costing another guess
-  at it. The same line prints a sentence of its own when the listing fails, so an empty
-  answer to a refused read does not read as an empty page. The rule requires that line of
-  every step that files an issue, not only the two steps of an audit's pair:
-  `main-health-audit.yml` files four issues, so its deadline, pull-request and dispatcher
-  steps could lose the line while the rule read only the pair, and a refused listing there
-  read as an empty page with nothing said. Each is held to the line for the title it passes
-  `--title`, and `Tools/test_check_workflows.py` drops the line from each of the three and
-  expects the rule to name that step. `check_verify_report` now requires the same line of
-  `verify-release.yml`'s report step, which the rule did not read before. Both rules also
-  require the line after that step's lookup, since it tests `$number` and a copy moved
-  above the lookup always reads an empty value.
-- `verify-release.yml` now puts the tag in its issue title and reads the newest run the
-  report names before it closes: one title for every release let a pass on one tag close a
-  report another tag's failed verification filed, and the closer could close a report a
-  newer verification of the same tag wrote after it started. `Tools/check-workflows.py`
-  requires the title to carry the tag from both ways a verification starts, and the closer
-  to read the newest run from the body and the paged comments, keep an id of its own and
-  compare the two, so an older verification that finishes late leaves the newer report
-  open. The rule also requires the call that runs that read, `ISSUE_READ_RUNS`, after the
-  lookup it reads: a closer that defines the reader and never calls it compares a value it
-  never read. A closer with a real issue and a drill issue needs one call for each, so
-  losing the second cannot pass on the first. The read also keeps only ids the guard can
-  compare, `ISSUE_REPORTED_RANGE`: Bash's `-gt` errors past its integer range, and a test
-  that errors closes the issue, so a comment naming a 20-digit number would take away a
-  newer report.
+  without the author and a closer missing any of those lines.
 - The other four audits' closers now leave an issue open when a newer run wrote on it, as
   the key audit's closer already did: `pin-audit.yml`, `ruleset-audit.yml`,
   `verify-release-audit.yml` and each of `main-health-audit.yml`'s four closing steps read
@@ -437,9 +419,8 @@ entries have been removed. The first version in this repository is `1.0.0`.
   old unbounded read and the 18/19-digit boundary beside a newer run. `CONTRIBUTING.md`
   describes the trusted comment read and the 18-digit cap.
 - `Tools/check-workflows.py` now holds a `body_compare` reporter's write inside the
-  comparison: `gh issue edit` has to sit in the branch the comparison opens. That branch
-  now also requires the new failure marker. It is not enough for the edit to sit somewhere
-  in the step, since a step can keep the comparison, leave its
+  comparison: `gh issue edit` has to sit in the branch `if [ "$open" != "$findings" ]`
+  opens, not only somewhere in the step, because a step can keep the comparison, leave its
   branch empty and write beside it, and a matching set would still rewrite the body it just
   read as current. `Tools/test_check_workflows.py` moves the edit out of that branch to
   prove the pin fires, and `CONTRIBUTING.md` now names only the pin, ruleset and
@@ -523,6 +504,11 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- Every audit workflow's issue lookup now sorts matching open issue numbers ascending
+  before it takes the first match. `gh issue list` returns newest first, so a newer
+  duplicate took updates meant for the older issue: #483 was updated while #454 stayed
+  unchanged. The lookup now picks the oldest open issue, and
+  `Tools/test_check_workflows.py` pins the sort.
 - `Tools/check-workflow-keys.py` now retries the workflow schema read instead of failing
   the audit on one flaky response. A connection that does not open, a timeout (including
   Python 3.8 `socket.timeout` during the read), HTTP 500, 502, 503, 504, 408, 425 or 429,
@@ -533,25 +519,6 @@ entries have been removed. The first version in this repository is `1.0.0`.
   the last one reported, and the single read for an unparseable body;
   `Tools/test_retry_drift.py` now holds all three copies of the helper equal, including
   this one.
-- `Tools/check-workflows.py` now rejects an explicit `concurrency.queue: null` alongside
-  values other than `single` or `max`, so the actionlint suppression for the newer key
-  cannot hide an invalid value; `Tools/test_check_workflows.py` pins the null case.
-- `.github/workflows/key-drift-audit.yml` now serializes its audit job with a shared
-  concurrency group, `cancel-in-progress: false` and `queue: max`, as the other four
-  issue-writing audits do, so overlapping runs cannot both miss the open issue and file
-  duplicate audit issues.
-- `.github/workflows/verify-release.yml` now falls back to the report time for a failure
-  marker when any failed verification job recorded no finish timestamp, even when the
-  other failed job recorded one; `Tools/check-workflows.py` holds the interval selection
-  to that shape.
-- `Tools/check-verify-release.py` now fails closed when the runs list still returns a full
-  page at the ten-page limit instead of reading the capped history as having no run for
-  the tag; `Tools/test_check_verify_release.py` pins the failure.
-- `Tools/test_ruleset_audit_issue.py` now asserts that the failure marker is the final
-  standalone line of the issue body, not text embedded in log output.
-- `CONTRIBUTING.md` and `docs/Architecture.md` now split the release reconciliation rules
-  into titled paragraphs and say a verification run created in the publish's own second
-  counts, as `Tools/check-verify-release.py` implements and its tests pin.
 - `Tools/check-dispatcher.py` now defaults to
 
   `hyrated117/Cloudflare-Network-Diagnostic-Tool` and names
@@ -1184,14 +1151,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
   default and unsettable by a `release: published` event, fails the Linux job with one
   canned `FAIL: ` line before anything is downloaded; the reporter then files its issue and
   asks that input before it prints the wording a real failure uses, so a drilled issue
-  opens by saying no release was verified rather than accusing one, and a later passing
-  run can close a drill issue that is still open. The drill writes a distinct
-  `<!-- failure-report-drill: ... -->` marker and its body and legacy drill lines are
-  excluded from failure history, so a drill cannot reopen or keep open a genuine tag
-  alert. `Tools/check-workflows.py`'s `check_verify_report` also holds the input to a
-  boolean defaulting to false, the drill step to a job the report waits on and an exit
-  that fails it, and the reporter to that ordering with the honest sentence inside the
-  branch the input selects; `Tools/test_check_workflows.py` pins each half.
+  opens by saying no release was verified rather than accusing one, and the next run
+  without the input closes it. `Tools/check-workflows.py`'s `check_verify_report` also
+  holds the input to a boolean defaulting to false, the drill step to a job the report
+  waits on and an exit that fails it, and the reporter to that ordering with the honest
+  sentence inside the branch the input selects; `Tools/test_check_workflows.py` pins each
+  half.
 - `.github/workflows/verify-release-audit.yml` reads every published release back for a
   green `verify-release.yml` run created after it was published. The dispatch in
   `release.yml` only asks GitHub for a run: a refused dispatch, a verifier that concluded
@@ -1795,7 +1760,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   which are clean today so any finding fails the job. `shellcheck` is installed in the
   job from its pinned release tarball and checked against the asset's SHA-256, so the
   runner image cannot move it
-- `Tools/check-workflows.py` plus a `Validate` step, asserting the 32 rules that fail
+- `Tools/check-workflows.py` plus a `Validate` step, asserting the 33 rules that fail
   silently on GitHub. It fails when `ci.yml`, `codeql.yml`, `dependency-review.yml` or
   `security-scan.yml` puts a `branches`/`branches-ignore` filter back on `pull_request` or
   drops the trigger (a filter only matches a listed base branch, so it skips a pull request

@@ -226,7 +226,7 @@ must be in a family, named in `NOT_HERE` with the workflow that runs it, or name
 belongs to the release procedure, `version_sites.py` is a module the version tools
 import, and `validate-json.py` is a skip because `ci.yml` runs it with a path.
 
-`Tools/check-workflows.py` uses the same pinned PyYAML and asserts 32 things that fail
+`Tools/check-workflows.py` uses the same pinned PyYAML and asserts 33 things that fail
 silently on GitHub. A `branches:` filter on `pull_request` only matches a pull request whose
 base is listed, so with `main` as the one long-lived branch it still skips a pull request
 opened from a fork against its own branch; in `ci.yml`, `codeql.yml`, `dependency-review.yml`
@@ -302,10 +302,10 @@ run just filed. Both steps read the title from one job-level `AUDIT_ISSUE` rathe
 keeping a copy, because the title is all either one uses to find the issue: a second copy is
 a second place to edit, and one character apart leaves the closer searching for an issue
 nobody filed, so the rule requires the variable and requires both steps to read it. The
-lookup also takes the author: one of the three logins the `github-actions` app renders as —
-`github-actions[bot]`, `app/github-actions` and `github-actions` — which is the account both
-steps write as, named one by one because that login renders more than one way and a
-substring test would accept a participant's login that only holds the name. Anyone with
+lookup also takes the author: one of the two logins the `github-actions` app renders as —
+`github-actions[bot]` or `app/github-actions` — which is the account both steps write as,
+named one by one because a substring test would accept a participant's login that only
+holds the name. Anyone with
 permission to file an issue can file one under the audit's title, and a lookup that read the
 title alone would comment the report on that issue, or close it as if the audit had filed
 it. Each of
@@ -327,23 +327,12 @@ than borrowing its arguments, and a line that drops the author is not it either.
 `verify-release.yml`'s issue steps instead enumerate every issue in each state through
 paginated REST API reads pinned as `RELEASE_ISSUE_LOOKUP`, `RELEASE_CLOSED_ISSUE_LOOKUP`,
 `RELEASE_OPEN_NUMBERS` and `RELEASE_CLOSED_NUMBERS`; the jq filter drops pull requests,
-keeps only the exact tag title and three app logins, and the paginated read has no
-1,000-issue window. Its miss line is pinned as `RELEASE_ISSUE_MISS_LOGINS` and uses the
-same paginated open-issue read, also dropping pull requests so a same-title pull request
-is not named as an issue the author test dropped. A step that
-files also prints, when its lookup keeps none, the login of the one open issue holding the
-title it searched for, and says that the author test dropped it: that test is a guess about
-how one login renders, and on 2026-12-14 the log named no form at all, so the next miss
-names the form `gh` printed instead of costing another guess at it. It also prints a
-sentence of its own when the listing fails, so a refused read is not read as an empty page.
-The line is pinned whole as `ISSUE_MISS_LOGINS`, right after the lookup, so it reads the
-number that lookup set, and the rule requires it there: a copy moved above the lookup tests
-an empty `$number` and reports a title that was never searched for. Every step that files
-an issue must carry it, not only the two steps of an audit's pair: main-health's deadline,
-pull-request and dispatcher steps get the same line with the title variable they search,
-and each is held to the line for the title it passes `--title`, so a step added later
-cannot file under a new title without one. `verify-release.yml`'s report step is held to
-it too, by `check_verify_report`. Every step that closes an issue also leaves it open when
+keeps only the exact tag title and both app logins, and the paginated read has no
+1,000-issue window, and `check_verify_report` holds the report step to that lookup.
+Every step that files an issue finds it through the lookup pinned for its title:
+main-health's deadline, pull-request and dispatcher steps pass their own title variable
+and are held to the lookup for it, so a step added later cannot file under a new title
+without one. Every step that closes an issue also leaves it open when
 a newer run has written on it: it reads the newest run id the issue's body and comments
 name, since a run id only grows, and closes only when that run is not newer than itself, so
 a pass that finishes after a newer revision reported a failure cannot take that report away.
@@ -368,8 +357,8 @@ that starts an audit report or `Verifying`, and the opening lines of key-drift a
 verify-release failure comments. It
 ignores indented diagnostics. `ISSUE_REPORT_MARKER`, `ISSUE_RESOLUTION_MARKER` and
 `ISSUE_LEGACY_*` pin these reads. The `comments` lookup pages through every comment and
-keeps only the three app logins, so a participant comment can neither keep nor reopen an
-issue and a report past the first hundred comments is still read. `ISSUE_LAST_RUN`,
+keeps only `github-actions[bot]`'s comments, so a participant comment can neither keep nor
+reopen an issue and a report past the first hundred comments is still read. `ISSUE_LAST_RUN`,
 `ISSUE_RUN_ID`, `ISSUE_RUN_ATTEMPT`, `ISSUE_READ_RUNS`, `ISSUE_NEWER_FUNCTION` and
 `ISSUE_NEWER_REPORT` pin the read, the id and attempt it compares against, the call that
 runs the read, the shared comparison helper and the guard, and each comparison needs the
@@ -429,7 +418,7 @@ Scheduled reporters and closers compare observation time, run id and attempt thr
 `is_newer`; GitHub keeps `github.run_id` unchanged on reruns, so the attempt and the
 observation time order a rerun and a fresh read of an older run id correctly.
 `verify-release.yml` uses its own release key with the same ordering. Only comments from
-the three app logins count, pinned as `ISSUE_APP_COMMENT_FILTER`; `ISSUE_COMMENTS` and
+`github-actions[bot]` count, pinned as `ISSUE_APP_COMMENT_FILTER`; `ISSUE_COMMENTS` and
 `ISSUE_COMMENTS_KEPT` pin the paged, filtered comment read. The rule requires exactly one
 `/comments` line in a closer, the pinned filtered line, so a second unfiltered read or a
 commented-out filter cannot hide an unfiltered read beside it. Run ids and times past 18
@@ -1403,10 +1392,11 @@ one.
 `<!-- failure-report: <run url> attempt=<n> from=<epoch> at=<epoch> -->` and
 resolutions marked `<!-- resolution: <run url> attempt=<n> from=<epoch> at=<epoch> -->`
 separately, keeps only the exact
-app logins on the lookups and the comment read, and fails closed when any body, state or
-comments request fails. The open and closed issue lookups enumerate every issue in each state
-through `gh api --paginate`, drop pull requests, and keep only the exact title and app
-logins, so the read is not bounded by `gh issue list --limit 1000`.
+app logins on the lookups and `github-actions[bot]` on the comment read, and fails
+closed when any body, state or comments request fails. The open and closed issue lookups
+enumerate every issue in each state through `gh api --paginate`, drop pull requests, and
+keep only the exact title and both app logins, so the read is not bounded by
+`gh issue list --limit 1000`.
 
 **Concurrency and shared audit rules.** The top-level concurrency group stays per run so
 verification and report runs are never replaced while they wait. The same read-and-reopen

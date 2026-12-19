@@ -211,11 +211,10 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   that row's issue open over a fault already fixed, and both issue steps must read the
   job-level `AUDIT_ISSUE`, since the title is the only thing either uses to find the issue
   and a copy in one step would be a second place to drift from, and the lookup also takes
-  the author, one of the three logins the `github-actions` app renders as —
-  `github-actions[bot]`, `app/github-actions` and `github-actions` — the account both steps
-  write as. Each login is named one by one because a substring test would accept a
-  participant's login that only holds the name, and an issue a participant files under the
-  audit's title is
+  the author, one of the two logins the `github-actions` app renders as —
+  `github-actions[bot]` or `app/github-actions` — the account both steps write as. Each
+  login is named one by one because a substring test would accept a participant's login
+  that only holds the name, and an issue a participant files under the audit's title is
   neither written to nor closed as the audit's, and both must set
   `GH_TOKEN` to `${{ secrets.GITHUB_TOKEN }}` in their own env, since an unauthenticated
   `gh` refuses the write and the issue would be neither filed nor closed, and the reporter
@@ -226,16 +225,12 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   "no issue open" and leave the step green with the issue untouched, and both read it
   through the one lookup pinned whole in `Tools/check-workflows.py`, whose `--limit 1000`
   is past the 30 newest issues `gh` answers with and keeps the audit issue — open since the
-  first failure, and so the first off that page — on it, and whose author names the account
-  that filed it, while a comment or a second lookup beside the pinned line fails rather
-  than standing in for it, and a step that files prints, when its lookup keeps none, the
-  login of the one open issue holding the title it searched for and the sentence saying the
-  author test dropped it, pinned whole as `ISSUE_MISS_LOGINS` right after the lookup, so the
-  next miss names the form `gh` printed rather than costing another guess, and a listing
-  that fails gets a sentence of its own rather than reading as an empty page, and every
-  step that files an issue carries that line rather than only the two of an audit's pair,
-  each with the title it passes `--title` — main-health files four issues, so its
-  deadline, pull-request and dispatcher steps are held to theirs —
+  first failure, and so the first off that page — on it, whose `sort -n` then picks the
+  oldest open match instead of a newer duplicate, and whose author names the account that
+  filed it, while a comment or a second lookup beside the pinned line fails rather than
+  standing in for it, and every step that files an issue finds it through the lookup
+  pinned for its title, each with the title it passes `--title` — main-health files four
+  issues, so its deadline, pull-request and dispatcher steps are held to theirs —
   and every step that can close an issue reads the newest failure and resolution run ids
   the issue names. It leaves the issue open when a newer failure is newer than its own run
   and newer than the newest resolution, so an older pass cannot close a newer report or
@@ -243,9 +238,9 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   value past Bash's integer range makes the comparison error and an error closes the issue.
   Failure markers are anchored lines, and older unmarked reports are read from an audit or
   `Verifying` first line and the key-drift or verify-release failure comment wording.
-  Comment reads page through every comment and keep only the three app logins, so a
-  participant comment changes nothing and a report past the first hundred comments is still
-  read.
+  Comment reads page through every comment and keep only `github-actions[bot]`'s
+  comments, so a participant comment changes nothing and a report past the first hundred
+  comments is still read.
   The reporter replaces the body only when its findings differ, because a comment per run
   would bury the set a reader comes for. A matching finding records its run as a one-line
   failure marker comment instead, so an older run cannot replace newer findings while

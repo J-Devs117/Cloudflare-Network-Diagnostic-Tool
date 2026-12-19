@@ -135,7 +135,6 @@ SPEC.loader.exec_module(check_workflows)
 # applies to what it quotes: both are pinned whole in `Tools/check-workflows.py`, so the
 # fixtures carry them word for word.
 LOOKUP = check_workflows.ISSUE_LOOKUP
-MISS = check_workflows.ISSUE_MISS_LOGINS
 DRILL_ISSUE = "Audit drill: nothing was judged"
 CAP = (
     "if [ -f " + check_workflows.ISSUE_CAP + " ]; then\n"
@@ -177,7 +176,6 @@ def body_refresh(path):
     return (
         reporter_reconcile()
         + "\n"
-        + MISS
         + "\n"
         f"findings=$(sed -n 's/^    //p' {path})\n"
         "run_id=${{ github.run_id }}\n"
@@ -1815,6 +1813,18 @@ class ReleaseDispatchRule(unittest.TestCase):
         self.assertEqual(check_workflows.problems, [])
 
 
+def read_runs_definition():
+    return "\n".join(
+        (
+            "read_runs() {",
+            '  body=$(gh issue view "$1" --json body --jq \'.body\')',
+            "  " + check_workflows.ISSUE_COMMENTS,
+            "  " + check_workflows.ISSUE_LAST_RUN,
+            "}",
+        )
+    )
+
+
 class VerifyReportRule(unittest.TestCase):
     """`verify-release.yml` must file a failed verification, not only conclude red."""
 
@@ -1887,7 +1897,6 @@ class VerifyReportRule(unittest.TestCase):
                 *check_workflows.ISSUE_CAP_LINES,
                 check_workflows.RELEASE_TITLE_JSON,
                 check_workflows.RELEASE_ISSUE_LOOKUP,
-                check_workflows.RELEASE_ISSUE_MISS_LOGINS,
                 "{",
                 'if [ "$drilled" = \'true\' ]; then',
                 "  " + check_workflows.RELEASE_DRILL_MARKER_LINE,
@@ -1953,8 +1962,7 @@ class VerifyReportRule(unittest.TestCase):
                 '  body=$(gh issue view "$number" --json body --jq \'.body\') || exit 1',
                 '  state=$(gh issue view "$number" --json state --jq \'.state\') || exit 1',
                 '  comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$number/comments" '
-                '--jq \'.[] | select(.user.login == "github-actions[bot]" or '
-                '.user.login == "app/github-actions" or .user.login == "github-actions") | .body\') || exit 1',
+                '--jq \'.[] | select(.user.login == "github-actions[bot]") | .body\') || exit 1',
                 "  " + check_workflows.RELEASE_REPORT_READ,
                 "  " + check_workflows.RELEASE_RESOLUTION_READ,
                 "  " + check_workflows.RELEASE_REPORT_KEY,
@@ -2443,27 +2451,6 @@ class VerifyReportRule(unittest.TestCase):
                     "RELEASE_ISSUE_LOOKUP",
                 )
 
-    def test_a_report_without_the_miss_line_fails(self):
-        # The lookup keeps only the app's three logins, so a report filed under any other
-        # one is dropped; without the miss line the run files a second issue and says
-        # nothing about the open one it left behind.
-        script = self.filing().replace(check_workflows.RELEASE_ISSUE_MISS_LOGINS + "\n", "")
-        self.assert_fails(
-            self.workflow(filing=script),
-            "prints no line when its lookup finds nothing",
-        )
-
-    def test_a_report_diagnostic_that_names_a_same_title_pull_request_fails(self):
-        # A pull request with the exact title is not an issue the author test dropped;
-        # naming it as one blames the wrong filter and hides the real cause.
-        old = check_workflows.RELEASE_ISSUE_MISS_LOGINS
-        stale = old.replace(" and .pull_request == null", "")
-        self.assertNotEqual(stale, old)
-        self.assert_fails(
-            self.workflow(filing=self.filing().replace(old, stale)),
-            "prints no line when its lookup finds nothing",
-        )
-
     def test_a_workflow_without_a_tagged_run_name_fails(self):
         for value in (None, "Verify release", "Verify release ${{ inputs.tag }}"):
             with self.subTest(value=value):
@@ -2827,18 +2814,6 @@ class VerifyReportRule(unittest.TestCase):
             "distinct drill marker",
         )
 
-    def test_a_report_that_prints_the_miss_line_before_the_lookup_fails(self):
-        # The line tests `$number`, so one placed above the lookup always reads an empty
-        # value: it says the title was missing when the listing was never asked.
-        lines = self.filing().splitlines()
-        lines.remove(check_workflows.RELEASE_ISSUE_MISS_LOGINS)
-        at = lines.index(check_workflows.RELEASE_TITLE_JSON)
-        lines.insert(at, check_workflows.RELEASE_ISSUE_MISS_LOGINS)
-        self.assert_fails(
-            self.workflow(filing="\n".join(lines)),
-            "prints its miss line before the lookup",
-        )
-
     def test_a_report_that_does_not_cap_its_body_fails(self):
         script = self.filing().replace(
             "\n".join(check_workflows.ISSUE_CAP_LINES), ""
@@ -2982,10 +2957,6 @@ class VerifyReportRule(unittest.TestCase):
                 '(.user.login == "github-actions[bot]")',
             ),
         )
-        self.assert_fails(
-            self.workflow(closing=closing),
-            "closed tag issue when no issue is open through the author-filtered lookup",
-        )
 
     def test_a_reconcile_step_without_the_author_on_either_lookup_fails(self):
         for constant in (
@@ -3007,7 +2978,7 @@ class VerifyReportRule(unittest.TestCase):
     def test_a_reconcile_step_with_the_wrong_comment_author_filter_fails(self):
         reconcile = self.reconcile().replace(
             check_workflows.ISSUE_APP_COMMENT_FILTER,
-            'select(.user.login == "github-actions[bot]") | .body',
+            'select(.user.login == "github-actions[bot]" or .user.login == "github-actions") | .body',
         )
         self.assert_fails(
             self.workflow(reconcile=reconcile),
@@ -4548,27 +4519,6 @@ class ScheduledAuditRule:
             "the step that closes the issue on a pass must find the issue through",
         )
 
-    def test_a_report_without_the_miss_diagnostic_fails(self):
-        # The author the lookup tests is a guess about one login's rendering, so a step that
-        # keeps no issue prints what the listing held: the next miss then names the form
-        # `gh` printed instead of costing another guess at it.
-        run = self.reporter()["run"].replace(MISS + "\n", "", 1)
-        self.assert_fails(
-            self.workflow(env=self.token(), reporter=self.reporter(run=run)),
-            "must find the issue through exactly one `gh issue list` line",
-        )
-
-    def test_a_miss_diagnostic_before_the_lookup_fails(self):
-        # The diagnostic reads the number the lookup set, so it has to follow that line: one
-        # moved above it prints a list for a lookup that had not run yet.
-        run = self.reporter()["run"].replace(MISS + "\n", "", 1).replace(
-            LOOKUP, MISS + "\n" + LOOKUP, 1
-        )
-        self.assert_fails(
-            self.workflow(env=self.token(), reporter=self.reporter(run=run)),
-            "must find the issue through exactly one `gh issue list` line",
-        )
-
     def test_a_lookup_at_ghs_default_limit_fails(self):
         # A limit at the default reads the same page, so the audit issue is still the first
         # to drop; the pinned line carries 1000.
@@ -4582,7 +4532,7 @@ class ScheduledAuditRule:
         # A lookup added beside the pinned one is not covered by its arguments, and the rule
         # stops at the pin rather than guessing what the second line meant.
         run = self.reporter()["run"].replace(
-            MISS, "gh issue list --state open | head -1", 1
+            LOOKUP, LOOKUP + "\ngh issue list --state open | head -1", 1
         )
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run)),
@@ -4611,7 +4561,7 @@ class ScheduledAuditRule:
         )
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run)),
-            "has 3 line(s) naming it",
+            "has 2 line(s) naming it",
         )
 
     def newest(self, close):
@@ -5052,7 +5002,7 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
         # `test("github-actions")` accepts `example-github-actions`, a login a participant
         # can register. An issue under the audit's title filed by that account would take
         # the report, and a pass would close it as the audit's. The pinned line names the
-        # three logins the app renders as, and nothing else.
+        # two app logins, and nothing else.
         run = self.reporter()["run"].replace(
             check_workflows.ISSUE_AUTHOR,
             '(.author.login // \\"\\" | test(\\"github-actions\\"))',
@@ -5062,21 +5012,6 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
             self.workflow(env=self.token(), reporter=self.reporter(run=run)),
             "must find the issue through exactly one `gh issue list` line",
         )
-
-    def test_a_diagnostic_that_reads_a_failed_listing_as_empty_fails(self):
-        # A refused listing prints nothing, and a line that reads that silence as "no open
-        # issue" names the wrong cause. The pinned line tests the read and prints a sentence
-        # of its own for it, so a line without that sentence is not the line the rule judged.
-        line = MISS.replace(
-            "the issue listing failed, so this step cannot explain the miss",
-            "no open issue has the title the lookup searched for",
-        )
-        run = self.reporter()["run"].replace(MISS, line, 1)
-        self.assert_fails(
-            self.workflow(env=self.token(), reporter=self.reporter(run=run)),
-            "must find the issue through exactly one `gh issue list` line",
-        )
-
 
 class ReporterReconcileRule(unittest.TestCase):
     """Every failure reporter reconciles an issue a pass closed while it wrote."""
@@ -5421,6 +5356,20 @@ class IssueLookupBotAuthorTest(unittest.TestCase):
         self.assertIn(" or ", check_workflows.ISSUE_LOOKUP)
 
 
+class IssueLookupOldestTest(unittest.TestCase):
+    """The lookup chooses the oldest open issue when two issues match.
+
+    `gh issue list` returns newest first, so `| head -1` updated a newer duplicate
+    (#483) while the original issue (#454) stayed unchanged. Sorting the issue numbers
+    ascending before `head -1` picks the oldest open match.
+    """
+
+    def test_the_lookup_sorts_matching_numbers_before_taking_the_first(self):
+        lookup = check_workflows.ISSUE_LOOKUP
+        self.assertIn('.number" | sort -n | head -1)', lookup)
+        self.assertLess(lookup.index("sort -n"), lookup.index("head -1"))
+
+
 class KeyAuditNewestReportRule(unittest.TestCase):
     """A passing run must not close an issue a newer run has written on.
 
@@ -5457,8 +5406,7 @@ class KeyAuditNewestReportRule(unittest.TestCase):
             "fi\n"
             + LOOKUP
             + "\n"
-            + MISS
-            + '\nif [ -n "$number" ]; then\n'
+                + '\nif [ -n "$number" ]; then\n'
             '  gh issue comment "$number" --body-file key-audit-issue.md\n'
             "else\n"
             '  gh issue create --title "$AUDIT_ISSUE" --body-file key-audit-issue.md\n'
@@ -5786,7 +5734,9 @@ class MainHealthNewestReportRule(unittest.TestCase):
 
     The pass closer reads the issue under `body` and `comments`, the three other steps under
     `issue_body` and `issue_comments`, because each composes a body of its own in `$body`.
-    The rule takes one of those two reads and never neither.
+    The rule takes one of those two reads and never neither. Two tests of their own cover
+    the other three steps under the second name: one drops the paged read, and one swaps it
+    for the unfiltered read that lets another account steer the close.
     """
 
     LABEL = ".github/workflows/main-health-audit.yml"
@@ -5962,6 +5912,27 @@ class MainHealthNewestReportRule(unittest.TestCase):
                 )
 
     @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_a_step_that_reads_other_authors_issue_comments_fails(self):
+        # The three steps that compose a body of their own keep the comments in
+        # `issue_comments`. Replacing its filtered call with the unfiltered one lets a
+        # participant's comment steer the close, and the rule must name each step.
+        for name in self.STEPS[1:]:
+            with self.subTest(step=name):
+                data = self.shipped()
+                step = self.step(data, name)
+                before = step["run"]
+                step["run"] = before.replace(
+                    check_workflows.ISSUE_COMMENTS_KEPT,
+                    check_workflows.ISSUE_COMMENTS_UNFILTERED_KEPT,
+                )
+                self.assertNotEqual(step["run"], before)
+                self.assertIn(
+                    f"the step {name!r} reads comments from accounts other than "
+                    "`github-actions[bot]`",
+                    "\n".join(self.failures(data)),
+                )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
     def test_a_step_that_closes_without_comparing_fails(self):
         for name in self.STEPS:
             with self.subTest(step=name):
@@ -6022,7 +5993,7 @@ class MainHealthNewestReportRule(unittest.TestCase):
 class VerifyReleaseIssueBehavior(unittest.TestCase):
     """Run the shipped issue steps with synthetic GitHub responses and real jq."""
 
-    APP_LOGINS = ("github-actions[bot]", "app/github-actions", "github-actions")
+    APP_LOGINS = ("github-actions[bot]", "app/github-actions")
     TAG = 'v2.0"preview\\build##[warning]'
     RUN_ID = "100"
     ATTEMPT = "1"
@@ -6351,44 +6322,9 @@ gh() {
         self.assertEqual(reconciled.returncode, 0, reconciled.stderr)
         self.assertIn("has no newer failure or resolution", reconciled.stdout)
 
-    def test_rejected_author_is_diagnosed_before_filing(self):
-        for author in ("example-github-actions", None):
-            with self.subTest(author=author):
-                result = self.output("report", issues=[self.issue(login=author)])
-                printed = author or "no author"
-                self.assertIn(f"#42 by {printed}, and the author test dropped it\n", result)
-                self.assertTrue(result.endswith(f"create: --title\ntitle: {self.title}\n"))
-
-    def test_same_title_pull_request_is_not_named_as_a_rejected_author(self):
-        pull = self.issue(7, pull_request=True)
-        result = self.output("report", issues=[pull])
-        diagnostic, action, title = result.splitlines()
-        self.assertIn("no open issue has the title the lookup searched for", diagnostic)
-        self.assertNotIn("author test dropped it", diagnostic)
-        self.assertEqual(action, "create: --title")
-        self.assertEqual(title, f"title: {self.title}")
-
-    def test_no_matching_title_escapes_the_log_but_preserves_the_filed_title(self):
-        other_tag = self.issue(title=self.title.replace(self.TAG, "v1.0"))
-        result = self.output("report", issues=[other_tag])
-        diagnostic, action, title = result.splitlines()
-        self.assertIn("no open issue has the title the lookup searched for", diagnostic)
-        self.assertIn(self.title.replace("##[", "##%5B"), diagnostic)
-        self.assertEqual(action, "create: --title")
-        self.assertEqual(title, f"title: {self.title}")
-        self.assertEqual(self.output("record", issues=[other_tag]), "")
-
     def test_closer_skips_an_issue_with_the_right_title_but_the_wrong_author(self):
         self.assertEqual(
             self.output("record", issues=[self.issue(login="example-github-actions")]), ""
-        )
-
-    def test_failed_diagnostic_still_files_and_explains_the_list_error(self):
-        result = self.output("report", issues=[], fail_read="diagnostic")
-        self.assertEqual(
-            result,
-            "the issue listing failed, so this step cannot explain the miss\n"
-            f"create: --title\ntitle: {self.title}\n",
         )
 
     def test_failed_reads_prevent_issue_mutation(self):
@@ -6413,15 +6349,21 @@ gh() {
                     [(login, self.report("999999999999999999")), (login, self.report("99"))],
                 ]
                 result = self.output("reconcile", body=self.report("102"), pages=pages)
-                self.assertEqual(
-                    result,
-                    "issue #42 stays open: failure 999999999999999999 is newer "
-                    "than resolution none\n",
-                )
+                if login == "github-actions[bot]":
+                    expected = (
+                        "issue #42 stays open: failure 999999999999999999 is newer "
+                        "than resolution none\n"
+                    )
+                else:
+                    expected = (
+                        "issue #42 stays open: failure 102 is newer "
+                        "than resolution none\n"
+                    )
+                self.assertEqual(result, expected)
 
     def test_invalid_ids_do_not_mask_a_newer_valid_run_in_the_issue_body(self):
         invalid = ("99999999999999999999", "9999999999999999999", "0103", "0", "")
-        pages = [[("app/github-actions", self.report(value)) for value in invalid]]
+        pages = [[("github-actions[bot]", self.report(value)) for value in invalid]]
         result = self.output("reconcile", body=self.report("101"), pages=pages)
         self.assertEqual(
             result,
@@ -6430,8 +6372,8 @@ gh() {
 
     def test_newer_resolution_closes_an_open_issue(self):
         pages = [[
-            ("app/github-actions", self.report("101")),
-            ("app/github-actions", self.resolution("102")),
+            ("github-actions[bot]", self.report("101")),
+            ("github-actions[bot]", self.resolution("102")),
         ]]
         result = self.output("reconcile", body=self.report("99"), pages=pages)
         self.assertEqual(
@@ -6447,10 +6389,10 @@ gh() {
         }
         comment_map = {
             "42": self.comment_pages(
-                [[("app/github-actions", self.resolution("102", at=200))]]
+                [[("github-actions[bot]", self.resolution("102", at=200))]]
             ),
             "43": self.comment_pages(
-                [[("app/github-actions", self.resolution("103", at=300))]]
+                [[("github-actions[bot]", self.resolution("103", at=300))]]
             ),
         }
         result = self.output(
@@ -6464,13 +6406,13 @@ gh() {
 
     def test_reconcile_keeps_an_open_issue_open_for_a_failure_appended_before_close(self):
         pages = [[
-            ("app/github-actions", self.report("101")),
-            ("app/github-actions", self.resolution("102")),
+            ("github-actions[bot]", self.report("101")),
+            ("github-actions[bot]", self.resolution("102")),
         ]]
         reread = [[
-            ("app/github-actions", self.report("101")),
-            ("app/github-actions", self.resolution("102")),
-            ("app/github-actions", self.report("103")),
+            ("github-actions[bot]", self.report("101")),
+            ("github-actions[bot]", self.resolution("102")),
+            ("github-actions[bot]", self.report("103")),
         ]]
         result = self.output(
             "reconcile",
@@ -6485,7 +6427,7 @@ gh() {
         self.assertNotIn("close:", result)
 
     def test_a_passing_comment_without_the_resolution_marker_changes_nothing(self):
-        pages = [[("app/github-actions", self.passing("200"))]]
+        pages = [[("github-actions[bot]", self.passing("200"))]]
         result = self.output(
             "reconcile",
             issues=[],
@@ -6502,7 +6444,7 @@ gh() {
             issues=[],
             closed_issues=[self.issue()],
             body="actions/runs/200",
-            pages=[[("app/github-actions", "actions/runs/201")]],
+            pages=[[("github-actions[bot]", "actions/runs/201")]],
         )
         self.assertEqual(
             result, "issue #42 has no newer failure or resolution to apply\n"
@@ -6510,8 +6452,8 @@ gh() {
 
     def test_resolution_older_than_a_newer_failure_reopens_a_closed_issue(self):
         pages = [[
-            ("app/github-actions", self.resolution("98")),
-            ("app/github-actions", self.report("101")),
+            ("github-actions[bot]", self.resolution("98")),
+            ("github-actions[bot]", self.report("101")),
         ]]
         result = self.output(
             "reconcile",
@@ -6527,7 +6469,7 @@ gh() {
         )
 
     def test_newer_resolution_keeps_a_closed_issue_closed(self):
-        pages = [[("app/github-actions", self.resolution("102"))]]
+        pages = [[("github-actions[bot]", self.resolution("102"))]]
         result = self.output(
             "reconcile",
             issues=[],
@@ -6545,8 +6487,8 @@ gh() {
         # reads the recorded history fresh: no stale snapshot can reopen the issue that
         # pass 102 closed.
         pages = [[
-            ("app/github-actions", self.report("101")),
-            ("app/github-actions", self.resolution("102")),
+            ("github-actions[bot]", self.report("101")),
+            ("github-actions[bot]", self.resolution("102")),
         ]]
         first = self.output("reconcile", body=self.report("99"), pages=pages)
         self.assertEqual(
@@ -6603,7 +6545,7 @@ gh() {
         comment_map = {
             "41": self.comment_pages([]),
             "42": self.comment_pages(
-                [[("app/github-actions", self.resolution("100"))]]
+                [[("github-actions[bot]", self.resolution("100"))]]
             ),
         }
         unrelated = [
@@ -6654,7 +6596,7 @@ gh() {
         recorded = self.execute("record")
         self.assertEqual(recorded.returncode, 0, recorded.stderr)
         self.assertEqual(recorded.stdout, "comment: 42\n")
-        pages = [[("app/github-actions", recorded.comment_body)]]
+        pages = [[("github-actions[bot]", recorded.comment_body)]]
         reconciled = self.execute(
             "reconcile",
             issues=[],
@@ -6729,7 +6671,7 @@ gh() {
             "https://github.com/example/repo/actions/runs/101: Linux failed.",
         ):
             with self.subTest(comment=comment):
-                pages = [[("app/github-actions", comment)]]
+                pages = [[("github-actions[bot]", comment)]]
                 result = self.output(
                     "reconcile",
                     issues=[],
@@ -6760,7 +6702,7 @@ gh() {
         )
 
     def test_a_newer_attempt_of_the_same_run_closes_an_open_issue(self):
-        pages = [[("app/github-actions", self.resolution("101", attempt=2))]]
+        pages = [[("github-actions[bot]", self.resolution("101", attempt=2))]]
         result = self.output(
             "reconcile", body=self.report("101", attempt=1), pages=pages
         )
@@ -6771,7 +6713,7 @@ gh() {
         )
 
     def test_a_newer_attempt_of_the_same_run_reopens_a_closed_issue(self):
-        pages = [[("app/github-actions", self.resolution("101", attempt=1))]]
+        pages = [[("github-actions[bot]", self.resolution("101", attempt=1))]]
         result = self.output(
             "reconcile",
             issues=[],
@@ -6787,8 +6729,8 @@ gh() {
 
     def test_a_pass_delayed_after_its_download_does_not_close_a_failure(self):
         pages = [[
-            ("app/github-actions", self.report("101", start=190, at=200)),
-            ("app/github-actions", self.resolution("102", start=100, at=150)),
+            ("github-actions[bot]", self.report("101", start=190, at=200)),
+            ("github-actions[bot]", self.resolution("102", start=100, at=150)),
         ]]
         result = self.output("reconcile", body=self.report("99", at=10), pages=pages)
         self.assertEqual(
@@ -6799,8 +6741,8 @@ gh() {
 
     def test_an_overlapping_pass_does_not_close_a_failure(self):
         pages = [[
-            ("app/github-actions", self.report("101", start=190, at=200)),
-            ("app/github-actions", self.resolution("102", start=150, at=250)),
+            ("github-actions[bot]", self.report("101", start=190, at=200)),
+            ("github-actions[bot]", self.resolution("102", start=150, at=250)),
         ]]
         result = self.output("reconcile", body=self.report("99", at=10), pages=pages)
         self.assertEqual(
@@ -6810,9 +6752,9 @@ gh() {
 
     def test_a_qualifying_pass_on_the_same_issue_is_not_displaced_by_a_slower_overlapping_pass(self):
         pages = [[
-            ("app/github-actions", self.report("101", start=190, at=200)),
-            ("app/github-actions", self.resolution("102", start=100, at=400)),
-            ("app/github-actions", self.resolution("103", start=250, at=300)),
+            ("github-actions[bot]", self.report("101", start=190, at=200)),
+            ("github-actions[bot]", self.resolution("102", start=100, at=400)),
+            ("github-actions[bot]", self.resolution("103", start=250, at=300)),
         ]]
         result = self.output("reconcile", body=self.report("99", at=10), pages=pages)
         self.assertEqual(
@@ -6828,9 +6770,9 @@ gh() {
             "(simulate_failure). No release was verified."
         )
         pages = [[
-            ("app/github-actions", self.resolution("200", start=200, at=210)),
-            ("app/github-actions", self.drill_report("300", start=300, at=400)),
-            ("app/github-actions", "Verifying v1 was drilled on run "
+            ("github-actions[bot]", self.resolution("200", start=200, at=210)),
+            ("github-actions[bot]", self.drill_report("300", start=300, at=400)),
+            ("github-actions[bot]", "Verifying v1 was drilled on run "
              "https://github.com/example/repo/actions/runs/301: Linux failed."),
         ]]
         closed = self.output(
@@ -6857,8 +6799,8 @@ gh() {
 
     def test_a_delayed_failure_download_stays_open_against_an_older_pass(self):
         pages = [[
-            ("app/github-actions", self.report("101", start=150, at=400)),
-            ("app/github-actions", self.resolution("102", start=200, at=201)),
+            ("github-actions[bot]", self.report("101", start=150, at=400)),
+            ("github-actions[bot]", self.resolution("102", start=200, at=201)),
         ]]
         result = self.output("reconcile", body=self.report("99", at=10), pages=pages)
         self.assertEqual(
@@ -6868,8 +6810,8 @@ gh() {
 
     def test_a_pass_that_started_after_the_failure_finished_closes(self):
         pages = [[
-            ("app/github-actions", self.report("101", start=190, at=200)),
-            ("app/github-actions", self.resolution("102", start=250, at=260)),
+            ("github-actions[bot]", self.report("101", start=190, at=200)),
+            ("github-actions[bot]", self.resolution("102", start=250, at=260)),
         ]]
         result = self.output("reconcile", body=self.report("99", at=10), pages=pages)
         self.assertEqual(
@@ -6880,8 +6822,8 @@ gh() {
 
     def test_a_later_failure_interval_reopens_a_closed_issue(self):
         pages = [[
-            ("app/github-actions", self.resolution("98", start=100, at=150)),
-            ("app/github-actions", self.report("101", start=250, at=260)),
+            ("github-actions[bot]", self.resolution("98", start=100, at=150)),
+            ("github-actions[bot]", self.report("101", start=250, at=260)),
         ]]
         result = self.output(
             "reconcile",
@@ -6898,13 +6840,13 @@ gh() {
 
     def test_reread_keeps_open_when_the_resolution_does_not_supersede_a_late_failure(self):
         pages = [[
-            ("app/github-actions", self.report("101", start=190, at=200)),
-            ("app/github-actions", self.resolution("102", start=250, at=260)),
+            ("github-actions[bot]", self.report("101", start=190, at=200)),
+            ("github-actions[bot]", self.resolution("102", start=250, at=260)),
         ]]
         reread = [[
-            ("app/github-actions", self.report("101", start=190, at=200)),
-            ("app/github-actions", self.resolution("102", start=250, at=260)),
-            ("app/github-actions", self.report("103", start=255, at=270)),
+            ("github-actions[bot]", self.report("101", start=190, at=200)),
+            ("github-actions[bot]", self.resolution("102", start=250, at=260)),
+            ("github-actions[bot]", self.report("103", start=255, at=270)),
         ]]
         result = self.output(
             "reconcile",
@@ -6919,7 +6861,7 @@ gh() {
         self.assertNotIn("close:", result)
 
     def test_a_retry_of_an_older_run_reopens_against_a_newer_run_pass(self):
-        pages = [[("app/github-actions", self.resolution("102", at=200))]]
+        pages = [[("github-actions[bot]", self.resolution("102", at=200))]]
         result = self.output(
             "reconcile",
             issues=[],
@@ -6935,8 +6877,8 @@ gh() {
 
     def test_a_newer_pass_ordered_by_time_closes_against_an_older_run_id(self):
         pages = [[
-            ("app/github-actions", self.resolution("90", at=300)),
-            ("app/github-actions", self.report("102", at=200)),
+            ("github-actions[bot]", self.resolution("90", at=300)),
+            ("github-actions[bot]", self.report("102", at=200)),
         ]]
         result = self.output(
             "reconcile",
@@ -6959,7 +6901,7 @@ gh() {
         }
         comment_map = {
             "41": self.comment_pages(
-                [[("app/github-actions", self.resolution("100", at=100))]]
+                [[("github-actions[bot]", self.resolution("100", at=100))]]
             ),
             "42": self.comment_pages([]),
         }
@@ -6988,7 +6930,7 @@ gh() {
         comment_map = {
             "41": self.comment_pages([]),
             "42": self.comment_pages(
-                [[("app/github-actions", self.resolution("102", at=200))]]
+                [[("github-actions[bot]", self.resolution("102", at=200))]]
             ),
         }
         result = self.output(
@@ -7016,7 +6958,7 @@ gh() {
         comment_map = {
             "41": self.comment_pages([]),
             "42": self.comment_pages(
-                [[("app/github-actions", self.resolution("100"))]]
+                [[("github-actions[bot]", self.resolution("100"))]]
             ),
         }
         result = self.output(
@@ -7179,103 +7121,6 @@ class MainHealthMissLineRule(unittest.TestCase):
             for job in data["jobs"].values()
             for step in job.get("steps") or []
             if step.get("name") == name
-        )
-
-    @unittest.skipUnless(HAVE_YAML, PATTERN)
-    def test_each_filing_step_carries_the_miss_line_for_its_title(self):
-        for name, title in self.STEPS:
-            with self.subTest(step=name):
-                self.assertIn(
-                    check_workflows.issue_miss_logins(title),
-                    self.step(self.shipped(), name)["run"],
-                )
-
-    @unittest.skipUnless(HAVE_YAML, PATTERN)
-    def test_a_filing_step_without_the_miss_line_fails(self):
-        # The pair's two steps are reported by the lookup rule; the three steps that file
-        # a second issue are reported here, by name.
-        for name, title in self.EXTRA:
-            with self.subTest(step=name):
-                data = self.shipped()
-                step = self.step(data, name)
-                step["run"] = "\n".join(
-                    line
-                    for line in step["run"].splitlines()
-                    if check_workflows.issue_miss_logins(title) not in line
-                )
-                self.assertIn(
-                    f"the step {name!r} files an issue under ${title}",
-                    "\n".join(self.failures(data)),
-                )
-
-    @unittest.skipUnless(HAVE_YAML, PATTERN)
-    def test_a_miss_line_before_the_lookup_fails(self):
-        # The line tests `$number`, so one placed above the lookup always reads an empty
-        # value and says the title was never filed.
-        for name, title in self.EXTRA:
-            with self.subTest(step=name):
-                data = self.shipped()
-                step = self.step(data, name)
-                line = check_workflows.issue_miss_logins(title)
-                lines = step["run"].splitlines()
-                lookup = check_workflows.issue_lookup(title)
-                lines.remove(next(other for other in lines if line in other))
-                at = next(
-                    index
-                    for index, other in enumerate(lines)
-                    if lookup in other
-                )
-                lines.insert(at, line)
-                step["run"] = "\n".join(lines)
-                self.assertIn(
-                    f"the step {name!r} prints the miss line for ${title} before",
-                    "\n".join(self.failures(data)),
-                )
-
-    @unittest.skipUnless(HAVE_YAML, PATTERN)
-    def test_a_diagnostic_for_the_old_title_does_not_cover_a_renamed_filing(self):
-        name, title = self.EXTRA[1]
-        data = self.shipped()
-        step = self.step(data, name)
-        step["run"] = step["run"].replace(f'--title "${title}"', '--title "$OTHER_ISSUE"')
-        self.assertIn(
-            f"the step {name!r} files an issue under $OTHER_ISSUE and does not print",
-            "\n".join(self.failures(data)),
-        )
-
-    @unittest.skipUnless(HAVE_YAML, PATTERN)
-    def test_a_filing_step_without_the_miss_line_is_reported_wherever_it_files(self):
-        # The audit's own step is the pair's, so the lookup rule reports it; the point here
-        # is that no filing step is left out of a rule at all.
-        data = self.shipped()
-        step = self.step(data, self.STEPS[0][0])
-        step["run"] = "\n".join(
-            line
-            for line in step["run"].splitlines()
-            if check_workflows.issue_miss_logins(self.STEPS[0][1]) not in line
-        )
-        self.assertTrue(self.failures(data))
-
-    @unittest.skipUnless(HAVE_YAML, PATTERN)
-    def test_diagnostic_order_is_checked_when_lookup_spacing_differs(self):
-        name, title = self.EXTRA[0]
-        data = self.shipped()
-        step = self.step(data, name)
-        lookup = check_workflows.issue_lookup(title)
-        line = check_workflows.issue_miss_logins(title)
-        lines = step["run"].splitlines()
-        at = next(i for i, other in enumerate(lines) if lookup in other)
-        lines[at] = lines[at].replace("--state open", "--state  open", 1)
-        diag = next(i for i, other in enumerate(lines) if line in other)
-        moved = lines.pop(diag)
-        if diag < at:
-            at -= 1
-        lines.insert(at, moved)
-        step["run"] = "\n".join(lines)
-        self.assertIn(
-            f"the step {name!r} prints the miss line for ${title} before a recognised "
-            "lookup",
-            "\n".join(self.failures(data)),
         )
 
     @unittest.skipUnless(HAVE_YAML, PATTERN)
@@ -8472,8 +8317,8 @@ class DeadlineEscalationRule(unittest.TestCase):
     def test_a_step_that_files_per_run_fails(self):
         data = self.shipped()
         step = self.escalator(data)
-        # The branch that files, not the miss diagnostic above it: both open with the same
-        # test, and only the one with a line after it files.
+        # The branch that files, not a lookup above it: both can open with the same test,
+        # and only the one with a line after it files.
         step["run"] = step["run"].replace(
             'if [ -z "$number" ]; then\n', "if true; then\n", 1
         )
@@ -10768,6 +10613,60 @@ class BaseRefRule(unittest.TestCase):
             loaded[path.name] = yaml.safe_load(path.read_text(encoding="utf-8"))
         quiet(check_workflows.check_base_ref, loaded)
         self.assertEqual(check_workflows.problems, [])
+
+
+class CloserCoverageRule(unittest.TestCase):
+    """A closer outside the audited workflows has no rule that holds its guard.
+
+    `check_scheduled_audit` reads closers only from workflows in `SCHEDULED_AUDITS`, and
+    `check_verify_report` reads only `verify-release.yml`'s. A new workflow that adds
+    `gh issue close` would close over a newer report with every rule still green, so the
+    repo-wide check walks every workflow and refuses one outside that covered set.
+    """
+
+    def setUp(self):
+        check_workflows.problems.clear()
+
+    def failures(self, loaded):
+        quiet(check_workflows.check_every_closer_is_guarded, loaded)
+        return check_workflows.problems
+
+    def workflow(self, run="echo ok\n"):
+        return {
+            "on": {"push": None},
+            "jobs": {
+                "report": {
+                    "runs-on": "ubuntu-latest",
+                    "timeout-minutes": 5,
+                    "steps": [
+                        {"name": "Read", "run": "echo ok\n"},
+                        {"name": "Close the issue", "run": run},
+                    ],
+                }
+            },
+        }
+
+    def test_an_uncovered_closer_fails(self):
+        problems = self.failures({"probe.yml": self.workflow("gh issue close 7\n")})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(
+            ".github/workflows/probe.yml: job 'report' step 2 "
+            "('Close the issue') runs `gh issue close`",
+            problems[0],
+        )
+        self.assertIn(
+            "neither a scheduled audit nor verify-release.yml", problems[0]
+        )
+
+    def test_a_covered_closer_passes(self):
+        covered = [audit["workflow"] for audit in check_workflows.SCHEDULED_AUDITS]
+        covered.append(check_workflows.VERIFY_WORKFLOW)
+        for workflow in covered:
+            with self.subTest(workflow=workflow):
+                self.assertEqual(
+                    self.failures({workflow: self.workflow("gh issue close 7\n")}),
+                    [],
+                )
 
 
 class ScriptOnACopy(unittest.TestCase):

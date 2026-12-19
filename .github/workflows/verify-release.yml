@@ -422,8 +422,7 @@ jobs:
             fi
           } > verify-report-issue.md
           title_json=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')
-          number=$(gh api --paginate "repos/$GH_REPO/issues?state=open&per_page=100" --jq ".[] | select(.title == $title_json and .pull_request == null and (.user.login == \"github-actions[bot]\" or .user.login == \"app/github-actions\" or .user.login == \"github-actions\")) | .number" | sed -n '1p')
-          if [ -z "$number" ]; then if titled=$(gh api --paginate "repos/$GH_REPO/issues?state=open&per_page=100" --jq ".[] | select(.title == $title_json and .pull_request == null) | \"#\(.number) by \(.user.login // \"no author\")\"" | sed -n '1p'); then if [ -n "$titled" ]; then printf 'an open issue has the title the lookup searched for: %s, and the author test dropped it\n' "$titled"; else printf 'no open issue has the title the lookup searched for: %s\n' "${AUDIT_ISSUE//##\[/##%5B}"; fi; else printf 'the issue listing failed, so this step cannot explain the miss\n'; fi; fi
+          number=$(gh api --paginate "repos/$GH_REPO/issues?state=open&per_page=100" --jq ".[] | select(.title == $title_json and .pull_request == null and (.user.login == \"github-actions[bot]\" or .user.login == \"app/github-actions\")) | .number" | sed -n '1p')
           # Reports are recorded as comments or a new issue and never change issue state:
           # the reconcile job below is the only writer of open and closed, serialized per
           # tag, and reads every recorded report and resolution before it acts.
@@ -452,9 +451,9 @@ jobs:
           set -o pipefail
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           title_json=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')
-          number=$(gh api --paginate "repos/$GH_REPO/issues?state=open&per_page=100" --jq ".[] | select(.title == $title_json and .pull_request == null and (.user.login == \"github-actions[bot]\" or .user.login == \"app/github-actions\" or .user.login == \"github-actions\")) | .number" | sed -n '1p')
+          number=$(gh api --paginate "repos/$GH_REPO/issues?state=open&per_page=100" --jq ".[] | select(.title == $title_json and .pull_request == null and (.user.login == \"github-actions[bot]\" or .user.login == \"app/github-actions\")) | .number" | sed -n '1p')
           if [ -z "$number" ]; then
-            number=$(gh api --paginate "repos/$GH_REPO/issues?state=closed&per_page=100" --jq ".[] | select(.title == $title_json and .pull_request == null and (.user.login == \"github-actions[bot]\" or .user.login == \"app/github-actions\" or .user.login == \"github-actions\")) | .number" | sed -n '1p')
+            number=$(gh api --paginate "repos/$GH_REPO/issues?state=closed&per_page=100" --jq ".[] | select(.title == $title_json and .pull_request == null and (.user.login == \"github-actions[bot]\" or .user.login == \"app/github-actions\")) | .number" | sed -n '1p')
           fi
           if [ -n "$number" ]; then
             # The resolution carries the passing jobs' download interval: the earliest time
@@ -532,8 +531,8 @@ jobs:
           set -o pipefail
           run_id=${{ github.run_id }}
           title_json=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')
-          open_numbers=$(gh api --paginate "repos/$GH_REPO/issues?state=open&per_page=100" --jq ".[] | select(.title == $title_json and .pull_request == null and (.user.login == \"github-actions[bot]\" or .user.login == \"app/github-actions\" or .user.login == \"github-actions\")) | .number")
-          closed_numbers=$(gh api --paginate "repos/$GH_REPO/issues?state=closed&per_page=100" --jq ".[] | select(.title == $title_json and .pull_request == null and (.user.login == \"github-actions[bot]\" or .user.login == \"app/github-actions\" or .user.login == \"github-actions\")) | .number")
+          open_numbers=$(gh api --paginate "repos/$GH_REPO/issues?state=open&per_page=100" --jq ".[] | select(.title == $title_json and .pull_request == null and (.user.login == \"github-actions[bot]\" or .user.login == \"app/github-actions\")) | .number")
+          closed_numbers=$(gh api --paginate "repos/$GH_REPO/issues?state=closed&per_page=100" --jq ".[] | select(.title == $title_json and .pull_request == null and (.user.login == \"github-actions[bot]\" or .user.login == \"app/github-actions\")) | .number")
           numbers=$(printf '%s\n%s\n' "$open_numbers" "$closed_numbers" | grep -E '^[0-9]+$' | sort -n | uniq || true)
           if [ -z "$numbers" ]; then
             printf 'no issue holds the report title for %s\n' "$RELEASE_TAG"
@@ -598,7 +597,7 @@ jobs:
           while IFS= read -r number; do
             body=$(gh issue view "$number" --json body --jq '.body') || exit 1
             state=$(gh issue view "$number" --json state --jq '.state') || exit 1
-            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$number/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body') || exit 1
+            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$number/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body') || exit 1
             reports=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/ && !/ was drilled on run/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* failed on run|The key audit failed on run|The .* key audit failed on run)/ { print }')
             resolutions=$(printf '%s\n%s\n' "$body" "$comments" | grep -o '^<!-- resolution: [^>]*-->$' || true)
             reported_key=$(printf '%s\n' "$reports" | release_key)
@@ -635,7 +634,7 @@ jobs:
               blocked=''
               while IFS= read -r open_number; do
                 body=$(gh issue view "$open_number" --json body --jq '.body') || exit 1
-                comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$open_number/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body') || exit 1
+                comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$open_number/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body') || exit 1
                 reports=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/ && !/ was drilled on run/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* failed on run|The key audit failed on run|The .* key audit failed on run)/ { print }')
                 late_key=$(printf '%s\n' "$reports" | release_key)
                 late_reported=$(printf '%s\n' "$late_key" | awk '{print $5}')
