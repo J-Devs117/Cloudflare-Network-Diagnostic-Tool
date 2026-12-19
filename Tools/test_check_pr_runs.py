@@ -94,12 +94,14 @@ class AuditTest(unittest.TestCase):
         return pr_runs.audit(
             "owner/name",
             None,
-            read_pulls=lambda repo, token: pulls,
-            read_runs=read_runs,
-            read_head=read_head,
-            read_pull=read_pull,
-            grace=grace,
-            at=AT,
+            {
+                "read_pulls": lambda repo, token: pulls,
+                "read_runs": read_runs,
+                "read_head": read_head,
+                "read_pull": read_pull,
+                "grace": grace,
+                "at": AT,
+            },
         )
 
     def test_a_head_that_started_both_gate_workflows_is_not_a_finding(self):
@@ -253,7 +255,7 @@ class AuditTest(unittest.TestCase):
             raise pr_runs.ReadError("HTTP 403 reading the pull requests")
 
         count, findings, early, unknown = pr_runs.audit(
-            "owner/name", None, read_pulls=broken, at=AT
+            "owner/name", None, {"read_pulls": broken, "at": AT}
         )
         self.assertEqual((count, findings, early), (0, [], []))
         self.assertEqual(unknown, ["HTTP 403 reading the pull requests"])

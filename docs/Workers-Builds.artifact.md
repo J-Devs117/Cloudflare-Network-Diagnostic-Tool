@@ -1682,7 +1682,7 @@ Read at 13:42Z and 13:52Z on 2026-12-14, on the ten newest commits of `main`, to
 find where the two rows stop. The stop is a clean cut, not a fade: four commits carry
 neither row and six carry both, and no commit in the sample carries only one.
 
-| Commit | Pushed | Check runs | `Workers Builds` rows |
+| Commit | Committed | Check runs | `Workers Builds` rows |
 | --- | --- | --- | --- |
 | `3f59ddcf`, merge of #419 | 14 Dec 12:16:03Z | 23 | none |
 | `25887bd1`, the branch update that let #419 merge | 14 Dec 12:12:30Z | 19 | none |
@@ -1698,12 +1698,13 @@ neither row and six carry both, and no commit in the sample carries only one.
 **`181f9f1a` is the last `main` commit that carries both rows, and `dc044bc4` is the
 first that carries neither.** No commit falls between them: a read with
 `since=2026-12-12T15:00:00Z` and `until=2026-12-14T10:19:20Z` against `main` returns
-exactly these two, so the gap of one day and eighteen hours holds no push to test.
-The change therefore happened inside that gap, and no commit exists that would narrow
-it further.
+exactly these two, so the gap of one day and eighteen hours holds no commit to test.
+The change therefore lies between the observed commits, `181f9f1a` and `dc044bc4`. The
+table gives each commit's committer time, so the gap is the span between those two
+commits, not the time the change happened.
 
-The two rows on `181f9f1a` started at 16:06:16Z, fifty-four seconds after the push, and
-both are `completed` with conclusion `failure`, so neither is a late arrival. That
+The two rows on `181f9f1a` started at 16:06:16Z, fifty-four seconds after the commit,
+and both are `completed` with conclusion `failure`, so neither is a late arrival. That
 commit holds 77 check runs, far more than the 18 to 23 the 14 December commits hold,
 which is what a commit looks like after its workflows have been re-run many times; the
 extra rows do not change what the two `Workers Builds` rows say.

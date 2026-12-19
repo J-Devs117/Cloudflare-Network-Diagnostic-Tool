@@ -23,7 +23,12 @@ failing) without a `Validate` run saying so:
   exits 1 and leaves the state file alone, so `--record` cannot overwrite the reading with
   a partial one, and so does one whose definitions are complete but read as no event;
 - `--record` on a fixture writes the reading and passes, a schema key the rule refuses
-  exits 1 and names it, an unreadable schema exits 1, and an unknown argument exits 2.
+  exits 1 and names it, an unreadable schema exits 1, and an unknown argument exits 2;
+- the schema read is retried and a refusal is not: HTTP 500, 502, 503 or 504, 408, 425,
+  429 or the shedding 400 is asked again, and a Python 3.8 `socket.timeout` during the
+  read is retried too, a 401, 403 or 404 is reported at once, the pause doubles, the
+  attempts are bounded and the last failure keeps its code, while a body that does not
+  parse is read once because asking again returns the same bytes.
 
 Stdlib only, and no network: the fixture is a dictionary, and `--schema` reads it from a
 temporary file.
@@ -36,8 +41,11 @@ import importlib.util
 import io
 import json
 import pathlib
+import socket
 import tempfile
 import unittest
+import urllib.error
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 
@@ -51,6 +59,12 @@ def load(name, filename):
 
 check_keys = load("check_workflow_keys", "check-workflow-keys.py")
 check_workflows = load("check_workflows", "check-workflows.py")
+
+
+def http_error(code):
+    return urllib.error.HTTPError(
+        "https://raw.githubusercontent.com/", code, "error", {}, io.BytesIO(b"")
+    )
 
 
 def definitions(
@@ -321,6 +335,74 @@ class Shipped(unittest.TestCase):
             self.assertTrue(record[group], f"the record holds no {group}")
         for kind in ("inputs", "outputs", "secrets"):
             self.assertTrue(record["entries"][kind], f"the record holds no {kind} keys")
+
+
+class ReadSchema(unittest.TestCase):
+    """The schema read goes through the retry; an unparseable body is read once."""
+
+    def setUp(self):
+        self.asked = []
+        self.slept = []
+        self.addCleanup(mock.patch.stopall)
+
+    def patched(self, *answers):
+        """Point `urlopen` at `answers` in turn and record every URL asked for."""
+        queue = list(answers)
+
+        def urlopen(request, timeout=None):
+            self.asked.append(request.full_url)
+            answer = queue.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        mock.patch.object(check_keys.urllib.request, "urlopen", urlopen).start()
+        mock.patch.object(check_keys.time, "sleep", self.slept.append).start()
+
+    def test_a_rate_limited_read_is_retried(self):
+        self.patched(http_error(429), io.BytesIO(b"schema"))
+        self.assertEqual(check_keys.fetch("https://example.test/schema"), b"schema")
+        self.assertEqual(len(self.asked), 2)
+        self.assertEqual(self.slept, [check_keys.RETRY_DELAY])
+
+    def test_a_read_timeout_is_retried(self):
+        class TimedOut(io.BytesIO):
+            def read(self, *args, **kwargs):
+                raise socket.timeout("timed out")
+
+        self.patched(TimedOut(), io.BytesIO(b"schema"))
+        self.assertEqual(check_keys.fetch("https://example.test/schema"), b"schema")
+        self.assertEqual(len(self.asked), 2)
+        self.assertEqual(self.slept, [check_keys.RETRY_DELAY])
+
+    def test_a_refused_read_is_reported_at_once(self):
+        self.patched(http_error(404))
+        with self.assertRaises(LookupError) as caught:
+            check_keys.fetch("https://example.test/schema")
+        self.assertIn("HTTP 404", str(caught.exception))
+        self.assertEqual(len(self.asked), 1)
+        self.assertEqual(self.slept, [])
+
+    def test_attempts_are_bounded_and_the_last_error_keeps_its_code(self):
+        codes = (500, 502, 503, 504, 429)
+        self.assertEqual(len(codes), check_keys.ATTEMPTS)
+        self.patched(*[http_error(code) for code in codes])
+        with self.assertRaises(LookupError) as caught:
+            check_keys.fetch("https://example.test/schema")
+        self.assertIn("HTTP 429", str(caught.exception))
+        self.assertEqual(len(self.asked), check_keys.ATTEMPTS)
+        self.assertEqual(
+            self.slept,
+            [check_keys.RETRY_DELAY * 2**n for n in range(check_keys.ATTEMPTS - 1)],
+        )
+
+    def test_a_body_that_does_not_parse_is_read_once(self):
+        self.patched(io.BytesIO(b"not json"))
+        with self.assertRaises(LookupError) as caught:
+            check_keys.load_schema(url="https://example.test/schema")
+        self.assertIn("is not JSON", str(caught.exception))
+        self.assertEqual(len(self.asked), 1)
+        self.assertEqual(self.slept, [])
 
 
 class CommandLine(unittest.TestCase):
