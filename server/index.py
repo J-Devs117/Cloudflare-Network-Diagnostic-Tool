@@ -50,7 +50,8 @@ DOH_INCOMPLETE_MESSAGE = "DoH response ended before its body was complete"
 # not for a caller.
 DOH_REQUEST_FAILED_MESSAGE = "Request failed"
 # A trace that failed for a reason the caller cannot act on: the detail is logged to
-# stderr and the result carries this fixed message. Mirrored in server/index.js.
+# stderr when CNDT_DEBUG is set and the result carries this fixed message. Mirrored in
+# server/index.js.
 REQUEST_FAILED_MESSAGE = "Request failed"
 # The connect, status line, headers and body, after the name is resolved; see
 # read_with_deadline() and docs/Modules.md.
@@ -95,11 +96,6 @@ def doh_timeout_message():
 # blocked on a full pipe must not gain another on every later failed request.
 _DEBUG_WORKER_LOCK = threading.Lock()
 _debug_worker = None
-
-
-def error_log_detail(error):
-    """One ASCII-safe line for stderr, so a narrow console encoding cannot raise again."""
-    return str(error).encode("ascii", "backslashreplace").decode("ascii")
 
 
 def write_debug(message):
@@ -1009,8 +1005,10 @@ class DiagnosticServer:
             except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
                 # A binary that exists but cannot run (wrong format, permissions) is a
                 # failed trace, not a reason to lose the rest of the session. The detail
-                # stays in the log and the caller gets one shared message.
-                print(f"trace_route failed: {error_log_detail(exc)}", file=sys.stderr)
+                # stays out of the caller's answer; CNDT_DEBUG puts it on stderr.
+                if os.environ.get("CNDT_DEBUG", "").strip():
+                    with contextlib.suppress(Exception):
+                        write_debug(f"trace_route failed: {exc}")
                 return {"tool": "trace_route", "destination": destination, "status": "error", "error": REQUEST_FAILED_MESSAGE, "timestamp": now()}
             output = completed.stdout.strip() or completed.stderr.strip() or "No output captured"
             return {"tool": "trace_route", "destination": destination, "status": "ok" if completed.returncode == 0 else "error", "returnCode": completed.returncode, "output": output, "timestamp": now()}

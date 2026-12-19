@@ -13,7 +13,7 @@ Both implement JSON-RPC 2.0 over newline-delimited stdio (`initialize`, `ping`,
 `tools/list`, `tools/call`); see [Architecture](./Architecture.md) for the transport
 details. Every response is JSON-RPC and stdout carries nothing else; the servers
 make no logging calls, so stderr stays empty unless startup fails or `CNDT_DEBUG` is
-set for a `doh_test` that failed with an unexpected transport error.
+set for a failed `doh_test` or a `trace_route` utility that cannot start.
 
 ## Tool summary
 
@@ -204,7 +204,8 @@ Both servers run the tracer to completion and return the same fields: `returnCod
 `output` (stdout, else stderr, else `No output captured`). A non-zero exit is
 `status: "error"` with those same fields. If the utility exists but cannot run — a
 timeout, or a binary that cannot be executed — the result is `status: "error"` with
-`error` instead of a return code.
+`"error": "Request failed"` instead of a return code. The detailed error is written to
+stderr only when `CNDT_DEBUG` is set.
 
 ## health_score
 
