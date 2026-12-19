@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Cloudflare network diagnostics over newline-delimited JSON-RPC on stdio."""
 
+import contextlib
 import decimal
 import http.client
 import ipaddress
 import json
 import math
 import os
+import select
 import socket
 import subprocess
 import sys
@@ -24,6 +26,11 @@ SUPPORTED_PROTOCOL_VERSIONS = (PROTOCOL_VERSION,)
 MAX_DOH_BYTES = 65536
 # Non-JSON bodies are kept only this far, so a remote endpoint cannot stuff the result.
 MAX_RAW_CHARS = 4096
+# One request line, in UTF-8 bytes. `for line in sys.stdin` grows its buffer until a
+# newline arrives, so one client could make the process hold a line of any size.
+MAX_REQUEST_LINE = 1 << 20
+# One message, and the same string in server/index.js, for a line past that cap.
+REQUEST_LINE_MESSAGE = "request line exceeded 1 MiB limit"
 # Depth either server will parse. Past it a body is answered as raw text instead, so a
 # deeply nested document cannot exhaust the parser's stack (both servers cap it, so the
 # same body gets the same answer).
@@ -38,9 +45,19 @@ DOH_BLOCKED_MESSAGE = "url must not target a loopback, private or link-local add
 # stream that ends before its last chunk. Node's stream reports both as `aborted`; one
 # message keeps the two servers' answers identical and says what happened.
 DOH_INCOMPLETE_MESSAGE = "DoH response ended before its body was complete"
+# Every request that never completed is answered with this one message. The transport's
+# own text names the endpoint, the certificate and the platform: detail for an operator,
+# not for a caller.
+DOH_REQUEST_FAILED_MESSAGE = "Request failed"
 # The connect, status line, headers and body, after the name is resolved; see
 # read_with_deadline() and docs/Modules.md.
 DOH_TIMEOUT_SECONDS = 5
+# A `CNDT_DEBUG` line is escaped and capped, so remote text (a malformed status line an
+# `http.client` error quotes) stays one short line.
+MAX_DEBUG_CHARS = 1024
+# How long a diagnostic that `select` cannot check may delay a reply before it is left
+# to the daemon thread that is writing it.
+DEBUG_LOG_JOIN_SECONDS = 0.05
 # Where a caller-supplied URL must not lead: loopback, RFC1918/ULA private, link-local,
 # "this network", CGNAT, IPv4-mapped and NAT64 addresses. Listed explicitly, and mirrored
 # in server/index.js, so both servers refuse exactly the same targets (CWE-918).
@@ -69,6 +86,64 @@ def doh_timeout_message():
     """One message, and the same string in server/index.js, for a request
     over its deadline."""
     return f"DoH request exceeded {DOH_TIMEOUT_SECONDS} seconds"
+
+
+# One fallback writer at a time: where `select` cannot check the descriptor, a worker
+# blocked on a full pipe must not gain another on every later failed request.
+_DEBUG_WORKER_LOCK = threading.Lock()
+_debug_worker = None
+
+
+def write_debug(message):
+    """Write one escaped diagnostic line to stderr, or drop it.
+
+    The message can carry remote text: an `http.client` error quotes the malformed
+    status line it read. Escaping keeps it to one ASCII line, so it cannot start a
+    second record or reach the terminal raw. Writing it must not change the reply
+    either: a closed pipe raises, and a pipe whose reader stopped fills and would
+    block. Where `select` can check the descriptor (POSIX), the line is written
+    only if it can go at once; elsewhere a daemon thread writes the raw descriptor and
+    is joined briefly.
+    """
+    line = message.encode("unicode_escape").decode("ascii")[:MAX_DEBUG_CHARS] + "\n"
+    data = line.encode("ascii")
+    stream = sys.stderr
+    try:
+        descriptor = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        descriptor = None
+    if descriptor is None:
+        # A replaced stream in a test has no descriptor and nothing to block on.
+        with contextlib.suppress(Exception):
+            stream.write(line)
+            stream.flush()
+        return
+    try:
+        _, writable, _ = select.select([], [descriptor], [], 0)
+    except (OSError, ValueError):
+        writable = None
+    if writable is not None:
+        if not writable:
+            return
+        with contextlib.suppress(OSError):
+            os.write(descriptor, data)
+        return
+
+    def write():
+        with contextlib.suppress(OSError):
+            os.write(descriptor, data)
+
+    global _debug_worker
+    with _DEBUG_WORKER_LOCK:
+        if _debug_worker is not None and _debug_worker.is_alive():
+            return
+        worker = threading.Thread(target=write, daemon=True)
+        try:
+            worker.start()
+        except RuntimeError:
+            return
+        _debug_worker = worker
+    worker.join(DEBUG_LOG_JOIN_SECONDS)
 
 
 class BlockedDoHTarget(ValueError):
@@ -340,8 +415,13 @@ def doh_test_origin():
     point: a switch that turned the check off would leave every private target reachable
     whenever a deployment's environment happened to carry it, while this one still refuses
     a different scheme, host or port, and every other private address. A value that is not
-    an HTTP(S) origin without credentials grants nothing.
+    an HTTP(S) origin without credentials grants nothing, and so does one named outside a
+    test run: the switch also requires `CNDT_ENV=test`.
     """
+    # Test-only: an origin named in a deployment's environment must grant nothing unless
+    # that deployment also says it is a test run.
+    if os.environ.get("CNDT_ENV", "").strip() != "test":
+        return None
     raw = os.environ.get("CNDT_DOH_TEST_ORIGIN", "").strip()
     if not raw:
         return None
@@ -507,19 +587,47 @@ def json_bracket_depth(text):
     return deepest
 
 
+def reject_json_constant(name):
+    """Refuse `NaN` and `Infinity`, the literals JSON does not have.
+
+    Node's `JSON.parse` rejects both, so a request line or a body carrying one is a parse
+    error there. Raising here gives the same answer, instead of a float Python writes
+    back as a bare `NaN`, which no JSON client can read.
+    """
+    raise ValueError(f"{name} is not valid JSON")
+
+
+def finite_json(value):
+    """Non-finite floats as `None`, the value `JSON.stringify` writes for them.
+
+    Python parses `1e999` as `inf` where Node parses it as `Infinity` and serialises that
+    as `null`. A caller-supplied export or a remote DoH body can carry either, and the
+    frame this server writes must stay JSON a client can parse (docs/Modules.md).
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, list):
+        return [finite_json(item) for item in value]
+    if isinstance(value, dict):
+        return {key: finite_json(item) for key, item in value.items()}
+    return value
+
+
 def parse_doh_body(text):
     """The decoded body as JSON, or `{"raw": …}` when it is not JSON we will parse.
 
     A body nested deeper than `MAX_DOH_JSON_DEPTH` is not parsed: `json.loads` would
     recurse per level, and an endpoint chooses the body. The `RecursionError` arm is a
     belt for a future cap: without it, lowering the guess would revive the crash this
-    limit exists to prevent.
+    limit exists to prevent. A body carrying `NaN`, `Infinity` or an overflow such as
+    `1e999` is not JSON Node would answer the same way for, so it goes through
+    `finite_json` and `reject_json_constant` first.
     """
     if json_bracket_depth(text) > MAX_DOH_JSON_DEPTH:
         return {"raw": text[:MAX_RAW_CHARS]}
     try:
-        return json.loads(text)
-    except (json.JSONDecodeError, RecursionError):
+        return finite_json(json.loads(text, parse_constant=reject_json_constant))
+    except (json.JSONDecodeError, RecursionError, ValueError):
         return {"raw": text[:MAX_RAW_CHARS]}
 
 
@@ -610,6 +718,38 @@ def js_json(value):
     if isinstance(value, dict):
         return "{" + ",".join(f'"{js_string(key)}":{js_json(item)}' for key, item in value.items()) + "}"
     raise TypeError(f"cannot render {type(value).__name__} as JSON")
+
+
+REQUEST_LINE_TOO_LONG = object()
+
+
+def read_request_line(stream, limit=MAX_REQUEST_LINE):
+    """One request line, bounded by `limit` UTF-8 bytes, or `REQUEST_LINE_TOO_LONG`.
+
+    `for line in stream` reads until a newline, so a client that never sends one could
+    make the process hold a line of any size. `readline` asks for at most `limit + 2`
+    characters — enough for a line of `limit` bytes plus CRLF — and a line that fills the
+    bound without a newline is drained, so the next request still starts at a line
+    boundary. `None` at EOF.
+    """
+    raw = stream.readline(limit + 2)
+    if raw == "":
+        return None
+    if raw.endswith("\n"):
+        content = raw[:-1]
+        if content.endswith("\r"):
+            content = content[:-1]
+    elif len(raw) == limit + 2:
+        # The bound filled without a newline: this line is over the cap, whatever it
+        # holds. Read the rest and drop it so the next read starts on a fresh line.
+        while True:
+            rest = stream.readline(limit + 2)
+            if rest == "" or rest.endswith("\n"):
+                break
+        return REQUEST_LINE_TOO_LONG
+    else:
+        content = raw
+    return REQUEST_LINE_TOO_LONG if len(content.encode("utf-8")) > limit else content
 
 
 class DiagnosticServer:
@@ -808,7 +948,14 @@ class DiagnosticServer:
             # status, which used to escape the handler and end the session — or a URL the
             # stdlib cannot encode. Node reports each as a tool result, so this must too.
             timed_out = guard.expired or isinstance(exc, (TimeoutError, socket.timeout))
-            return {"tool": "doh_test", "url": url, "status": "error", "error": doh_timeout_message() if timed_out else str(exc), "timestamp": now()}
+            if timed_out:
+                return {"tool": "doh_test", "url": url, "status": "error", "error": doh_timeout_message(), "timestamp": now()}
+            # The detail stays out of the caller's answer: it names the endpoint, the
+            # certificate and the platform. `CNDT_DEBUG` puts it on stderr for an operator.
+            if os.environ.get("CNDT_DEBUG", "").strip():
+                with contextlib.suppress(Exception):
+                    write_debug(f"doh_test: {type(exc).__name__}: {exc}")
+            return {"tool": "doh_test", "url": url, "status": "error", "error": DOH_REQUEST_FAILED_MESSAGE, "timestamp": now()}
         finally:
             guard.stop()
             if connection is not None:
@@ -948,18 +1095,30 @@ class DiagnosticServer:
         reconfigure = getattr(sys.stdin, "reconfigure", None)
         if reconfigure is not None:
             reconfigure(encoding="utf-8", errors="replace")
-        for raw_line in sys.stdin:
-            line = raw_line.strip()
-            if not line:
-                continue
-            try:
-                message = json.loads(line)
-            except (json.JSONDecodeError, RecursionError):
-                # A deeply nested request is unparseable rather than fatal: json.loads
-                # recurses per level, and the Node server answers such a line too.
-                response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+        while True:
+            line = read_request_line(sys.stdin)
+            if line is None:
+                break
+            if line is REQUEST_LINE_TOO_LONG:
+                # One answer for one line; the rest was drained, so the next request
+                # still starts at a line boundary. There is no id: it was never parsed.
+                response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": REQUEST_LINE_MESSAGE}}
             else:
-                response = self.process_message(message)
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    # `NaN` and `Infinity` are not JSON, so the Node server answers Parse
+                    # error for a line carrying one; the constant check raises the same
+                    # way, and `finite_json` turns an overflow (`1e999`) into the `null`
+                    # Node writes.
+                    message = finite_json(json.loads(line, parse_constant=reject_json_constant))
+                except (json.JSONDecodeError, RecursionError, ValueError):
+                    # A deeply nested request is unparseable rather than fatal: json.loads
+                    # recurses per level, and the Node server answers such a line too.
+                    response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+                else:
+                    response = self.process_message(message)
             if response is not None:
                 sys.stdout.write(json.dumps(response, separators=(",", ":")) + "\n")
                 sys.stdout.flush()

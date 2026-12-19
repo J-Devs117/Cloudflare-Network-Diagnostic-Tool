@@ -5,9 +5,10 @@ The live read is exercised by `.github/workflows/main-health-audit.yml`; this fi
 what the reading means for each answer, with no network. The cases are the ones the audit
 exists to tell apart: a head that started both gate workflows, one that started only one,
 one whose gate run GitHub holds for approval, a head whose runs are all from other
-workflows, a head with no run at all, one young enough that GitHub has not written its run
-yet, a draft, and a read that could not answer. Each is held to the line it prints, because
-the workflow's issue step greps `stalled: ` and reads `state: ` to leave that issue open.
+workflows, a head with no run at all, one whose branch has merge conflicts with `main`,
+one young enough that GitHub has not written its run yet, a draft, and a read that could
+not answer. Each is held to the line it prints, because the workflow's issue step greps
+`stalled: ` and reads `state: ` to leave that issue open.
 """
 
 import contextlib
@@ -64,10 +65,11 @@ def held(*names):
 class AuditTest(unittest.TestCase):
     """What each answer from the API means, with the clock held still."""
 
-    def audit(self, pulls, runs_by_sha=None, landed=None, grace=30.0):
+    def audit(self, pulls, runs_by_sha=None, landed=None, grace=30.0, details=None):
         """Run the audit against fake answers, with nothing read from the network."""
         runs_by_sha = runs_by_sha or {}
         landed = landed or {}
+        details = details or {}
 
         def read_runs(repo, sha, token):
             answer = runs_by_sha.get(sha, runs())
@@ -81,12 +83,21 @@ class AuditTest(unittest.TestCase):
                 raise answer
             return answer
 
+        def read_pull(repo, number, token):
+            answer = details.get(
+                number, {"mergeable": True, "mergeable_state": "clean"}
+            )
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
         return pr_runs.audit(
             "owner/name",
             None,
             read_pulls=lambda repo, token: pulls,
             read_runs=read_runs,
             read_head=read_head,
+            read_pull=read_pull,
             grace=grace,
             at=AT,
         )
@@ -137,6 +148,39 @@ class AuditTest(unittest.TestCase):
         self.assertAlmostEqual(finding["age"], 180.0)
         self.assertEqual(finding["landed"], AT.replace(hour=9))
         self.assertEqual(finding["missing"], pr_runs.GATE_WORKFLOWS)
+        self.assertFalse(finding["conflict"])
+
+    def test_a_head_whose_branch_has_conflicts_is_marked_conflicted(self):
+        count, findings, early, unknown = self.audit(
+            [pull()],
+            {SHA: runs()},
+            {SHA: AT.replace(hour=9)},
+            details={318: {"mergeable": False, "mergeable_state": "dirty"}},
+        )
+        self.assertEqual((count, early, unknown), (1, [], []))
+        self.assertEqual(len(findings), 1)
+        self.assertTrue(findings[0]["conflict"])
+
+    def test_a_dirty_merge_state_alone_marks_a_conflict(self):
+        count, findings, early, unknown = self.audit(
+            [pull()],
+            {SHA: runs()},
+            {SHA: AT.replace(hour=9)},
+            details={318: {"mergeable": None, "mergeable_state": "dirty"}},
+        )
+        self.assertEqual((count, early, unknown), (1, [], []))
+        self.assertTrue(findings[0]["conflict"])
+
+    def test_a_merge_state_that_cannot_be_read_leaves_the_pull_request_unknown(self):
+        error = pr_runs.ReadError("HTTP 403 reading pull request #318")
+        count, findings, early, unknown = self.audit(
+            [pull()],
+            {SHA: runs()},
+            {SHA: AT.replace(hour=9)},
+            details={318: error},
+        )
+        self.assertEqual((count, findings, early), (1, [], []))
+        self.assertEqual(unknown, [str(error)])
 
     def test_a_head_inside_the_grace_is_early_and_not_a_finding(self):
         count, findings, early, unknown = self.audit(
@@ -230,6 +274,7 @@ def finding(
     missing=None,
     waiting=(),
     other=(),
+    conflict=False,
 ):
     """One reported head, as `audit()` hands it to the report."""
     return {
@@ -241,6 +286,7 @@ def finding(
         "missing": missing or pr_runs.GATE_WORKFLOWS,
         "waiting": tuple(waiting),
         "other": tuple(other),
+        "conflict": conflict,
     }
 
 
@@ -271,6 +317,33 @@ class ReportTest(unittest.TestCase):
         self.assertIn("::warning title=pull request whose head cannot report", out)
         self.assertIn("state: complete", out)
 
+    def test_a_conflicting_head_names_resolving_conflicts_as_the_repair(self):
+        status, out = self.report([finding(conflict=True)])
+        self.assertEqual(status, 0)
+        self.assertIn("its branch has merge conflicts with `main`", out)
+        self.assertIn("GitHub does not start `pull_request` workflows", out)
+        self.assertIn(
+            "Resolve the merge conflicts with `main` (merge `main` into that branch or "
+            "rebase it)",
+            out,
+        )
+        self.assertIn("an empty commit does not start the workflows", out)
+        self.assertNotIn("Push a commit to that branch", out)
+
+    def test_a_conflicting_head_names_conflicts_before_an_approval(self):
+        status, out = self.report(
+            [
+                finding(
+                    missing=(full("pin-review.yml"),),
+                    waiting=(full("pin-review.yml"),),
+                    conflict=True,
+                )
+            ]
+        )
+        self.assertEqual(status, 0)
+        self.assertIn("Resolve the merge conflicts with `main`", out)
+        self.assertNotIn("Approve the run", out)
+
     def test_a_head_whose_runs_are_other_workflows_names_them(self):
         status, out = self.report([finding(other=(full("codeql.yml"),))])
         self.assertEqual(status, 0)
@@ -286,6 +359,7 @@ class ReportTest(unittest.TestCase):
         self.assertIn("has a run of ci.yml but no run of pin-review.yml", out)
         self.assertIn("required checks in pin-review.yml", out)
         self.assertIn("Push a commit to that branch", out)
+        self.assertNotIn("Resolve the merge conflicts", out)
 
     def test_a_held_run_names_the_approval_as_the_repair(self):
         status, out = self.report(
@@ -343,6 +417,22 @@ class ShapeTest(unittest.TestCase):
         )
         self.assertEqual(pr_runs.run_path({"path": None}), "")
         self.assertEqual(pr_runs.run_path({}), "")
+
+    def test_has_conflicts_reads_false_mergeable_or_dirty_state(self):
+        self.assertTrue(
+            pr_runs.has_conflicts({"mergeable": False, "mergeable_state": "dirty"})
+        )
+        self.assertTrue(
+            pr_runs.has_conflicts({"mergeable": True, "mergeable_state": "dirty"})
+        )
+        self.assertFalse(
+            pr_runs.has_conflicts({"mergeable": True, "mergeable_state": "clean"})
+        )
+        self.assertFalse(
+            pr_runs.has_conflicts({"mergeable": None, "mergeable_state": None})
+        )
+        self.assertFalse(pr_runs.has_conflicts({}))
+        self.assertFalse(pr_runs.has_conflicts(None))
 
     def test_a_run_is_held_only_by_the_approval_word(self):
         self.assertTrue(pr_runs.awaiting_approval({"conclusion": "action_required"}))

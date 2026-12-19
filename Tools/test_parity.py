@@ -11,8 +11,9 @@ The corpus is deterministic: the seed defaults to 20261128 and `--seed` explores
 different one. Nothing here reaches the network, but the success and error paths that
 normally need one are compared too: name resolution is stubbed in both runtimes from one
 table (A, AAAA, both, neither), DoH is served by a loopback fixture (200, 404, 503, a
-redirect that is not followed, empty, non-JSON, over the 64 KiB cap, and a body nested
-past the shared parse depth), `trace_route` runs a shim `traceroute`
+redirect that is not followed, empty, non-JSON, over the 64 KiB cap, a body nested
+past the shared parse depth, and two bodies JSON does not define — `NaN`, which both
+refuse as text, and `1e999`, which both read as `null`), `trace_route` runs a shim `traceroute`
 that succeeds for one destination and exits 1 for another, so a completed trace and a
 failed one are compared field by field (`check-conformance.py` keeps the empty-PATH
 "unavailable" case), and `health_score` — which dials 1.1.1.1 — is not generated;
@@ -99,13 +100,18 @@ IDN_DIVERGENT = {
 # DoH is served by the loopback fixture in main(); the port is filled in by main() too.
 DOH_PORT_PLACEHOLDER = "DOH_PORT"
 DOH_BASE = f"http://127.0.0.1:{DOH_PORT_PLACEHOLDER}"
-DOH_PATHS = ["/ok", "/unicode", "/text", "/long-text", "/deep", "/empty", "/missing", "/error", "/redirect", "/over"]
+DOH_PATHS = ["/ok", "/unicode", "/text", "/long-text", "/deep", "/empty", "/missing", "/error", "/redirect", "/over", "/nan", "/overflow"]
 # Past the 100-level parse guard and past the depth `json.loads` recurses to on CPython
 # 3.12 (2000 levels do not reach it), so without the guard the servers would answer
 # differently (alert #8). Both must return the same raw text, truncated at 4096 characters.
 DOH_DEEP_DEPTH = 20000
 DOH_DEEP_BODY = "[" * DOH_DEEP_DEPTH + "]" * DOH_DEEP_DEPTH
 DOH_DEEP_RAW = "[" * 4096
+# JSON has no NaN, so `JSON.parse` refuses this body and the Python parser must too: both
+# answer it as raw text, never as a bare `NaN` no JSON client can read. `1e999` overflows
+# to infinity on both parses, and each writes it back as the `null` `JSON.stringify` gives.
+DOH_NAN_BODY = '{"Status":0,"value":NaN}'
+DOH_OVERFLOW_BODY = '{"Status":0,"value":1e999,"nested":[1e999]}'
 # The same endpoint with no path at all. Node's URL parser adds the slash, so an echo of
 # the parsed URL differs from the string that was sent; the echo is compared against it.
 DOH_NO_PATH_ID = "doh:(no path)"
@@ -122,6 +128,8 @@ DOH_BODIES = {
     "/missing": (404, '{"Status":3}'),
     "/error": (503, '{"Status":2}'),
     "/over": (200, "x" * DOH_OVER_CAP),
+    "/nan": (200, DOH_NAN_BODY),
+    "/overflow": (200, DOH_OVERFLOW_BODY),
 }
 # A literal address never reaches the network: Python's getaddrinfo returns it and Node
 # answers it before any lookup. Both report it in canonical form, so an uppercase IPv6
@@ -220,7 +228,12 @@ EDGE_MESSAGES = [
 ]
 
 # Not JSON, or JSON that is not a request: both servers must answer each the same way.
-MALFORMED_LINES = ["{not json", "{", "[]", "null", "123", '"text"', "true", "[{}]  "]
+MALFORMED_LINES = [
+    "{not json", "{", "[]", "null", "123", '"text"', "true", "[{}]  ",
+    # A request line carrying `NaN` is not JSON either: both answer a Parse error rather
+    # than echo the float back as a literal no JSON client can read.
+    '{"jsonrpc": "2.0", "id": NaN, "method": "ping"}',
+]
 
 # Every stub outcome, so no seed can skip one.
 NETWORK_REQUESTS = [
@@ -392,6 +405,8 @@ def build_env(workdir, doh_port):
     # The DoH fixture is loopback, which the servers refuse by default: this names that
     # one origin, the documented test-only switch (docs/Modules.md).
     env["CNDT_DOH_TEST_ORIGIN"] = f"http://127.0.0.1:{doh_port}"
+    # The origin switch is test-only, so this session says it is a test run.
+    env["CNDT_ENV"] = "test"
     env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(workdir / "python"), env.get("PYTHONPATH"))))
     # Forward slashes: a quoted backslash path in NODE_OPTIONS loses its separators to
     # the option parser, so node would exit before reading a request (see build_env in
@@ -456,6 +471,9 @@ def check_outcomes(label, normalized):
     expect("doh:/redirect", {"status": "error", "statusCode": 302})
     expect("doh:/deep", {"status": "ok", "statusCode": 200, "response": {"raw": DOH_DEEP_RAW}})
     expect("doh:/over", {"status": "error", "statusCode": 200, "error": "DoH response exceeded 64 KiB limit"})
+    # `NaN` is read as raw text on both servers, and an overflow is read as `null`.
+    expect("doh:/nan", {"status": "ok", "statusCode": 200, "response": {"raw": DOH_NAN_BODY}})
+    expect("doh:/overflow", {"status": "ok", "statusCode": 200, "response": {"Status": 0, "value": None, "nested": [None]}})
     expect(DOH_NO_PATH_ID, {"status": "ok", "statusCode": 200})
     long_raw = (results.get("doh:/long-text") or {}).get("response", {}).get("raw")
     if long_raw != "x" * 4096:
