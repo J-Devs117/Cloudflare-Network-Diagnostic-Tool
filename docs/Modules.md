@@ -12,7 +12,8 @@ repository — see [Planned tools](#planned-tools-not-implemented).
 Both implement JSON-RPC 2.0 over newline-delimited stdio (`initialize`, `ping`,
 `tools/list`, `tools/call`); see [Architecture](./Architecture.md) for the transport
 details. Every response is JSON-RPC and stdout carries nothing else; the servers
-make no logging calls, so stderr stays empty unless startup fails.
+make no logging calls, so stderr stays empty unless startup fails or `CNDT_DEBUG` is
+set for a `doh_test` that failed with an unexpected transport error.
 
 ## Tool summary
 
@@ -165,12 +166,16 @@ Sends a GET request to a caller-supplied DNS-over-HTTPS endpoint.
   server at a private target, and a 3xx payload cannot reach the caller or stall the
   request. An HTTP 101 protocol switch also returns its status and an empty `raw`.
 - `CNDT_DOH_TEST_ORIGIN=http://127.0.0.1:PORT` names the single origin the loopback
-  fixtures the checks run against are reached at, and only when `CNDT_ENV=test`. Outside
-  that environment it is ignored and every private target stays refused. It opens that
-  origin only: the same origin with another scheme, host or port, and every other private
-  address, is still refused. Leave it unset otherwise — a switch that disabled the
-  address check would leave every private target reachable if it were ever set in a
-  deployment.
+  fixtures the checks run against are reached at. It opens that origin only: the same
+  origin with another scheme, host or port, and every other private address, is still
+  refused. Leave it unset otherwise — a switch that disabled the address check would
+  leave every private target reachable if it were ever set in a deployment. The switch
+  grants nothing unless `CNDT_ENV=test` is also set, so a deployment's stray environment
+  cannot open a loopback origin.
+- A request that fails with an unexpected transport error answers
+  `"error": "Request failed"`. The transport's own text is not returned, and is written
+  to stderr only when `CNDT_DEBUG` is set. Timeouts, DNS failures and incomplete bodies
+  keep their own messages.
 - Both servers stop reading at 64 KiB. A larger body returns a normal result with
   `"status": "error"`, the HTTP `statusCode` and the message
   `DoH response exceeded 64 KiB limit` — a tool result rather than a JSON-RPC error,
@@ -240,9 +245,9 @@ double, so an integer above 2^53 has lost precision before a tool sees it. The C
 matches on both servers cell for cell, nested objects included — see
 [Export](./Export.md). The IDNA difference is described under [`dns_check`](#dns_check).
 
-Error text a failed call passes through from the resolver, the DoH endpoint or the
-operating system is returned verbatim, so it differs between the runtimes and the parity
-corpus only compares failures it can make deterministic.
+Error text a failed call passes through from the resolver or the operating system is
+returned verbatim, so it differs between the runtimes and the parity corpus only compares
+failures it can make deterministic.
 
 ## Planned tools (not implemented)
 

@@ -68,6 +68,8 @@ jobs:
 
       - name: Checkout the verifier
         uses: &checkout actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: &setup-python actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -123,6 +125,8 @@ jobs:
     steps:
       - name: Checkout the verifier
         uses: *checkout
+        with:
+          persist-credentials: false
 
       # What the packaged installers launch: a Python server and, for the unified
       # installer, Node.js. Missing either one fails the handshake for the wrong reason.
@@ -321,7 +325,7 @@ jobs:
               printf '\nReplace the assets on the release so the served archive matches its checksum — or delete the release and publish the tag again — then verify it with gh workflow run verify-release.yml -f tag=%s: the verifier is checked out from the default branch, so a fixed one applies to a release already published. The release is at %s and a verification that passes closes this issue.\n' "$RELEASE_TAG" "${{ github.server_url }}/${{ github.repository }}/releases/tag/$RELEASE_TAG"
             fi
           } > verify-report-issue.md
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | head -1)
           if [ -n "$number" ]; then
             gh issue comment "$number" --body-file verify-report-issue.md
           else
@@ -342,7 +346,7 @@ jobs:
           # a refused lookup would look like "no issue open", and the issue would stay open
           # over a release that verifies again.
           set -o pipefail
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | head -1)
           # A pass proves only its own checkout. An older verification of the same tag can
           # finish after a newer one has reported a failure, and closing here would take
           # that report away: every body and comment this workflow writes names the run
@@ -357,7 +361,7 @@ jobs:
           read_runs() {
             body=$(gh issue view "$1" --json body --jq '.body')
             comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
-            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, "", n); if (n != "" && length(n) <= 18) print n}' | sort -n | tail -1 || true)
           }
           if [ -n "$number" ]; then
             read_runs "$number"

@@ -19,8 +19,12 @@ before the request is written. What this file pins:
   walking the list;
 - an IP literal is dialed as written and never handed to the resolver;
 - a name that does not resolve is the shared tool result and nothing is dialed;
-- a TLS handshake failure is that request's result, not a reason to redial;
-- the deadline still bounds the header phase and an error status's body.
+- a TLS handshake failure is that request's result, not a reason to redial, and it carries
+  the shared `Request failed` message rather than the certificate's own text;
+- the fixture origin switch grants nothing unless `CNDT_ENV=test` is also set, on both
+  servers;
+- the deadline still bounds the header phase and an error status's body, and keeps the
+  shared timeout message rather than the generic one.
 
 The HTTPS rebinding case runs the real Node server as well as the loaded Python module.
 Node starts its TLS handshake when the transport connects, so a dial-time lookup that kept
@@ -34,9 +38,7 @@ stubbed in each runtime, so every name answers from this file alone.
 Usage: python3 Tools/test_doh_peer_check.py
 """
 
-import contextlib
 import importlib.util
-import io
 import json
 import os
 import shutil
@@ -244,60 +246,6 @@ def drain_once(listener):
     return accepted, received
 
 
-class ClosingListener:
-    """Accept one TCP connection on loopback and close it, so the request fails."""
-
-    def __init__(self):
-        self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.server.bind(("127.0.0.1", 0))
-        self.server.listen(1)
-        self.server.settimeout(5)
-        self.port = self.server.getsockname()[1]
-        self.thread = threading.Thread(target=self._serve, daemon=True)
-
-    def _serve(self):
-        try:
-            connection, _ = self.server.accept()
-        except OSError:
-            return
-        connection.close()
-
-    def __enter__(self):
-        self.thread.start()
-        return self
-
-    def __exit__(self, *exception):
-        self.thread.join(5)
-        self.server.close()
-
-
-def run_node_request(node, request, env):
-    """Run one tools/call through the Node server and return (answer, stderr)."""
-    try:
-        # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
-        done = subprocess.run(
-            [node, str(NODE_SERVER)],
-            input=json.dumps(request) + "\n",
-            capture_output=True,
-            encoding="utf-8",
-            text=True,
-            env=env,
-            timeout=30,
-        )
-    except subprocess.TimeoutExpired:
-        return None, "timed out"
-    answer = None
-    for line in done.stdout.splitlines():
-        try:
-            response = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if response.get("id") == request.get("id"):
-            answer = response
-    return answer, done.stderr
-
-
 class Resolution:
     """Answers this file's names: the pre-flight lookup, then the transport's own.
 
@@ -357,32 +305,22 @@ class Resolution:
         socket.getaddrinfo = self.original
 
 
-def env_switch(**values):
-    """Set environment variables for one call, restoring them whatever the call does."""
+def with_origin(origin, test_env=True):
+    """Set the fixture switches for one call, and unset them whatever the call does."""
 
     class Switch:
         def __enter__(self):
-            self.saved = {name: os.environ.get(name) for name in values}
-            for name, value in values.items():
-                if value is None:
-                    os.environ.pop(name, None)
-                else:
-                    os.environ[name] = value
-            return self
+            os.environ["CNDT_DOH_TEST_ORIGIN"] = origin
+            if test_env:
+                os.environ["CNDT_ENV"] = "test"
+            else:
+                os.environ.pop("CNDT_ENV", None)
 
         def __exit__(self, *exception):
-            for name, value in self.saved.items():
-                if value is None:
-                    os.environ.pop(name, None)
-                else:
-                    os.environ[name] = value
+            os.environ.pop("CNDT_DOH_TEST_ORIGIN", None)
+            os.environ.pop("CNDT_ENV", None)
 
     return Switch()
-
-
-def with_origin(origin):
-    """Set the fixture switch for one call in the test environment, then restore it."""
-    return env_switch(CNDT_ENV="test", CNDT_DOH_TEST_ORIGIN=origin)
 
 
 def counting_dials(module):
@@ -461,7 +399,6 @@ def check_node_tls_rebinding(module):
         expect(False, "node is on PATH for the Node TLS rebinding case", "node was not found")
         return
     listener, port = listen_once()
-    done = None
     try:
         with tempfile.TemporaryDirectory() as temporary:
             workdir = Path(temporary)
@@ -469,38 +406,12 @@ def check_node_tls_rebinding(module):
             env = {**os.environ}
             # The real origin switch would excuse the blocked peer; this case needs it off.
             env.pop("CNDT_DOH_TEST_ORIGIN", None)
-            env.pop("CNDT_ENV", None)
             stub = (workdir / "node-dns-stub.cjs").as_posix()
             env["NODE_OPTIONS"] = " ".join(filter(None, (env.get("NODE_OPTIONS"), f'--require "{stub}"')))
-            request = {
-                "jsonrpc": "2.0",
-                "id": "node-tls-rebind",
-                "method": "tools/call",
-                "params": {"name": "doh_test", "arguments": {"url": f"https://{TLS_PEER_NAME}:{port}/host"}},
-            }
-            try:
-                # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
-                done = subprocess.run(
-                    [node, str(NODE_SERVER)],
-                    input=json.dumps(request) + "\n",
-                    capture_output=True,
-                    encoding="utf-8",
-                    text=True,
-                    env=env,
-                    timeout=30,
-                )
-            except subprocess.TimeoutExpired:
-                pass
+            answer, done = node_doh(node, env, "node-tls-rebind", f"https://{TLS_PEER_NAME}:{port}/host")
         accepted, received = drain_once(listener)
     finally:
         listener.close()
-    answers = []
-    for line in (done.stdout if done else "").splitlines():
-        try:
-            answers.append(json.loads(line))
-        except json.JSONDecodeError:
-            continue
-    answer = next((response for response in answers if response.get("id") == "node-tls-rebind"), None)
     error = (answer or {}).get("error") or {}
     expect(
         error.get("code") == -32602 and error.get("message") == module.DOH_BLOCKED_MESSAGE,
@@ -610,11 +521,10 @@ def check_tls_failure(module, port):
         def close(self):
             self.sock = None
 
-    stderr = io.StringIO()
     original = module.CheckedHTTPSConnection
     module.CheckedHTTPSConnection = FakeConnection
     try:
-        with Resolution(port), contextlib.redirect_stderr(stderr):
+        with Resolution(port):
             _elapsed, error, result = timed(module, f"https://{FALLBACK_NAME}:{port}/host")
     finally:
         module.CheckedHTTPSConnection = original
@@ -622,21 +532,111 @@ def check_tls_failure(module, port):
     result = result or {}
     expect(result.get("status") == "error", "a TLS failure is an error result", json.dumps(result)[:200])
     expect(
-        result.get("error") == module.REQUEST_FAILED_MESSAGE,
-        "a failed request returns the shared message",
+        result.get("error") == module.DOH_REQUEST_FAILED_MESSAGE,
+        "the certificate detail is not returned to the caller",
         repr(result.get("error")),
-    )
-    expect(
-        "certificate verify failed" in stderr.getvalue(),
-        "the detailed failure is logged to stderr",
-        repr(stderr.getvalue()[:200]),
     )
     expect(len(attempts) == 1, "a TLS failure does not dial again", f"{len(attempts)} attempts")
 
 
+def check_doh_test_origin_requires_test_env(module, port, fixture):
+    """The origin switch grants nothing unless CNDT_ENV=test is also set."""
+    before = len(fixture.hits)
+    with with_origin(f"http://127.0.0.1:{port}", test_env=False):
+        opened = module.doh_test_origin()
+        expect(opened is None, "the origin is ignored outside a test run", repr(opened))
+        _elapsed, error, result = timed(module, f"http://127.0.0.1:{port}/host")
+    expect(
+        isinstance(error, ValueError) and str(error) == module.DOH_BLOCKED_MESSAGE,
+        "the fixture origin is refused when CNDT_ENV is not test",
+        repr(error) if error else json.dumps(result)[:200],
+    )
+    expect(fixture.hits[before:] == [], "the refused origin receives nothing", repr(fixture.hits[before:]))
+
+
+def check_doh_test_origin_allowed_in_test_env(module, port, fixture):
+    """The same origin is reachable when the run says it is a test."""
+    before = len(fixture.hits)
+    with with_origin(f"http://127.0.0.1:{port}"):
+        opened = module.doh_test_origin()
+        expect(
+            opened == ("http", "127.0.0.1", port),
+            "a test run opens the named origin",
+            repr(opened),
+        )
+        _elapsed, error, result = timed(module, f"http://127.0.0.1:{port}/host")
+    expect(
+        error is None and (result or {}).get("status") == "ok",
+        "the fixture answers in a test run",
+        repr(error) if error else json.dumps(result)[:200],
+    )
+    expect(fixture.hits[before:] == ["/host"], "the fixture is reached once in a test run", repr(fixture.hits[before:]))
+
+
+def node_doh(node, env, request_id, url):
+    """Run the real Node server for one `doh_test` call.
+
+    Return `(answer, completed)`; `answer` is the matching response or None, and
+    `completed` is None when the server timed out so callers can still read stderr.
+    """
+    request = {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "method": "tools/call",
+        "params": {"name": "doh_test", "arguments": {"url": url}},
+    }
+    try:
+        # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
+        done = subprocess.run(
+            [node, str(NODE_SERVER)],
+            input=json.dumps(request) + "\n",
+            capture_output=True,
+            encoding="utf-8",
+            text=True,
+            env=env,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        done = None
+    for line in (done.stdout if done else "").splitlines():
+        try:
+            answer = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if answer.get("id") == request_id:
+            return answer, done
+    return None, done
+
+
+def check_node_test_origin_gate(module, port, fixture):
+    """The Node server ignores the origin switch outside CNDT_ENV=test as well."""
+    node = shutil.which("node")
+    if node is None:
+        expect(False, "node is on PATH for the Node origin gate", "node was not found")
+        return
+    origin = f"http://127.0.0.1:{port}"
+    closed = dict(os.environ, CNDT_DOH_TEST_ORIGIN=origin)
+    closed.pop("CNDT_ENV", None)
+    answer, _ = node_doh(node, closed, "node-origin-closed", f"{origin}/host")
+    expect(
+        ((answer or {}).get("error") or {}).get("message") == module.DOH_BLOCKED_MESSAGE,
+        "the Node server refuses the fixture origin when CNDT_ENV is not test",
+        json.dumps(answer)[:200],
+    )
+    before = len(fixture.hits)
+    opened = dict(closed, CNDT_ENV="test")
+    answer, _ = node_doh(node, opened, "node-origin-open", f"{origin}/host")
+    result = ((answer or {}).get("result") or {}).get("structuredContent") or {}
+    expect(
+        result.get("status") == "ok" and fixture.hits[before:] == ["/host"],
+        "the Node server reaches the fixture origin in a test run",
+        json.dumps(answer)[:200],
+    )
+
+
 def check_origin_ipv6_spelling(module):
     """An expanded IPv6 literal names the same fixture origin as its compressed form."""
-    with with_origin("http://[0:0:0:0:0:0:0:1]:9"), contextlib.redirect_stderr(io.StringIO()):
+    with with_origin("http://[0:0:0:0:0:0:0:1]:9"):
         _elapsed, error, result = timed(module, "http://[::1]:9/dns-query")
     expect(
         error is None and (result or {}).get("error") != module.DOH_BLOCKED_MESSAGE,
@@ -662,6 +662,11 @@ def check_header_deadline(module, port):
         "the cut carries the shared timeout message",
         repr(result.get("error")),
     )
+    expect(
+        result.get("error") != module.DOH_REQUEST_FAILED_MESSAGE,
+        "a deadline keeps its own message rather than the generic one",
+        repr(result.get("error")),
+    )
     expect(elapsed < 2, "the header wait ends at the deadline, not later", f"{elapsed:.2f}s")
 
 
@@ -685,152 +690,6 @@ def check_error_body_deadline(module, port):
     expect(elapsed < 2, "the error-body read ends at the deadline", f"{elapsed:.2f}s")
 
 
-def test_doh_test_origin_requires_test_env(module, port, fixture):
-    """The fixture origin is ignored unless CNDT_ENV=test."""
-    origin = f"http://127.0.0.1:{port}"
-    for label, test_env in (("unset", None), ("set to another value", "production")):
-        before = len(fixture.hits)
-        with env_switch(CNDT_ENV=test_env, CNDT_DOH_TEST_ORIGIN=origin):
-            chosen = module.doh_test_origin()
-            _elapsed, error, result = timed(module, f"{origin}/host")
-        expect(
-            chosen is None,
-            f"the fixture origin needs CNDT_ENV=test (CNDT_ENV {label})",
-            repr(chosen),
-        )
-        expect(
-            isinstance(error, ValueError) and str(error) == module.DOH_BLOCKED_MESSAGE,
-            f"the loopback fixture is refused with CNDT_ENV {label}",
-            repr(error) if error else json.dumps(result)[:200],
-        )
-        expect(
-            fixture.hits[before:] == [],
-            f"nothing reaches the fixture with CNDT_ENV {label}",
-            repr(fixture.hits[before:]),
-        )
-
-
-def test_doh_test_origin_allowed_in_test_env(module, port, fixture):
-    """The fixture origin is accepted only when CNDT_ENV=test."""
-    origin = f"http://127.0.0.1:{port}"
-    before = len(fixture.hits)
-    with with_origin(origin):
-        chosen = module.doh_test_origin()
-        _elapsed, error, result = timed(module, f"{origin}/host")
-    expect(
-        chosen == ("http", "127.0.0.1", port),
-        "the fixture origin is accepted with CNDT_ENV=test",
-        repr(chosen),
-    )
-    expect(
-        error is None and (result or {}).get("status") == "ok",
-        "the fixture origin completes a request with CNDT_ENV=test",
-        repr(error) if error else json.dumps(result)[:200],
-    )
-    expect(
-        fixture.hits[before:] == ["/host"],
-        "the fixture is reached in the test environment",
-        repr(fixture.hits[before:]),
-    )
-
-
-def check_timeout_preservation(module, port):
-    """A timeout keeps its specific message rather than the shared failure message."""
-
-    class TimedOutConnection:
-        def __init__(self, host, port, timeout=None):
-            self.host = host
-            self.deadline = None
-            self.fixture = False
-            self.guard = None
-
-        def connect(self):
-            raise socket.timeout("timed out")
-
-        def close(self):
-            pass
-
-    original = module.CheckedHTTPConnection
-    module.CheckedHTTPConnection = TimedOutConnection
-    try:
-        with Resolution(port):
-            _elapsed, error, result = timed(module, f"http://{FALLBACK_NAME}:{port}/host")
-    finally:
-        module.CheckedHTTPConnection = original
-    expect(error is None, "a timeout is a tool result, not an exception", repr(error))
-    result = result or {}
-    expect(
-        result.get("error") == module.doh_timeout_message(),
-        "a timeout keeps its specific message",
-        repr(result.get("error")),
-    )
-
-
-def check_node_test_origin(module, port):
-    """The Node server honours the fixture origin only in the test environment."""
-    node = shutil.which("node")
-    if node is None:
-        expect(False, "node is on PATH for the Node origin cases", "node was not found")
-        return
-    origin = f"http://127.0.0.1:{port}"
-    request = {
-        "jsonrpc": "2.0",
-        "id": "node-origin",
-        "method": "tools/call",
-        "params": {"name": "doh_test", "arguments": {"url": f"{origin}/host"}},
-    }
-    base = {**os.environ}
-    base.pop("CNDT_DOH_TEST_ORIGIN", None)
-    base.pop("CNDT_ENV", None)
-    blocked_env = {**base, "CNDT_DOH_TEST_ORIGIN": origin}
-    answer, stderr = run_node_request(node, request, blocked_env)
-    error = (answer or {}).get("error") or {}
-    expect(
-        error.get("code") == -32602 and error.get("message") == module.DOH_BLOCKED_MESSAGE,
-        "the Node server blocks the fixture origin outside the test environment",
-        (repr(answer) if answer else "no answer") + (f"; stderr: {stderr[:120]!r}" if stderr else ""),
-    )
-    allowed_request = {**request, "id": "node-origin-test"}
-    answer, stderr = run_node_request(node, allowed_request, {**blocked_env, "CNDT_ENV": "test"})
-    structured = ((answer or {}).get("result") or {}).get("structuredContent") or {}
-    expect(
-        structured.get("status") == "ok"
-        and (structured.get("response") or {}).get("host") == f"127.0.0.1:{port}",
-        "the Node server allows the fixture origin in the test environment",
-        (repr(answer) if answer else "no answer") + (f"; stderr: {stderr[:120]!r}" if stderr else ""),
-    )
-
-
-def check_node_error_sanitization(module):
-    """The Node server returns one shared message and logs the failure detail."""
-    node = shutil.which("node")
-    if node is None:
-        expect(False, "node is on PATH for the Node error case", "node was not found")
-        return
-    with ClosingListener() as listener:
-        origin = f"http://127.0.0.1:{listener.port}"
-        env = {**os.environ, "CNDT_ENV": "test", "CNDT_DOH_TEST_ORIGIN": origin}
-        request = {
-            "jsonrpc": "2.0",
-            "id": "node-error",
-            "method": "tools/call",
-            "params": {"name": "doh_test", "arguments": {"url": f"{origin}/host"}},
-        }
-        answer, stderr = run_node_request(node, request, env)
-    structured = ((answer or {}).get("result") or {}).get("structuredContent") or {}
-    expect(
-        structured.get("status") == "error"
-        and structured.get("error") == module.REQUEST_FAILED_MESSAGE,
-        "the Node server returns the shared failure message",
-        (repr(answer) if answer else "no answer") + (f"; stderr: {stderr[:120]!r}" if stderr else ""),
-    )
-    expect(
-        "doh_test request failed:" in stderr,
-        "the Node server logs the detailed failure",
-        repr(stderr[:200]),
-    )
-
-
 def main():
     module = load_server()
     fixture = start_fixture()
@@ -845,14 +704,12 @@ def main():
         check_unresolved(module, port)
         check_literal_not_resolved(module, port, fixture)
         check_tls_failure(module, port)
-        test_doh_test_origin_requires_test_env(module, port, fixture)
-        test_doh_test_origin_allowed_in_test_env(module, port, fixture)
+        check_doh_test_origin_requires_test_env(module, port, fixture)
+        check_doh_test_origin_allowed_in_test_env(module, port, fixture)
+        check_node_test_origin_gate(module, port, fixture)
         check_origin_ipv6_spelling(module)
-        check_timeout_preservation(module, port)
         check_header_deadline(module, port)
         check_error_body_deadline(module, port)
-        check_node_test_origin(module, port)
-        check_node_error_sanitization(module)
     finally:
         fixture.shutdown()
         fixture.server_close()

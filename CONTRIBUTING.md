@@ -226,7 +226,7 @@ must be in a family, named in `NOT_HERE` with the workflow that runs it, or name
 belongs to the release procedure, `version_sites.py` is a module the version tools
 import, and `validate-json.py` is a skip because `ci.yml` runs it with a path.
 
-`Tools/check-workflows.py` uses the same pinned PyYAML and asserts 31 things that fail
+`Tools/check-workflows.py` uses the same pinned PyYAML and asserts 32 things that fail
 silently on GitHub. A `branches:` filter on `pull_request` only matches a pull request whose
 base is listed, so with `main` as the one long-lived branch it still skips a pull request
 opened from a fork against its own branch; in `ci.yml`, `codeql.yml`, `dependency-review.yml`
@@ -302,10 +302,10 @@ run just filed. Both steps read the title from one job-level `AUDIT_ISSUE` rathe
 keeping a copy, because the title is all either one uses to find the issue: a second copy is
 a second place to edit, and one character apart leaves the closer searching for an issue
 nobody filed, so the rule requires the variable and requires both steps to read it. The
-lookup also takes the author, `github-actions[bot]`, which is the account both steps write
-as: anyone with permission to file an issue can file one under the audit's title, and a
-lookup that read the title alone would comment the report on that issue, or close it as if
-the audit had filed it. Each of
+lookup also takes the author, the Actions bot (`app/github-actions` from `gh issue list
+--json author`, `github-actions[bot]` from REST): anyone with permission to file an issue
+can file one under the audit's title, and a lookup that read the title alone would comment
+the report on that issue, or close it as if the audit had filed it. Each of
 those two steps must also set `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}` itself — `gh` with no
 token refuses the write, so an issue step without it reports nothing at all — which is why
 the rule checks the token in both rather than only in the audit step. Both steps also read
@@ -326,18 +326,22 @@ run id only grows, and closes only when that run is not newer than itself, so a 
 finishes after a newer revision reported a failure cannot take that report away. Only the
 bot's comments count: the issue lookup checks the issue author, but a participant can
 comment on that issue, and `ISSUE_COMMENTS` pins the paged read that selects that login.
-`ISSUE_LAST_RUN`, `ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` pin the read, the id it compares
-against and the guard; the guard compares digit strings by length then order, so an
-out-of-range value cannot make `[ -gt ]` fail open into the close branch. All five
-`SCHEDULED_AUDITS` entries declare them with `newest`, so an audit added without them
-fails `Validate`. `.github/workflows/verify-release.yml`'s closer carries the same four
-lines, held by `check_verify_report` in that file's rule: an older verification of a tag
-can finish after a newer one reported a failure, and a close there takes that report
+Run ids longer than 18 digits are ignored, so an oversized number in a link cannot become
+the newest report. `ISSUE_COMMENTS`, `ISSUE_COMMENTS_KEPT`, `ISSUE_LAST_RUN`,
+`ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` pin the filtered comment read, the read it feeds,
+the id it compares against and the guard; the guard compares digit strings by length then
+order, so an out-of-range value cannot make `[ -gt ]` fail open into the close branch. The
+rule also requires exactly one `/comments` line in a closer, the pinned filtered line, so
+a second unfiltered read or a commented-out filter cannot hide an unfiltered read beside
+it. All five `SCHEDULED_AUDITS` entries declare them with `newest`, so an audit added
+without them fails `Validate`. `.github/workflows/verify-release.yml`'s closer carries the
+same lines, held by `check_verify_report` in that file's rule: an older verification of a
+tag can finish after a newer one reported a failure, and a close there takes that report
 away. The rule holds every step whose script can close an issue,
 `main-health-audit.yml`'s four included: its pass closer reads `$body` and `$comments`,
 and the three steps that compose a body of their own read it through `issue_body` and
-`issue_comments`, so the read never overwrites the body they file. The
-reporter also names `GH_REPO: ${{ github.repository }}` in
+`issue_comments`, so the read never overwrites the body they file. The reporter also names
+`GH_REPO: ${{ github.repository }}` in
 its own env: a failed checkout leaves `gh` no `origin` to infer the repository from, and that
 reporter is the step such a run reaches, so without it the body is written and nothing is
 filed. That report step must survive a failure ahead of the audit too: a checkout or
