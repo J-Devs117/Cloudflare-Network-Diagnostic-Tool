@@ -302,7 +302,18 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- `Tools/check-workflow-keys.py` now retries the workflow schema read instead of failing
+  the audit on one flaky response. A connection that does not open, a timeout (including
+  Python 3.8 `socket.timeout` during the read), HTTP 500, 502, 503, 504, 408, 425 or 429,
+  or the shedding 400 is asked again up to five times with a doubling pause from five
+  seconds, while a 401, 403, 404 and a body that does not parse fail at once and the last
+  error keeps its status code or reason. Issue #485 was opened by one HTTP 429 on that
+  read. `Tools/test_check_workflow_keys.py` pins the bounds, distinct failed statuses with
+  the last one reported, and the single read for an unparseable body;
+  `Tools/test_retry_drift.py` now holds all three copies of the helper equal, including
+  this one.
 - `Tools/check-dispatcher.py` now defaults to
+
   `hyrated117/Cloudflare-Network-Diagnostic-Tool` and names
   `.github/workflows/main-health-audit.yml` in its docstring.
   `Tools/test_check_dispatcher.py` checks both against the Worker and the tree.
@@ -2223,8 +2234,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
 - `Tools/check-ruleset.py` now survives a transient failure from GitHub instead of
   reporting a ruleset drift: `read_ruleset` goes through the same bounded retry the pin
   audit and the image check use, so a connection that does not open, a timeout, or a
-  status in `RETRY_STATUSES` (5xx, 408, 425, 429 and the bare 400 GitHub answers while it
-  sheds load) is asked again, up to three times with a pause doubling from two seconds.
+  status in `RETRY_STATUSES` (500, 502, 503 or 504, 408, 425, 429 and the bare 400 GitHub
+  answers while it sheds load) is asked again, up to three times with a pause doubling from
+  two seconds.
   Before this, one flaky response failed the audit and, because a failed run files an
   issue, opened an issue about a ruleset that was sound. A 401, 403 or 404 and a body
   that does not parse are still not retried — a second attempt fails the same way — and
@@ -2235,8 +2247,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
 - `Tools/check-pins.py` now survives a transient failure from GitHub or Docker Hub
   instead of reporting a pin audit failure: `github_json` and `resolve_image_digest` go
   through the same bounded retry the image check uses, so a connection that does not
-  open, a timeout, or a status in `RETRY_STATUSES` (5xx, 408, 425, 429 and the bare 400
-  Docker Hub answers instead of 429 while it sheds anonymous load) is asked again, up to
+  open, a timeout, or a status in `RETRY_STATUSES` (500, 502, 503 or 504, 408, 425, 429 and
+  the bare 400 Docker Hub answers instead of 429 while it sheds anonymous load) is asked
+  again, up to
   three times with a pause doubling from two seconds. Before this, one flaky response
   failed the audit and, because a failed run files an issue, opened an issue about a pin
   that was correct. A 401, 403, 404 or 416, a body that does not parse and a digest that
@@ -2252,8 +2265,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
   coverage those earlier runs had until that label is placed again
 - `Tools/check-actionlint-image.py` retries a transient registry failure instead of
   failing the required `lint` job on it: a connection that does not open, a timeout, or a
-  status in `RETRY_STATUSES` (5xx, 408, 425, 429 and the bare 400 Docker Hub answers
-  instead of 429 while it sheds anonymous load) is tried up to three times, with a pause
+  status in `RETRY_STATUSES` (500, 502, 503 or 504, 408, 425, 429 and the bare 400 Docker
+  Hub answers instead of 429 while it sheds anonymous load) is tried up to three times,
+  with a pause
   that doubles from two seconds. The check failed once exactly that way on `main` — a
   bare `HTTP Error 400: Bad Request` in a quarter of a second on a tree that passed every
   other run — and a re-run was the only recourse. A 404, a body that does not parse and a

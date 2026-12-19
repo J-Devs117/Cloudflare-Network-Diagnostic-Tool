@@ -31,9 +31,10 @@ Two traps it handles, because each looks like a mismatch when it is not:
   is the commit, so the ref has to be dereferenced once before the comparison.
 
 A flaky registry is not a wrong pin, so both lookups go through `with_retries`: a
-connection that does not open, a timeout, and a status in `RETRY_STATUSES` — a 5xx, 408,
-425, 429, and the bare 400 Docker Hub answers instead of 429 while it sheds anonymous
-load — are asked again, up to five times with the pause doubling from five seconds, the
+connection that does not open, a timeout (including Python 3.8's `socket.timeout` during
+the read), and a status in `RETRY_STATUSES` — 500, 502, 503 or 504, 408, 425, 429, and
+the bare 400 Docker Hub answers instead of 429 while it sheds anonymous load — are asked
+again, up to five times with the pause doubling from five seconds, the
 window every copy of this retry uses and `Tools/test_retry_drift.py` holds equal. That
 bare 400 is exactly how Docker Hub answered once while it shed anonymous load, failing a
 check on a tree that was fine; here it would have
@@ -65,6 +66,7 @@ Usage:
 import json
 import os
 import re
+import socket
 import sys
 import time
 import urllib.error
@@ -209,13 +211,14 @@ def with_retries(action, attempts=ATTEMPTS, delay=RETRY_DELAY, sleep=None):
         except urllib.error.HTTPError as error:
             if error.code not in RETRY_STATUSES or attempt == attempts:
                 raise
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
+        except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError):
             if attempt == attempts:
                 raise
         (sleep or time.sleep)(delay * 2 ** (attempt - 1))
     raise AssertionError("attempts must be positive")  # pragma: no cover
 
 
+# qlty-ignore(bandit:B310): every lookup URL is a fixed HTTPS address.
 def retrieve(request, timeout):
     """One request's body and headers, with a transient failure retried."""
 

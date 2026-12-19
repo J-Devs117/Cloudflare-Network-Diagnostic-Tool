@@ -33,10 +33,10 @@ failing) without a `Validate` run saying so:
   quota-exhausted 403 (flagged by `x-ratelimit-remaining: 0`, `retry-after` or a body
   that says "rate limit") is reported as the quota and never mentions the permission —
   the two share a status but not a fix;
-- a transient read failure is retried and a refusal is not: a 5xx, 429 or the shedding 400
-  is asked again, a 401, 403 or 404 is reported at once, the pause doubles, the attempts
-  are bounded and the last failure keeps its code, while a body that does not parse is
-  read once because asking again returns the same bytes.
+- a transient read failure is retried and a refusal is not: HTTP 500, 502, 503 or 504,
+  408, 425, 429 or the shedding 400 is asked again, a 401, 403 or 404 is reported at once,
+  the pause doubles, the attempts are bounded and the last failure keeps its code, while
+  a body that does not parse is read once because asking again returns the same bytes.
 
     python3 Tools/test_check_ruleset.py
 

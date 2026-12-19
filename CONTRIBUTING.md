@@ -394,19 +394,20 @@ whether the registry serves that digest, which Dependabot cannot update for you.
 `Validate` as `Self-test the pin check`.
 Both lookups are retried a bounded five times, with a doubling pause from five seconds,
 when the failure is one another attempt can survive: a connection that does not open, a
-timeout, or a status in `RETRY_STATUSES` — a 5xx, 408, 425, 429, or the bare 400 Docker
-Hub answers instead of 429 while it sheds anonymous load, which is how Docker Hub once
-failed a check on a sound tree. A 404, a body that does not parse and a digest that differs
+timeout (including Python 3.8 `socket.timeout` during a read), or a status in
+`RETRY_STATUSES` — 500, 502, 503 or 504, 408, 425, 429, or the bare 400 Docker Hub
+answers instead of 429 while it sheds anonymous load, which is how Docker Hub once failed
+a check on a sound tree. A 404, a body that does not parse and a digest that differs
 are never retried, since a second attempt fails the same way and would only hide the
 reason; a failed run files an issue, so a retry that was skipped there costs an issue
 about nothing. The self-test pins both halves and proves the GitHub and Docker Hub calls go
-through them. `Tools/test_retry_drift.py` holds the two copies of that retry to each
-other — this audit and `Tools/check-ruleset.py` —
-because each file runs on its own and a shared module would tie one tool's landing to
-another's: the bounds, every statement of `with_retries` and the body of `retrieve` must
-match, with the pins copy's headers beside the body and the ruleset copy's defaulted
-timeout the only differences allowed, so a fix that lands in one copy alone fails instead
-of returning as the same flake in the copy that was not edited. A 403 is not retried
+through them. `Tools/test_retry_drift.py` holds the three copies of that retry to each
+other — this audit, `Tools/check-ruleset.py` and `Tools/check-workflow-keys.py` — because
+each file runs on its own and a shared module would tie one tool's landing to another's:
+the bounds, every statement of `with_retries` and the body of `retrieve` must match, with
+the pins copy's headers beside the body reduced to a common shape, so a fix that lands in
+one copy alone fails instead of returning as the same flake in the copies that were not
+edited. A 403 is not retried
 either, because it is the whole answer — but it has
 two meanings. GitHub answers an exhausted request quota with 403 as well (the
 unauthenticated 60-an-hour limit, and a secondary limit), flagged by
@@ -435,7 +436,14 @@ the schema does not list is printed as a note, since the rule is then lenient ra
 blocking. The reading lives in `docs/Workflow-Keys.state`, which `--record` writes, so the
 offline self-test holds the rule to it in `Validate` as well. A schema that lacks any
 definition this reads is refused before it is compared or recorded, so `--record` cannot
-write a partial reading over that file.
+write a partial reading over that file. The schema read is retried a bounded five times,
+with a doubling pause from five seconds, when the failure is one another attempt can
+survive — a connection that does not open, a timeout (including Python 3.8
+`socket.timeout` during a read), or a status in `RETRY_STATUSES` (500, 502, 503 or 504,
+408, 425, 429 and the bare 400 GitHub answers while it sheds load) — because a failed
+run files an issue, so a flaky response would open one about a schema that is sound. A
+401, 403 or 404 is not retried: the refusal is the whole answer. Neither is a body that
+does not parse, since a second read returns the same bytes.
 
 `.github/workflows/ruleset-audit.yml` runs `Tools/check-ruleset.py` daily and on demand. The
 ruleset is what makes a check block: it lives in GitHub, not in the tree, so a context
@@ -453,10 +461,11 @@ then enforces on tags while `main` is blocked by nothing, because `~ALL` still c
 default branch), a `bypass_actors` entry (that actor merges past the checks), and a
 `ref_name` condition that no longer covers the default branch or excludes it. The read is
 retried a bounded five times, with a doubling pause from five seconds, when the failure is
-one another attempt can survive — a connection that does not open, a timeout, or a status in
-`RETRY_STATUSES` (5xx, 408, 425, 429 and the bare 400 GitHub answers while it sheds load) —
-because a failed run files an issue, so a flaky response would open one about a ruleset that
-is sound. A 401, 403, 404 and a body that does not parse are not retried: the refusal is the
+one another attempt can survive — a connection that does not open, a timeout (including
+Python 3.8 `socket.timeout` during a read), or a status in `RETRY_STATUSES` (500, 502, 503
+or 504, 408, 425, 429 and the bare 400 GitHub answers while it sheds load) — because a
+failed run files an issue, so a flaky response would open one about a ruleset that is
+sound. A 401, 403, 404 and a body that does not parse are not retried: the refusal is the
 whole answer, and the message would only be delayed. A 403 is read before it is blamed on
 permissions, since GitHub answers an exhausted quota with 403 too:
 `x-ratelimit-remaining: 0`, `retry-after`, or a body that says "rate limit" makes it a rate

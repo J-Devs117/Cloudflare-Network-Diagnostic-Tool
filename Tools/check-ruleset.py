@@ -84,9 +84,10 @@ the script the log, the run URL and the four inputs as they are.
 
 A flaky response is not a drifted ruleset, and that workflow files an issue when this
 fails, so every read goes through `with_retries`: a connection that does not open, a
-timeout, and a status in `RETRY_STATUSES` — a 5xx, 408, 425, 429, and the bare 400
-GitHub answers while it sheds load — are asked again, up to five times with the pause
-doubling from five seconds, the window the pin audit and the image check use: three
+timeout (including Python 3.8's `socket.timeout` during the read), and a status in
+`RETRY_STATUSES` — 500, 502, 503 or 504, 408, 425, 429, and the bare 400 GitHub answers
+while it sheds load — are asked again, up to five times with the pause doubling from five
+seconds, the window the pin audit and the image check use: three
 attempts from two seconds were six seconds in all, and a shed outlasted them on a tree
 that was sound. A 401, 403 or 404 is never retried: it is the whole answer,
 and the `Administration: read` message above would only be delayed. Neither is a body
@@ -103,6 +104,7 @@ import fnmatch
 import importlib.util
 import json
 import os
+import socket
 import sys
 import time
 import urllib.error
@@ -364,13 +366,14 @@ def with_retries(action, attempts=ATTEMPTS, delay=RETRY_DELAY, sleep=None):
         except urllib.error.HTTPError as error:
             if error.code not in RETRY_STATUSES or attempt == attempts:
                 raise
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
+        except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError):
             if attempt == attempts:
                 raise
         (sleep or time.sleep)(delay * 2 ** (attempt - 1))
     raise AssertionError("attempts must be positive")  # pragma: no cover
 
 
+# qlty-ignore(bandit:B310): the request URL is the fixed HTTPS ruleset API.
 def retrieve(request, timeout=TIMEOUT):
     """One response body, with a transient failure retried rather than fatal."""
 
@@ -400,7 +403,12 @@ def read_ruleset(repo, ruleset, token=None):
         if error.code == 403 and rate_limited(error, detail):
             return None, rate_limited_message(error, detail)
         return None, refused(error.code, detail)
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        socket.timeout,
+        json.JSONDecodeError,
+    ) as error:
         return None, f"could not read {request.full_url}: {error}"
 
 
