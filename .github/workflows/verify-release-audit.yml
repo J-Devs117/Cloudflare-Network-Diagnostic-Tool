@@ -203,7 +203,7 @@ jobs:
           # left alone when they do not — one issue that names the current set, and no
           # comment per run.
           findings=$(sed -n 's/^    //p' verify-release-audit-issue.md)
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | head -1)
           if [ -z "$number" ]; then
             gh issue create --title "$AUDIT_ISSUE" --body-file verify-release-audit-issue.md
           else
@@ -230,7 +230,7 @@ jobs:
           # The lookup reads the same page: without a limit of its own, `gh` answers with
           # the 30 newest issues, the audit issue falls off that page, and this step closes
           # nothing while staying green.
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | head -1)
           # A pass proves only its own checkout. An older run on `main` can finish after a
           # newer one has reported a failure, and closing here would take that report away:
           # every body and comment this workflow writes names the run that wrote it, and a
@@ -245,12 +245,12 @@ jobs:
           run_id=${{ github.run_id }}
           read_runs() {
             body=$(gh issue view "$1" --json body --jq '.body')
-            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[].body')
-            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
+            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, "", n); if (n != "" && length(n) <= 18) print n}' | sort -n | tail -1 || true)
           }
           if [ -n "$number" ]; then
             read_runs "$number"
-            if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+            if [ -n "$reported" ] && { [ "${#reported}" -gt "${#run_id}" ] || { [ "${#reported}" -eq "${#run_id}" ] && [[ "$reported" > "$run_id" ]]; }; }; then
               printf 'run %s reported on issue #%s after this pass started, so the issue stays open\n' "$reported" "$number"
             else
               gh issue close "$number" --comment "The verify release audit passes again as of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, so every published release has a green verification behind it. The next failure opens this again."
@@ -261,10 +261,10 @@ jobs:
           # same lookup by the drill title, which is this step's second, and the same read of
           # the newest report: an issue a newer run has written on stays open here too.
           AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | head -1)
           if [ -n "$number" ]; then
             read_runs "$number"
-            if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
+            if [ -n "$reported" ] && { [ "${#reported}" -gt "${#run_id}" ] || { [ "${#reported}" -eq "${#run_id}" ] && [[ "$reported" > "$run_id" ]]; }; }; then
               printf 'run %s reported on the drill issue #%s after this pass started, so it stays open\n' "$reported" "$number"
             else
               gh issue close "$number" --comment "A drill's issue is closed by a later passing run: the verify release audit passed on run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, and the drill that filed this asked for a failure rather than finding one."

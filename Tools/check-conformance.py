@@ -719,6 +719,8 @@ def build_env(workdir, doh_port):
     # `check_doh_blocks` runs a second session without it, and `check_doh_scope` proves a
     # different private target is refused while it is set.
     env["CNDT_DOH_TEST_ORIGIN"] = f"http://127.0.0.1:{doh_port}"
+    # The origin switch is test-only, so every fixture session says it is a test run.
+    env["CNDT_ENV"] = "test"
     env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(workdir / "python"), env.get("PYTHONPATH"))))
     # A Windows path goes in with forward slashes: NODE_OPTIONS is split with shell-like
     # quoting, so a backslash inside the quotes is an escape and node looks for

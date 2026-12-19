@@ -18,12 +18,16 @@ workflow again". One run is a press, so it clears nothing here.
 import contextlib
 import importlib.util
 import io
+import re
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 AT = datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc)
+# A name the Worker does not read, for a code file built to name it.
+OTHER = "GITHUB_RELEASE_TOKEN"
 
 
 def load(name, filename):
@@ -88,8 +92,8 @@ class VerdictTest(unittest.TestCase):
         self.assertIs(fresh, False)
         self.assertIn("for 4.0h", line)
         self.assertIn("more than the 3h bound", line)
-        self.assertIn("GITHUB_DISPATCH_TOKEN", line)
         self.assertIn("wrangler", line)
+        self.assertIn(dispatcher.binding_name(), line)
 
     def test_the_bound_is_exclusive_on_both_sides(self):
         inside = [run(hours=2.99), run(hours=3.0)]
@@ -194,6 +198,70 @@ class ReportTest(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             dispatcher.main(["--repo", "someone/else"], reader=reader, now=AT)
         self.assertEqual(seen, ["someone/else"])
+
+
+class RepositoryTest(unittest.TestCase):
+    """The tool names the Worker's repository and the real workflow file."""
+
+    def test_the_default_repo_matches_the_workers_repository(self):
+        code = dispatcher.CODE.read_text(encoding="utf-8")
+        owner = re.search(r'^const OWNER = "([^"]+)";$', code, re.M)
+        repo = re.search(r'^const REPO = "([^"]+)";$', code, re.M)
+        self.assertIsNotNone(owner)
+        self.assertIsNotNone(repo)
+        self.assertEqual(
+            dispatcher.DEFAULT_REPO, f"{owner.group(1)}/{repo.group(1)}"
+        )
+
+    def test_the_docstring_names_the_real_workflow_file(self):
+        workflow = HERE.parent / ".github" / "workflows" / dispatcher.WORKFLOW
+        self.assertTrue(workflow.is_file(), workflow)
+        self.assertIn(f".github/workflows/{dispatcher.WORKFLOW}", dispatcher.__doc__)
+        self.assertNotIn("dispatcher-watch.yml", dispatcher.__doc__)
+
+
+class SecretTest(unittest.TestCase):
+    """The name the stalled line gives is read from the Worker's code, not copied here.
+
+    A copy would drift the way every other copy of this name does: a reader told to set a
+    secret the Worker no longer reads gets a cron that keeps throwing.
+    """
+
+    def code(self, text):
+        """A Worker code file written to a temporary directory, as its path."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "index.js"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_the_tool_holds_no_copy_of_the_name(self):
+        # The source is read as text: a name written into this tool again is the drift.
+        source = (HERE / "check-dispatcher.py").read_text(encoding="utf-8")
+        self.assertNotIn("GITHUB_DISPATCH_TOKEN", source)
+
+    def test_the_stalled_line_names_the_secret_the_worker_reads(self):
+        name = dispatcher.binding_name()
+        self.assertIsNotNone(name, dispatcher.CODE_NAME)
+        _, line = dispatcher.verdict([run(hours=4.0)], AT, 3.0)
+        self.assertIn(f"npx wrangler secret put {name}", line)
+
+    def test_a_code_that_reads_another_name_moves_the_stalled_line(self):
+        code = self.code(f"const token = env.{OTHER};\n")
+        name = dispatcher.binding_name(code)
+        self.assertEqual(name, OTHER)
+        _, line = dispatcher.verdict([run(hours=4.0)], AT, 3.0, binding=name)
+        self.assertIn(f"npx wrangler secret put {OTHER}", line)
+        self.assertNotIn("GITHUB_DISPATCH_TOKEN", line)
+
+    def test_a_code_that_names_no_binding_gives_the_stalled_line_no_name(self):
+        self.assertIsNone(dispatcher.binding_name(self.code("export default {};\n")))
+        _, line = dispatcher.verdict([run(hours=4.0)], AT, 3.0, binding=None)
+        self.assertIn(dispatcher.CODE_NAME, line)
+        self.assertNotIn("secret put None", line)
+
+    def test_a_binding_in_code_that_cannot_be_read_is_no_name(self):
+        self.assertIsNone(dispatcher.binding_name(HERE / "no-such-worker.js"))
 
 
 if __name__ == "__main__":

@@ -11,11 +11,11 @@
 // and the throw is the line `wrangler tail` shows.
 //
 // The token is a fine-grained personal access token with `Actions: write` on the one
-// repository, read from the secret `GITHUB_DISPATCH_TOKEN`. Nothing here writes to the
-// repository itself.
+// repository, read from the one secret `dispatch` reads from `env`. Nothing here writes
+// to the repository itself.
 
 const OWNER = "hyrated117";
-const REPO = "Cloudflare-Network-Diagnostic-Tool-v1.0";
+const REPO = "Cloudflare-Network-Diagnostic-Tool";
 const WORKFLOW = "main-health-audit.yml";
 const REF = "main";
 const DISPATCH_URL = `https://api.github.com/repos/${OWNER}/${REPO}/actions/workflows/${WORKFLOW}/dispatches`;
