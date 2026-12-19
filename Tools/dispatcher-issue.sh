@@ -10,7 +10,7 @@
 # every `Tools/run-tests.py` run.
 #
 #     sh Tools/dispatcher-issue.sh --log PATH --run-url URL --drill BOOL \
-#         --body PATH --comment PATH --cleanup PATH
+#         --attempt N --observed-at EPOCH --body PATH --comment PATH --cleanup PATH
 #
 # `--drill` is the `simulate_dispatcher` input: `true` on the run that asked for that drill,
 # and `false` — or empty, which is what an input renders to on a schedule and on a push — on
@@ -47,13 +47,15 @@ set -u
 log=''
 run_url=''
 drill=''
+attempt=1
+observed_at=0
 body_out=''
 comment_out=''
 cleanup_out=''
 drill_given=''
 
 usage() {
-    printf 'usage: %s --log PATH --run-url URL --drill BOOL --body PATH --comment PATH --cleanup PATH\n' "${0##*/}" >&2
+    printf 'usage: %s --log PATH --run-url URL --drill BOOL --attempt N --observed-at EPOCH --body PATH --comment PATH --cleanup PATH\n' "${0##*/}" >&2
     exit 2
 }
 
@@ -73,6 +75,12 @@ while [ "$#" -gt 0 ]; do
         --drill)
             drill=$option_value
             drill_given=true
+            ;;
+        --attempt)
+            attempt=$option_value
+            ;;
+        --observed-at)
+            observed_at=$option_value
             ;;
         --body)
             body_out=$option_value
@@ -100,9 +108,22 @@ done
 [ -n "$cleanup_out" ] || usage
 
 case $drill in
-    true | false | '') ;;
+    true | false | '')
+        ;;
     *)
         printf '%s: --drill takes true, false or an empty value, not %s\n' "${0##*/}" "$drill" >&2
+        exit 2
+        ;;
+esac
+case $attempt in
+    '' | *[!0-9]*)
+        printf '%s: --attempt takes digits, not %s\n' "${0##*/}" "$attempt" >&2
+        exit 2
+        ;;
+esac
+case $observed_at in
+    '' | *[!0-9]*)
+        printf '%s: --observed-at takes digits, not %s\n' "${0##*/}" "$observed_at" >&2
         exit 2
         ;;
 esac
@@ -144,10 +165,11 @@ if [ -n "$stalled" ]; then
         printf '%s\n\n' "$list"
         # shellcheck disable=SC2016 # prose again: `main` here is the branch, not a command
         printf '`infra/main-health-dispatch/README.md` names the token, the two ways to set it, and the logs a failed cron writes. Before you write the secret, check the failing log line in Workers Logs to confirm the binding the live Worker reads, especially after a rename or rollback. This workflow keeps its own cron as the fallback, so `main` is still judged: what stopped is the quarter-hour timer. A hand dispatch of this workflow creates the same event, so this line can also be a press that arrived long before the timer did. A press alone closes nothing, because a clear needs two dispatches inside the bound. A later run that finds the timer starting this workflow again closes this issue.\n'
+        printf '<!-- failure-report: %s attempt=%s at=%s -->\n' "$run_url" "$attempt" "$observed_at"
     } > "$body_out"
 elif [ "$state" = 'complete' ]; then
     action=close
-    printf 'The main health audit on run %s found two dispatches inside the bound, so the timer is starting this workflow again. One press of Run workflow leaves one run, and a timer asking every fifteen minutes leaves more. Another stop files a new issue.\n' "$run_url" > "$comment_out"
+    printf 'The main health audit on run %s found two dispatches inside the bound, so the timer is starting this workflow again. One press of Run workflow leaves one run, and a timer asking every fifteen minutes leaves more. Another stop files a new issue.\n\n<!-- resolution: %s attempt=%s at=%s -->\n' "$run_url" "$run_url" "$attempt" "$observed_at" > "$comment_out"
 else
     action=keep
     # An answer that could not be read is not a clear, and a step that never ran leaves no
@@ -165,7 +187,7 @@ if [ "$drill" = true ]; then
 else
     title=real
     cleanup=yes
-    printf "A drill's issue is closed by the next run that is not a drill: the main health audit on run %s judged the timer for real, and the drill that filed this staged a finding rather than reading one. No dispatch was read by that drill.\n" "$run_url" > "$cleanup_out"
+    printf "A drill's issue is closed by the next run that is not a drill: the main health audit on run %s judged the timer for real, and the drill that filed this staged a finding rather than reading one. No dispatch was read by that drill.\n\n<!-- resolution: %s attempt=%s at=%s -->\n" "$run_url" "$run_url" "$attempt" "$observed_at" > "$cleanup_out"
 fi
 
 printf 'action: %s\n' "$action"

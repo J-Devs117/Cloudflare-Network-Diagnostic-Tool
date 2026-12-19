@@ -1,10 +1,14 @@
 name: Verify release audit
 
-# Tools/check-verify-release.py asks GitHub for every published release and for the
-# `verify-release.yml` runs created after each one was published, so it needs the API and a
-# token and cannot run in `Validate`: the workflow shapes are checked offline there, and the
-# question this asks — whether the bytes a release serves were ever verified — is answered
-# here.
+# Tools/check-verify-release.py asks GitHub for every published release, for the
+# `verify-release.yml` runs created after each one was published whose display title names
+# its exact tag, and for a non-success run's jobs when both verification jobs may still
+# have passed, so it needs the API and a token and cannot run in `Validate`: the workflow
+# shapes are checked offline there, and the question this asks — whether the bytes a
+# release serves were ever verified — is answered here. A run for another tag never
+# counts. A run whose workflow failed or was cancelled after both verification jobs passed
+# still counts as verified; a failed jobs read keeps a known successful workflow run and
+# fails the audit closed only when no run proves verification.
 #
 # Scheduled rather than a job in ci.yml for the same two reasons the pin audit gives. The
 # token: `Validate` runs with the workflow's `GITHUB_TOKEN`, whose unauthenticated quota is
@@ -68,9 +72,10 @@ on:
 permissions:
   contents: read
   issues: write
-  # Listing a workflow's runs is a read of the Actions API, refused without this scope: the
-  # audit would fail every run with `HTTP 403` and file an issue saying no release could be
-  # read, which is the one failure that hides the releases it exists to judge.
+  # Listing a workflow's runs and their jobs is a read of the Actions API, refused without
+  # this scope: the audit would fail every run with `HTTP 403` and file an issue saying no
+  # release could be read, which is the one failure that hides the releases it exists to
+  # judge.
   actions: read
 
 jobs:
@@ -87,8 +92,16 @@ jobs:
       # canned body onto the issue that finding is reported in. So a drill files under a
       # title of its own, chosen in the step below before it looks the issue up.
       AUDIT_DRILL_ISSUE: 'Verify release audit: a drill of the audit issue steps (nothing was judged)'
-    # No concurrency group: a dispatch and a scheduled run are not two attempts at one
-    # commit, and neither cancels the other.
+    # The body guard reads the issue body and then edits it, and GitHub has no conditional
+    # edit. Serializing the job keeps two failures from reading the same body and letting
+    # the older edit replace the newer findings, and `queue: max` retains pending runs
+    # instead of letting a later run replace the single pending slot. One group covers both
+    # real and drill titles so drills cannot replace waiting real audits or race writes to
+    # the drill issue.
+    concurrency:
+      group: verify-release-audit-issue
+      cancel-in-progress: false
+      queue: max
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -116,6 +129,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          echo "OBSERVED_AT=$(date +%s)" >> "$GITHUB_ENV"
           set -o pipefail
           python Tools/check-verify-release.py 2>&1 | tee verify-release-audit.log
 
@@ -138,6 +152,67 @@ jobs:
           # page as the list fills: the lookup would read it as missing and file a second
           # one. The limit is far past any list this repository is likely to hold.
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          run_id=${{ github.run_id }}
+          run_attempt=${{ github.run_attempt }}
+          observed_at=${OBSERVED_AT:-$(date +%s)}
+          run_marker="<!-- failure-report: $run_url attempt=${{ github.run_attempt }} at=$observed_at -->"
+          is_newer() {
+            local a_at="${1:-0}" a_run="${2:-0}" a_attempt="${3:-1}" b_at="${4:-0}" b_run="${5:-0}" b_attempt="${6:-1}"
+            if [ "$a_at" -gt 0 ] && [ "$b_at" -gt 0 ]; then
+              [ "$a_at" -gt "$b_at" ] || { [ "$a_at" -eq "$b_at" ] && { [ "$a_run" -gt "$b_run" ] || { [ "$a_run" -eq "$b_run" ] && [ "$a_attempt" -gt "$b_attempt" ]; }; }; }
+            else
+              [ "$a_run" -gt "$b_run" ] || { [ "$a_run" -eq "$b_run" ] && [ "$a_attempt" -gt "$b_attempt" ]; }
+            fi
+          }
+          reconcile_issue() {
+            is_newer() {
+              local a_at="${1:-0}" a_run="${2:-0}" a_attempt="${3:-1}" b_at="${4:-0}" b_run="${5:-0}" b_attempt="${6:-1}"
+              if [ "$a_at" -gt 0 ] && [ "$b_at" -gt 0 ]; then
+                [ "$a_at" -gt "$b_at" ] || { [ "$a_at" -eq "$b_at" ] && { [ "$a_run" -gt "$b_run" ] || { [ "$a_run" -eq "$b_run" ] && [ "$a_attempt" -gt "$b_attempt" ]; }; }; }
+              else
+                [ "$a_run" -gt "$b_run" ] || { [ "$a_run" -eq "$b_run" ] && [ "$a_attempt" -gt "$b_attempt" ]; }
+              fi
+            }
+            read_reconcile_runs() {
+              body=$(gh issue view "$1" --json body --jq '.body') || return 1
+              comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body') || return 1
+              reported_key=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* (failed|was drilled) on run|The key audit (failed|was drilled) on run|The .* key audit (failed|was drilled) on run)/' | awk '{if (match($0, /actions\/runs\/[0-9]+/)) {run=substr($0, RSTART+13, RLENGTH-13);if (length(run) <= 18 && run !~ /^0/) {attempt=1; at=0;if (match($0, / attempt=[0-9]+/)) { part=substr($0, RSTART+9, RLENGTH-9); if (length(part) <= 18 && part !~ /^0/) attempt=part }if (match($0, / at=[0-9]+/)) { part=substr($0, RSTART+4, RLENGTH-4); if (part == "0" || (length(part) <= 18 && part !~ /^0/)) at=part }print at, run, attempt}}}' | sort -n -k1,1 -k2,2 -k3,3 | tail -1 || true)
+              resolved_key=$(printf '%s\n%s\n' "$body" "$comments" | awk '/^<!-- resolution: [^>]*-->$/' | awk '{if (match($0, /actions\/runs\/[0-9]+/)) {run=substr($0, RSTART+13, RLENGTH-13);if (length(run) <= 18 && run !~ /^0/) {attempt=1; at=0;if (match($0, / attempt=[0-9]+/)) { part=substr($0, RSTART+9, RLENGTH-9); if (length(part) <= 18 && part !~ /^0/) attempt=part }if (match($0, / at=[0-9]+/)) { part=substr($0, RSTART+4, RLENGTH-4); if (part == "0" || (length(part) <= 18 && part !~ /^0/)) at=part }print at, run, attempt}}}' | sort -n -k1,1 -k2,2 -k3,3 | tail -1 || true)
+              reported_at=${reported_key%% *}; reported=${reported_key#* }; reported_attempt=${reported##* }; reported=${reported% *}; resolved_at=${resolved_key%% *}; resolved=${resolved_key#* }; resolved_attempt=${resolved##* }; resolved=${resolved% *}
+            }
+            state=$(gh issue view "$1" --json state --jq '.state') || exit 1
+            if [ "$state" = "CLOSED" ]; then
+              read_reconcile_runs "$1" || exit 1
+              if [ -n "$resolved" ] && is_newer "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "$reported" ] || ! is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then
+                printf 'run %s already resolved issue #%s after this failure started, so it stays closed\n' "$resolved" "$1"
+              else
+                gh issue reopen "$1"
+                # A pass can record its resolution between the read above and this reopen.
+                read_reconcile_runs "$1" || exit 1
+                if [ -n "$resolved" ] && is_newer "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "$reported" ] || ! is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then
+                  gh issue close "$1"
+                  # A failure can be reported between the read above and this close, so read
+                  # again after closing and reopen the issue when a newer failure is there.
+                  read_after_close_ok=''
+                  for _ in 1 2 3; do
+                    if read_reconcile_runs "$1"; then read_after_close_ok='true'; break; fi
+                  done
+                  if [ -z "$read_after_close_ok" ]; then
+                    gh issue reopen "$1" || return 1
+                    gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it." || return 1
+                    return 1
+                  elif [ -n "$reported" ] && is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "$resolved" ] || is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then
+                    gh issue reopen "$1" || return 1
+                    gh issue comment "$1" --body "Run $reported reported on this issue while this pass was closing it, so it is open again." || return 1
+                  else
+                    printf 'run %s already resolved issue #%s after this failure started, so it stays closed\n' "$resolved" "$1"
+                  fi
+                else
+                  printf 'run %s reported on issue #%s as a pass closed it, so it is open again\n' "$run_id" "$1"
+                fi
+              fi
+            fi
+          }
           # The audit may never have run: a failed checkout or setup-python fails this job
           # with no log at all, and reading a missing file would kill this step under
           # errexit, filing nothing for the failure that most needs reporting.
@@ -173,7 +248,7 @@ jobs:
           else
             opening=$(printf 'The %s verify release audit failed on run %s: %s published release(s) have no green verification.' "$trigger" "$run_url" "$count")
             detail=$failures
-            closing='Each line names the release, when it was published and what the verifier runs created after that publish concluded. A release lands here when the dispatch in release.yml never reached a successful verify-release.yml run — it was refused, the run failed, or the release was published by hand and never verified at all. Read the verification run the line names, fix what it reports, then re-run the verifier with workflow_dispatch for that tag: it is checked out from the default branch, so a fixed verifier applies to a release already published.'
+            closing='Each line names the release, when it was published and what the verifier runs for that exact tag created after that publish concluded. A release lands here when the dispatch in release.yml never reached a successful verify-release.yml run — it was refused, the run failed, or the release was published by hand and never verified at all. Read the verification run the line names, fix what it reports, then re-run the verifier with workflow_dispatch for that tag: it is checked out from the default branch, so a fixed verifier applies to a release already published.'
           fi
           # GitHub refuses a body past 65,536 characters with a 422 and files nothing, and
           # the log quoted above is the one input whose size nobody controls: a single line
@@ -188,6 +263,8 @@ jobs:
             printf '%s\n\n' "$opening"
             printf '%s\n' "$detail" | sed 's/^/    /'
             printf '\n%s\n' "$closing"
+            # The closer counts only text inside this marker as a failure report.
+            printf '%s\n' "$run_marker"
           } > verify-release-audit-issue.md
           # A drill is not a fault, and this step is the one a fault reaches: a drilled run
           # looks the drill's issue up instead, so it never replaces the body a real finding
@@ -203,13 +280,29 @@ jobs:
           # left alone when they do not — one issue that names the current set, and no
           # comment per run.
           findings=$(sed -n 's/^    //p' verify-release-audit-issue.md)
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number" | head -1)
+          if [ -z "$number" ]; then if titled=$(gh issue list --state open --limit 1000 --json number,title,author --jq "first(.[] | select(.title == \"$AUDIT_ISSUE\") | \"#\(.number) by \(.author.login // \"no author\")\")"); then if [ -n "$titled" ]; then printf 'an open issue has the title the lookup searched for: %s, and the author test dropped it\n' "$titled"; else printf 'no open issue has the title the lookup searched for: %s\n' "${AUDIT_ISSUE//##\[/##%5B}"; fi; else printf 'the issue listing failed, so this step cannot explain the miss\n'; fi; fi
           if [ -z "$number" ]; then
             gh issue create --title "$AUDIT_ISSUE" --body-file verify-release-audit-issue.md
           else
-            open=$(gh issue view "$number" --json body --jq '.body' | sed -n 's/^    //p')
-            if [ "$open" != "$findings" ]; then
-              gh issue edit "$number" --body-file verify-release-audit-issue.md
+            issue_body=$(gh issue view "$number" --json body --jq '.body')
+            open=$(printf '%s\n' "$issue_body" | sed -n 's/^    //p')
+            body_key=$(printf '%s\n' "$issue_body" | awk 'NR == 1 || /^<!-- failure-report: [^>]*-->$/ { print }' | awk '{if (match($0, /actions\/runs\/[0-9]+/)) {run=substr($0, RSTART+13, RLENGTH-13);if (length(run) <= 18 && run !~ /^0/) {attempt=1; at=0;if (match($0, / attempt=[0-9]+/)) { part=substr($0, RSTART+9, RLENGTH-9); if (length(part) <= 18 && part !~ /^0/) attempt=part }if (match($0, / at=[0-9]+/)) { part=substr($0, RSTART+4, RLENGTH-4); if (part == "0" || (length(part) <= 18 && part !~ /^0/)) at=part }print at, run, attempt}}}' | sort -n -k1,1 -k2,2 -k3,3 | tail -1 || true)
+            body_run=${body_key#* }; body_run=${body_run% *}
+            body_at=${body_key%% *}
+            body_attempt=${body_key##* }
+            if [ -n "$body_run" ] && is_newer "${body_at:-0}" "$body_run" "${body_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}"; then
+              printf 'run %s already wrote a newer report on issue #%s, so this run leaves its body alone\n' "$body_run" "$number"
+            else
+              if [ "$open" != "$findings" ]; then
+                gh issue edit "$number" --body-file verify-release-audit-issue.md
+                reconcile_issue "$number"
+              elif ! printf '%s\n' "$issue_body" | grep -qxF "$run_marker"; then
+                # Record a repeated finding as a marker comment, not a body rewrite: an
+                # older run must not replace newer findings while refreshing its marker.
+                gh issue comment "$number" --body "$run_marker"
+                reconcile_issue "$number"
+              fi
             fi
           fi
 
@@ -230,7 +323,7 @@ jobs:
           # The lookup reads the same page: without a limit of its own, `gh` answers with
           # the 30 newest issues, the audit issue falls off that page, and this step closes
           # nothing while staying green.
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number" | head -1)
           # A pass proves only its own checkout. An older run on `main` can finish after a
           # newer one has reported a failure, and closing here would take that report away:
           # every body and comment this workflow writes names the run that wrote it, and a
@@ -243,17 +336,52 @@ jobs:
           # expression itself reads to shellcheck as an invalid number, and an unquoted
           # expansion there is the one place this step could compare the wrong thing.
           run_id=${{ github.run_id }}
-          read_runs() {
-            body=$(gh issue view "$1" --json body --jq '.body')
-            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
-            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, "", n); if (n != "" && length(n) <= 18) print n}' | sort -n | tail -1 || true)
+          run_attempt=${{ github.run_attempt }}
+          observed_at=${OBSERVED_AT:-$(date +%s)}
+          run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          is_newer() {
+            local a_at="${1:-0}" a_run="${2:-0}" a_attempt="${3:-1}" b_at="${4:-0}" b_run="${5:-0}" b_attempt="${6:-1}"
+            if [ "$a_at" -gt 0 ] && [ "$b_at" -gt 0 ]; then
+              [ "$a_at" -gt "$b_at" ] || { [ "$a_at" -eq "$b_at" ] && { [ "$a_run" -gt "$b_run" ] || { [ "$a_run" -eq "$b_run" ] && [ "$a_attempt" -gt "$b_attempt" ]; }; }; }
+            else
+              [ "$a_run" -gt "$b_run" ] || { [ "$a_run" -eq "$b_run" ] && [ "$a_attempt" -gt "$b_attempt" ]; }
+            fi
           }
+          read_runs() {
+            body=$(gh issue view "$1" --json body --jq '.body') || return 1
+            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body') || return 1
+            reported_key=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* (failed|was drilled) on run|The key audit (failed|was drilled) on run|The .* key audit (failed|was drilled) on run)/' | awk '{if (match($0, /actions\/runs\/[0-9]+/)) {run=substr($0, RSTART+13, RLENGTH-13);if (length(run) <= 18 && run !~ /^0/) {attempt=1; at=0;if (match($0, / attempt=[0-9]+/)) { part=substr($0, RSTART+9, RLENGTH-9); if (length(part) <= 18 && part !~ /^0/) attempt=part }if (match($0, / at=[0-9]+/)) { part=substr($0, RSTART+4, RLENGTH-4); if (part == "0" || (length(part) <= 18 && part !~ /^0/)) at=part }print at, run, attempt}}}' | sort -n -k1,1 -k2,2 -k3,3 | tail -1 || true); resolved_key=$(printf '%s\n%s\n' "$body" "$comments" | awk '/^<!-- resolution: [^>]*-->$/' | awk '{if (match($0, /actions\/runs\/[0-9]+/)) {run=substr($0, RSTART+13, RLENGTH-13);if (length(run) <= 18 && run !~ /^0/) {attempt=1; at=0;if (match($0, / attempt=[0-9]+/)) { part=substr($0, RSTART+9, RLENGTH-9); if (length(part) <= 18 && part !~ /^0/) attempt=part }if (match($0, / at=[0-9]+/)) { part=substr($0, RSTART+4, RLENGTH-4); if (part == "0" || (length(part) <= 18 && part !~ /^0/)) at=part }print at, run, attempt}}}' | sort -n -k1,1 -k2,2 -k3,3 | tail -1 || true); reported_at=${reported_key%% *}; reported=${reported_key#* }; reported_attempt=${reported##* }; reported=${reported% *}; resolved_at=${resolved_key%% *}; resolved=${resolved_key#* }; resolved_attempt=${resolved##* }; resolved=${resolved% *}
+          }
+          read_after_close() {
+            for _ in 1 2 3; do
+              if read_runs "$1"; then return 0; fi
+            done
+            if ! gh issue reopen "$1"; then
+              printf 'run %s could not reopen issue #%s after closing it, so it could not be read or reopened\n' "$run_url" "$1"
+              return 1
+            fi
+            if ! gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it."; then
+              printf 'run %s reopened issue #%s after closing it, but could not post the recovery comment\n' "$run_url" "$1"
+              return 1
+            fi
+            return 1
+          }
+          close_failed=''
           if [ -n "$number" ]; then
             read_runs "$number"
-            if [ -n "$reported" ] && { [ "${#reported}" -gt "${#run_id}" ] || { [ "${#reported}" -eq "${#run_id}" ] && [[ "$reported" > "$run_id" ]]; }; }; then
+            if [ -n "$reported" ] && is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "$resolved" ] || is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then
               printf 'run %s reported on issue #%s after this pass started, so the issue stays open\n' "$reported" "$number"
             else
-              gh issue close "$number" --comment "The verify release audit passes again as of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, so every published release has a green verification behind it. The next failure opens this again."
+              # A report can land between the read above and this close, so read again after
+              # it and reopen the issue when a newer id is there.
+              close_comment=$(printf '%s\n\n<!-- resolution: %s attempt=%s at=%s -->' "The verify release audit passes again as of run $run_url, so every published release has a green verification behind it. The next failure opens this again." "$run_url" "${{ github.run_attempt }}" "$observed_at")
+              gh issue comment "$number" --body "$close_comment"
+              gh issue close "$number"
+              read_after_close "$number" || close_failed=1
+              if [ -n "$reported" ] && is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "$resolved" ] || is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then
+                gh issue reopen "$number"
+                gh issue comment "$number" --body "Run $reported reported on this issue while this pass was closing it, so it is open again."
+              fi
             fi
           fi
           # A drill's issue is closed by a later passing run: a failure drill that nothing
@@ -261,12 +389,22 @@ jobs:
           # same lookup by the drill title, which is this step's second, and the same read of
           # the newest report: an issue a newer run has written on stays open here too.
           AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number" | head -1)
           if [ -n "$number" ]; then
             read_runs "$number"
-            if [ -n "$reported" ] && { [ "${#reported}" -gt "${#run_id}" ] || { [ "${#reported}" -eq "${#run_id}" ] && [[ "$reported" > "$run_id" ]]; }; }; then
+            if [ -n "$reported" ] && is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "$resolved" ] || is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then
               printf 'run %s reported on the drill issue #%s after this pass started, so it stays open\n' "$reported" "$number"
             else
-              gh issue close "$number" --comment "A drill's issue is closed by a later passing run: the verify release audit passed on run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, and the drill that filed this asked for a failure rather than finding one."
+              close_comment=$(printf '%s\n\n<!-- resolution: %s attempt=%s at=%s -->' "A drill's issue is closed by a later passing run: the verify release audit passed on run $run_url, and the drill that filed this asked for a failure rather than finding one." "$run_url" "${{ github.run_attempt }}" "$observed_at")
+              gh issue comment "$number" --body "$close_comment"
+              gh issue close "$number"
+              read_after_close "$number" || close_failed=1
+              if [ -n "$reported" ] && is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "$resolved" ] || is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then
+                gh issue reopen "$number"
+                gh issue comment "$number" --body "Run $reported reported on this issue while this pass was closing it, so it is open again."
+              fi
             fi
+          fi
+          if [ -n "$close_failed" ]; then
+            exit 1
           fi

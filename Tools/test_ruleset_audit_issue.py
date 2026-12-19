@@ -69,6 +69,10 @@ class IssueBodyRule(unittest.TestCase):
             str(self.log),
             "--run-url",
             URL,
+            "--attempt",
+            "1",
+            "--observed-at",
+            "1700000000",
             "--trigger",
             trigger,
         ]
@@ -95,6 +99,14 @@ class IssueBodyRule(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(run.stderr, "")
         self.assertTrue(run.stdout.endswith("\n"))
+        # Only a standalone line holding this marker counts as a failure report for the
+        # closer, so the last line must be the marker itself: embedded in log output or
+        # attached to other text it would be ignored, not read.
+        self.assertEqual(
+            run.stdout.rstrip("\n").splitlines()[-1],
+            f"<!-- failure-report: {URL} attempt=1 at=1700000000 -->",
+            run.stdout,
+        )
         # A drilled body opens with two: the sentence saying the failure was asked for, and
         # the branch's own wording under it.
         self.assertGreaterEqual(len(self.paragraphs(run)), 3, run.stdout)

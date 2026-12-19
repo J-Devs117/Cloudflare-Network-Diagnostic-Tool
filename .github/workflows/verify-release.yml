@@ -1,4 +1,8 @@
 name: Verify release
+# The release audit binds a run to the exact release tag through this run name, which
+# GitHub returns as `display_title`. The ref cannot do that: a dispatch runs on the default
+# branch on purpose, so a fixed verifier applies to an already published release.
+run-name: Verify release ${{ github.event.release.tag_name || inputs.tag }}
 
 # The publishing job proves the archive is good *before* upload. Nothing proved the
 # bytes GitHub then served: a truncated upload, a replaced asset or a checksum file
@@ -51,6 +55,9 @@ jobs:
     name: Verify published assets
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      started_at: ${{ steps.download.outputs.started }}
+      observed_at: ${{ steps.download.outputs.at }}
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
       # `gh release download` reads the API with this token; read access is enough.
@@ -92,14 +99,27 @@ jobs:
 
       # Both assets, by name: check-release-assets.sh applies the checksum from the
       # SHA256SUMS beside the archive, so a release missing either one is already broken.
+      # The step brackets the download with its start and finish times: a timestamp
+      # recorded in a later step could be delayed before it runs and make older bytes
+      # look newer, while a start recorded only before the download could make a delayed
+      # failure look older than a pass. On failure the step still records the finish time
+      # and exits with the download's status, so the missing asset is dated when it was
+      # seen rather than when the report job runs.
       - name: Download the published assets
+        id: download
         shell: bash
         run: |
           mkdir -p "dist/v${VERSION}"
+          status=0
+          echo "started=$(date -u +%s)" >> "$GITHUB_OUTPUT"
           gh release download "$RELEASE_TAG" \
             --pattern mcp-installer-pack.tar.gz \
             --pattern SHA256SUMS \
-            --dir "dist/v${VERSION}"
+            --dir "dist/v${VERSION}" || status=$?
+          echo "at=$(date -u +%s)" >> "$GITHUB_OUTPUT"
+          if [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
           ls -l "dist/v${VERSION}"
 
       # One script applies the whole contract — checksum, required files, stamped
@@ -118,6 +138,9 @@ jobs:
     name: Verify published assets (Windows)
     runs-on: windows-latest
     timeout-minutes: 15
+    outputs:
+      started_at: ${{ steps.download.outputs.started }}
+      observed_at: ${{ steps.download.outputs.at }}
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
       # `gh release download` reads the API with this token; read access is enough.
@@ -155,15 +178,25 @@ jobs:
           echo "Verifying published release ${RELEASE_TAG}"
 
       # The same two assets, by name, as the Linux job: a release missing either one is
-      # already broken, and the checksum can only be applied to the pair.
+      # already broken, and the checksum can only be applied to the pair. The step
+      # brackets the download with its start and finish times as the Linux job does, so
+      # the job output carries the interval this job read and records the finish time
+      # with the failing status when the download fails.
       - name: Download the published assets
+        id: download
         shell: bash
         run: |
           mkdir -p "dist/v${VERSION}"
+          status=0
+          echo "started=$(date -u +%s)" >> "$GITHUB_OUTPUT"
           gh release download "$RELEASE_TAG" \
             --pattern mcp-installer-pack.tar.gz \
             --pattern SHA256SUMS \
-            --dir "dist/v${VERSION}"
+            --dir "dist/v${VERSION}" || status=$?
+          echo "at=$(date -u +%s)" >> "$GITHUB_OUTPUT"
+          if [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
           ls -l "dist/v${VERSION}"
 
       # The archive half of check-release-assets.sh, in the same order: the checksum
@@ -206,8 +239,11 @@ jobs:
     # stage on a published tag. A dispatch can ask for a canned failure instead — the
     # `simulate_failure` drill in the Linux job below — and this reporter asks the same
     # input before it claims a verification failed, so a drilled issue says on its first
-    # line that no release was read and the next run without the input closes it.
+    # line that no release was read, and a later passing run can close a drill issue that
+    # is still open.
     if: always()
+    outputs:
+      tag_key: ${{ steps.tag_key.outputs.tag_key }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -217,9 +253,11 @@ jobs:
       issues: write
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
-      # One title for both steps. Each finds the issue by it, so a second copy in a step
-      # could drift by a character and leave the closer looking for nothing.
-      AUDIT_ISSUE: 'Verify release: a published release failed verification'
+      # One title for both steps, and the tag is part of it. Each step finds the issue by
+      # it, so a second copy could drift by a character and leave the closer looking for
+      # nothing; and a title without the tag let a pass on one release close the report
+      # another release's failed verification had filed.
+      AUDIT_ISSUE: 'Verify release: a published release failed verification (${{ github.event.release.tag_name || inputs.tag }})'
     steps:
       - name: Checkout the reporter
         uses: *checkout
@@ -234,6 +272,10 @@ jobs:
           # it from the context, which resolves whether or not the checkout step ran, or a
           # failure ahead of the download would write a body and file nothing.
           GH_REPO: ${{ github.repository }}
+          VERIFY_STARTED_AT: ${{ needs.verify.outputs.started_at }}
+          WINDOWS_STARTED_AT: ${{ needs.verify-windows.outputs.started_at }}
+          VERIFY_OBSERVED_AT: ${{ needs.verify.outputs.observed_at }}
+          WINDOWS_OBSERVED_AT: ${{ needs.verify-windows.outputs.observed_at }}
         run: |
           set -o errexit
           # The issue lookup below pipes `gh` into `head`, and a pipeline reports the status
@@ -247,7 +289,7 @@ jobs:
           # neither claim below is ever reached by one.
           if [ "${{ inputs.simulate_failure }}" = 'true' ]; then
             drilled='true'
-            opening=$(printf 'Verifying %s was drilled on run %s by workflow_dispatch (simulate_failure). No release was verified, so nothing is known to be wrong with it: this issue exists to exercise these steps, and the next run without the input closes it.' "$RELEASE_TAG" "$run_url")
+            opening=$(printf 'Verifying %s was drilled on run %s by workflow_dispatch (simulate_failure). No release was verified, so nothing is known to be wrong with it: this issue exists to exercise these steps, and a later passing run can close it.' "$RELEASE_TAG" "$run_url")
           else
             drilled='false'
             # `gh workflow run` asks for the run and learns nothing, so the issue has to say
@@ -316,58 +358,313 @@ jobs:
           if [ -f Tools/cap-issue-body.sh ]; then
             detail=$(printf '%s\n' "$detail" | sh Tools/cap-issue-body.sh)
           fi
+          # The marker carries the failed jobs' download interval: the earliest time a
+          # failed job started downloading and the latest time one finished. A later pass
+          # supersedes this failure only if its earliest start is after this latest finish,
+          # so a pass delayed after its download cannot close the alert over older bytes.
+          # When any failed job recorded no finish, the report time is the only
+          # observation, even if the other job recorded a timestamp.
+          started_at=''
+          observed_at=''
+          unobserved=''
+          if [ "${{ needs.verify.result }}" != 'success' ]; then
+            if [ -n "${VERIFY_STARTED_AT:-}" ]; then
+              if [ -z "$started_at" ] || [ "$VERIFY_STARTED_AT" -lt "$started_at" ]; then
+                started_at=$VERIFY_STARTED_AT
+              fi
+            fi
+            if [ -n "${VERIFY_OBSERVED_AT:-}" ]; then
+              observed_at=$VERIFY_OBSERVED_AT
+            else
+              unobserved='true'
+            fi
+          fi
+          if [ "${{ needs.verify-windows.result }}" != 'success' ]; then
+            if [ -n "${WINDOWS_STARTED_AT:-}" ]; then
+              if [ -z "$started_at" ] || [ "$WINDOWS_STARTED_AT" -lt "$started_at" ]; then
+                started_at=$WINDOWS_STARTED_AT
+              fi
+            fi
+            if [ -n "${WINDOWS_OBSERVED_AT:-}" ]; then
+              if [ -z "$observed_at" ] || [ "$WINDOWS_OBSERVED_AT" -gt "$observed_at" ]; then
+                observed_at=$WINDOWS_OBSERVED_AT
+              fi
+            else
+              unobserved='true'
+            fi
+          fi
+          if [ -n "$unobserved" ]; then
+            observed_at=''
+          fi
+          if [ -z "$observed_at" ]; then
+            observed_at=$(date -u +%s)
+          fi
+          if [ -z "$started_at" ]; then
+            started_at=$observed_at
+          fi
           {
             printf '%s\n\n' "$opening"
             printf '%s\n' "$detail" | sed 's/^/    /'
             if [ "$drilled" = 'true' ]; then
-              printf '\nThis run asked for the drill by setting simulate_failure, so there is nothing to fix. The next run without it closes this issue.\n'
+              printf '\nThis run asked for the drill by setting simulate_failure, so there is nothing to fix. A later passing run can close this issue.\n'
             else
               printf '\nReplace the assets on the release so the served archive matches its checksum — or delete the release and publish the tag again — then verify it with gh workflow run verify-release.yml -f tag=%s: the verifier is checked out from the default branch, so a fixed one applies to a release already published. The release is at %s and a verification that passes closes this issue.\n' "$RELEASE_TAG" "${{ github.server_url }}/${{ github.repository }}/releases/tag/$RELEASE_TAG"
             fi
+            # The closer counts only text inside the failure marker as a failure report,
+            # and records the attempt and observation time so a rerun of an older run id
+            # cannot lose to a pass recorded before that retry ran. A drill writes a
+            # distinct marker so reconciliation never treats its canned failure as a
+            # genuine tag alert.
+            if [ "$drilled" = 'true' ]; then
+              printf '<!-- failure-report-drill: %s attempt=%s from=%s at=%s -->\n' "$run_url" "${{ github.run_attempt }}" "$started_at" "$observed_at"
+            else
+              printf '<!-- failure-report: %s attempt=%s from=%s at=%s -->\n' "$run_url" "${{ github.run_attempt }}" "$started_at" "$observed_at"
+            fi
           } > verify-report-issue.md
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | head -1)
+          title_json=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')
+          number=$(gh api --paginate "repos/$GH_REPO/issues?state=open&per_page=100" --jq ".[] | select(.title == $title_json and .pull_request == null and (.user.login == \"github-actions[bot]\" or .user.login == \"app/github-actions\" or .user.login == \"github-actions\")) | .number" | sed -n '1p')
+          if [ -z "$number" ]; then if titled=$(gh api --paginate "repos/$GH_REPO/issues?state=open&per_page=100" --jq ".[] | select(.title == $title_json and .pull_request == null) | \"#\(.number) by \(.user.login // \"no author\")\"" | sed -n '1p'); then if [ -n "$titled" ]; then printf 'an open issue has the title the lookup searched for: %s, and the author test dropped it\n' "$titled"; else printf 'no open issue has the title the lookup searched for: %s\n' "${AUDIT_ISSUE//##\[/##%5B}"; fi; else printf 'the issue listing failed, so this step cannot explain the miss\n'; fi; fi
+          # Reports are recorded as comments or a new issue and never change issue state:
+          # the reconcile job below is the only writer of open and closed, serialized per
+          # tag, and reads every recorded report and resolution before it acts.
           if [ -n "$number" ]; then
             gh issue comment "$number" --body-file verify-report-issue.md
           else
             gh issue create --title "$AUDIT_ISSUE" --body-file verify-report-issue.md
           fi
 
-      # An issue that outlives its fault is noise nobody re-reads, so a verification that
-      # passes closes it. The title is the one the failure step searches for, so the next
-      # failure opens the issue again instead of commenting on a closed one.
-      - name: Close the issue when the release verifies
+      # An issue that outlives its fault is noise nobody re-reads, so a passing
+      # verification records its resolution against the tag's issue. The reconcile job
+      # below reads the history and closes or reopens the issue from it.
+      - name: Record the passing verification against the tag
         if: ${{ needs.verify.result == 'success' && needs.verify-windows.result == 'success' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERIFY_STARTED_AT: ${{ needs.verify.outputs.started_at }}
+          WINDOWS_STARTED_AT: ${{ needs.verify-windows.outputs.started_at }}
+          VERIFY_OBSERVED_AT: ${{ needs.verify.outputs.observed_at }}
+          WINDOWS_OBSERVED_AT: ${{ needs.verify-windows.outputs.observed_at }}
+        run: |
+          set -o errexit
+          # A refused lookup must stop the step or the pass records nowhere; pipefail
+          # makes the pipeline keep the status of `gh` rather than `sed`.
+          set -o pipefail
+          run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          title_json=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')
+          number=$(gh api --paginate "repos/$GH_REPO/issues?state=open&per_page=100" --jq ".[] | select(.title == $title_json and .pull_request == null and (.user.login == \"github-actions[bot]\" or .user.login == \"app/github-actions\" or .user.login == \"github-actions\")) | .number" | sed -n '1p')
+          if [ -z "$number" ]; then
+            number=$(gh api --paginate "repos/$GH_REPO/issues?state=closed&per_page=100" --jq ".[] | select(.title == $title_json and .pull_request == null and (.user.login == \"github-actions[bot]\" or .user.login == \"app/github-actions\" or .user.login == \"github-actions\")) | .number" | sed -n '1p')
+          fi
+          if [ -n "$number" ]; then
+            # The resolution carries the passing jobs' download interval: the earliest time
+            # either job started downloading and the latest time one finished. A pass
+            # supersedes a failure only if its earliest start is after the failure's latest
+            # finish, so a pass delayed after its download over older bytes cannot close the
+            # alert. Only a pass whose jobs never recorded a download time falls back to the
+            # report time.
+            started_at=''
+            observed_at=''
+            for stamp in "${VERIFY_STARTED_AT:-}" "${WINDOWS_STARTED_AT:-}"; do
+              [ -n "$stamp" ] || continue
+              if [ -z "$started_at" ] || [ "$stamp" -lt "$started_at" ]; then
+                started_at=$stamp
+              fi
+            done
+            for stamp in "${VERIFY_OBSERVED_AT:-}" "${WINDOWS_OBSERVED_AT:-}"; do
+              [ -n "$stamp" ] || continue
+              if [ -z "$observed_at" ] || [ "$stamp" -gt "$observed_at" ]; then
+                observed_at=$stamp
+              fi
+            done
+            if [ -z "$observed_at" ]; then
+              observed_at=$(date -u +%s)
+            fi
+            if [ -z "$started_at" ]; then
+              started_at=$observed_at
+            fi
+            gh issue comment "$number" --body "$(printf 'Verifying %s passed again as of run %s, so both jobs applied the release contract to the bytes GitHub serves.\n\n<!-- resolution: %s attempt=%s from=%s at=%s -->' "$RELEASE_TAG" "$run_url" "$run_url" "${{ github.run_attempt }}" "$started_at" "$observed_at")"
+          fi
+
+      # The reconcile group is case-insensitive, while the issue lookup matches the tag
+      # exactly. A hash of the exact tag keeps tags that differ only in case in separate
+      # queues, so one tag's pending reconcile cannot replace another tag's job.
+      - name: Publish a case-safe key for the tag
+        if: ${{ always() }}
+        id: tag_key
+        run: |
+          tag_key=$(printf '%s' "$RELEASE_TAG" | sha256sum | cut -d' ' -f1)
+          echo "tag_key=$tag_key" >> "$GITHUB_OUTPUT"
+
+  # Reports and resolutions are recorded by the report job before this job queues. This
+  # job is the only writer of issue state, serialized per tag: `queue: max` retains up to
+  # 100 pending reconcile jobs in the tag's group instead of replacing the single pending
+  # slot, so a later same-tag run cannot cancel a pending reconcile and hide the earlier
+  # workflow run's green conclusion from the scheduled audit. It runs only after the report
+  # job succeeds, with `!cancelled() && needs.report.result == 'success'`: a failed
+  # verification job does not skip reconciliation after the report it reached succeeds,
+  # while a rejected failure report write still stops reconciliation before it could apply
+  # an older resolution and close the open issue. The top-level group stays per run so
+  # verification and report runs are never replaced while they wait.
+  reconcile:
+    name: Reconcile the tag issue state
+    needs: report
+    if: ${{ !cancelled() && needs.report.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: verify-release-reconcile-${{ needs.report.outputs.tag_key }}
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      issues: write
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      AUDIT_ISSUE: 'Verify release: a published release failed verification (${{ github.event.release.tag_name || inputs.tag }})'
+    steps:
+      - name: Reconcile the issue state with the recorded runs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -o errexit
-          # `head` is the last command of the pipeline, so on its own it decides its status:
-          # a refused lookup would look like "no issue open", and the issue would stay open
-          # over a release that verifies again.
           set -o pipefail
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | head -1)
-          # A pass proves only its own checkout. An older verification of the same tag can
-          # finish after a newer one has reported a failure, and closing here would take
-          # that report away: every body and comment this workflow writes names the run
-          # that wrote it, and a run id only grows, so the newest id the issue names says
-          # whether anything was written since this run started. The comments are paged
-          # through rather than read from `gh issue view`, which answers with the first
-          # hundred: the newest report in a long thread is the last one. A read that fails
-          # stops the step, because an issue this step cannot read is not one it may close.
-          # This run's own id, kept in a shell variable: a comparison against the
-          # expression itself reads to shellcheck as an invalid number.
           run_id=${{ github.run_id }}
-          read_runs() {
-            body=$(gh issue view "$1" --json body --jq '.body')
-            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body')
-            reported=$(printf '%s\n%s\n' "$body" "$comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, "", n); if (n != "" && length(n) <= 18) print n}' | sort -n | tail -1 || true)
+          title_json=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')
+          open_numbers=$(gh api --paginate "repos/$GH_REPO/issues?state=open&per_page=100" --jq ".[] | select(.title == $title_json and .pull_request == null and (.user.login == \"github-actions[bot]\" or .user.login == \"app/github-actions\" or .user.login == \"github-actions\")) | .number")
+          closed_numbers=$(gh api --paginate "repos/$GH_REPO/issues?state=closed&per_page=100" --jq ".[] | select(.title == $title_json and .pull_request == null and (.user.login == \"github-actions[bot]\" or .user.login == \"app/github-actions\" or .user.login == \"github-actions\")) | .number")
+          numbers=$(printf '%s\n%s\n' "$open_numbers" "$closed_numbers" | grep -E '^[0-9]+$' | sort -n | uniq || true)
+          if [ -z "$numbers" ]; then
+            printf 'no issue holds the report title for %s\n' "$RELEASE_TAG"
+            exit 0
+          fi
+          number=$(printf '%s\n' "$open_numbers" | head -1)
+          if [ -z "$number" ]; then
+            number=$(printf '%s\n' "$closed_numbers" | head -1)
+          fi
+          primary=$number
+          release_key() {
+            grep -o 'actions/runs/[0-9]*\( attempt=[0-9]*\)\?\( from=[0-9]*\)\?\( at=[0-9]*\)\?' | awk '{
+              run=$1; sub("actions/runs/", "", run)
+              att=1; frm=0; at=0
+              for (i = 2; i <= NF; i++) {
+                if ($i ~ /^attempt=/) { att=substr($i, 9) }
+                else if ($i ~ /^from=/) { frm=substr($i, 6) }
+                else if ($i ~ /^at=/) { at=substr($i, 4) }
+              }
+              if (att == "") att=1
+              if (at == "") at=0
+              if (frm == "" || frm == "0") { if (at != "0") frm=at }
+              if (frm == "") frm=0
+              if (length(at) <= 18 && (at == "0" || at ~ /^[1-9][0-9]*$/) && length(frm) <= 18 && (frm == "0" || frm ~ /^[1-9][0-9]*$/) && length(run) <= 18 && run ~ /^[1-9][0-9]*$/ && length(att) <= 9 && att ~ /^[1-9][0-9]*$/) printf "%018s %018s %09s %018s %s %s %s %s\n", at, run, att, frm, run, att, frm, at
+            }' | sort | tail -1 || true
           }
-          if [ -n "$number" ]; then
-            read_runs "$number"
-            if [ -n "$reported" ] && { [ "${#reported}" -gt "${#run_id}" ] || { [ "${#reported}" -eq "${#run_id}" ] && [[ "$reported" > "$run_id" ]]; }; }; then
-              printf 'run %s reported on issue #%s after this pass started, so the issue stays open\n' "$reported" "$number"
+          resolution_key() {
+            grep -o 'actions/runs/[0-9]*\( attempt=[0-9]*\)\?\( from=[0-9]*\)\?\( at=[0-9]*\)\?' | awk '{
+              run=$1; sub("actions/runs/", "", run)
+              att=1; frm=0; at=0
+              for (i = 2; i <= NF; i++) {
+                if ($i ~ /^attempt=/) { att=substr($i, 9) }
+                else if ($i ~ /^from=/) { frm=substr($i, 6) }
+                else if ($i ~ /^at=/) { at=substr($i, 4) }
+              }
+              if (att == "") att=1
+              if (at == "") at=0
+              if (frm == "" || frm == "0") { if (at != "0") frm=at }
+              if (frm == "") frm=0
+              if (length(at) <= 18 && (at == "0" || at ~ /^[1-9][0-9]*$/) && length(frm) <= 18 && (frm == "0" || frm ~ /^[1-9][0-9]*$/) && length(run) <= 18 && run ~ /^[1-9][0-9]*$/ && length(att) <= 9 && att ~ /^[1-9][0-9]*$/) printf "%018s %018s %09s %018s %s %s %s %s\n", frm, run, att, at, run, att, frm, at
+            }' | sort | tail -1 || true
+          }
+          is_newer() {
+            [ -n "$2" ] && { [ -z "$5" ] || [ "$1" -gt "$4" ] || { [ "$1" -eq "$4" ] && { [ "$2" -gt "$5" ] || { [ "$2" -eq "$5" ] && [ "$3" -gt "$6" ]; }; }; }; }
+          }
+          resolves_later() {
+            if [ "$2" = 0 ] && [ "$5" = 0 ]; then
+              [ "$3" -gt "$6" ] || { [ "$3" -eq "$6" ] && [ "$4" -gt "$7" ]; }
             else
-              gh issue close "$number" --comment "Verifying $RELEASE_TAG passes again as of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, so both jobs applied the release contract to the bytes GitHub serves. The next failure opens this again."
+              [ "$1" -gt "$5" ]
             fi
+          }
+          best_reported_at=0
+          best_reported=''
+          best_reported_attempt=1
+          best_resolved_at=0
+          best_resolved_from=0
+          best_resolved=''
+          best_resolved_attempt=1
+          reported_issue=''
+          reported_state=OPEN
+          while IFS= read -r number; do
+            body=$(gh issue view "$number" --json body --jq '.body') || exit 1
+            state=$(gh issue view "$number" --json state --jq '.state') || exit 1
+            comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$number/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body') || exit 1
+            reports=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/ && !/ was drilled on run/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* failed on run|The key audit failed on run|The .* key audit failed on run)/ { print }')
+            resolutions=$(printf '%s\n%s\n' "$body" "$comments" | grep -o '^<!-- resolution: [^>]*-->$' || true)
+            reported_key=$(printf '%s\n' "$reports" | release_key)
+            resolved_key=$(printf '%s\n' "$resolutions" | resolution_key)
+            reported=$(printf '%s\n' "$reported_key" | awk '{print $5}')
+            reported_attempt=$(printf '%s\n' "$reported_key" | awk '{print $6}')
+            reported_at=$(printf '%s\n' "$reported_key" | awk '{print $8}')
+            if [ -z "$reported" ]; then reported_attempt=1; reported_at=0; fi
+            resolved=$(printf '%s\n' "$resolved_key" | awk '{print $5}')
+            resolved_attempt=$(printf '%s\n' "$resolved_key" | awk '{print $6}')
+            resolved_from=$(printf '%s\n' "$resolved_key" | awk '{print $7}')
+            resolved_at=$(printf '%s\n' "$resolved_key" | awk '{print $8}')
+            if [ -z "$resolved" ]; then resolved_attempt=1; resolved_from=0; resolved_at=0; fi
+            if is_newer "$reported_at" "$reported" "$reported_attempt" "$best_reported_at" "$best_reported" "$best_reported_attempt"; then
+              best_reported_at=$reported_at
+              best_reported=$reported
+              best_reported_attempt=$reported_attempt
+              reported_issue=$number
+              reported_state=$state
+            fi
+            if is_newer "$resolved_from" "$resolved" "$resolved_attempt" "$best_resolved_from" "$best_resolved" "$best_resolved_attempt"; then
+              best_resolved_from=$resolved_from
+              best_resolved_at=$resolved_at
+              best_resolved=$resolved
+              best_resolved_attempt=$resolved_attempt
+            fi
+          done <<< "$numbers"
+          number=$primary
+          if [ -n "$best_resolved" ] && { [ -z "$best_reported" ] || resolves_later "$best_resolved_from" "$best_resolved_at" "$best_resolved" "$best_resolved_attempt" "$best_reported_at" "$best_reported" "$best_reported_attempt"; }; then
+            if [ -n "$open_numbers" ]; then
+              # Reporters append comments outside this queue, so reread each open issue
+              # immediately before closing it: a failure appended after the scan above must
+              # keep the issue open rather than land on a thread this job closes.
+              blocked=''
+              while IFS= read -r open_number; do
+                body=$(gh issue view "$open_number" --json body --jq '.body') || exit 1
+                comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$open_number/comments" --jq '.[] | select(.user.login == "github-actions[bot]" or .user.login == "app/github-actions" or .user.login == "github-actions") | .body') || exit 1
+                reports=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/ && !/ was drilled on run/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* failed on run|The key audit failed on run|The .* key audit failed on run)/ { print }')
+                late_key=$(printf '%s\n' "$reports" | release_key)
+                late_reported=$(printf '%s\n' "$late_key" | awk '{print $5}')
+                late_attempt=$(printf '%s\n' "$late_key" | awk '{print $6}')
+                late_at=$(printf '%s\n' "$late_key" | awk '{print $8}')
+                if [ -z "$late_reported" ]; then late_attempt=1; late_at=0; fi
+                if [ -n "$late_reported" ] && ! resolves_later "$best_resolved_from" "$best_resolved_at" "$best_resolved" "$best_resolved_attempt" "$late_at" "$late_reported" "$late_attempt"; then
+                  blocked=$open_number
+                  break
+                fi
+              done <<< "$open_numbers"
+              if [ -n "$blocked" ]; then
+                printf 'run %s keeps issue #%s open: failure %s appeared before close\n' "$run_id" "$blocked" "$late_reported"
+              else
+                printf 'run %s closes issue #%s: resolution %s is newer than failure %s\n' "$run_id" "$number" "$best_resolved" "${best_reported:-none}"
+                while IFS= read -r open_number; do
+                  gh issue close "$open_number"
+                done <<< "$open_numbers"
+              fi
+            else
+              printf 'issue #%s stays closed: resolution %s is newer than failure %s\n' "$number" "$best_resolved" "${best_reported:-none}"
+            fi
+          elif [ -n "$best_reported" ] && { [ -z "$best_resolved" ] || ! resolves_later "$best_resolved_from" "$best_resolved_at" "$best_resolved" "$best_resolved_attempt" "$best_reported_at" "$best_reported" "$best_reported_attempt"; }; then
+            if [ "$reported_state" = CLOSED ]; then
+              printf 'run %s reopens issue #%s: failure %s is newer than resolution %s\n' "$run_id" "$reported_issue" "$best_reported" "${best_resolved:-none}"
+              gh issue reopen "$reported_issue"
+            else
+              printf 'issue #%s stays open: failure %s is newer than resolution %s\n' "$number" "$best_reported" "${best_resolved:-none}"
+            fi
+          else
+            printf 'issue #%s has no newer failure or resolution to apply\n' "$number"
           fi
