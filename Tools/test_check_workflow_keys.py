@@ -24,10 +24,11 @@ failing) without a `Validate` run saying so:
   a partial one, and so does one whose definitions are complete but read as no event;
 - `--record` on a fixture writes the reading and passes, a schema key the rule refuses
   exits 1 and names it, an unreadable schema exits 1, and an unknown argument exits 2;
-- the schema read is retried and a refusal is not: a 5xx, 429 or the shedding 400 is
-  asked again, a 401, 403 or 404 is reported at once, the pause doubles, the attempts are
-  bounded and the last failure keeps its code, while a body that does not parse is read
-  once because asking again returns the same bytes.
+- the schema read is retried and a refusal is not: HTTP 500, 502, 503 or 504, 408, 425,
+  429 or the shedding 400 is asked again, and a Python 3.8 `socket.timeout` during the
+  read is retried too, a 401, 403 or 404 is reported at once, the pause doubles, the
+  attempts are bounded and the last failure keeps its code, while a body that does not
+  parse is read once because asking again returns the same bytes.
 
 Stdlib only, and no network: the fixture is a dictionary, and `--schema` reads it from a
 temporary file.
@@ -40,6 +41,7 @@ import importlib.util
 import io
 import json
 import pathlib
+import socket
 import tempfile
 import unittest
 import urllib.error
@@ -363,6 +365,16 @@ class ReadSchema(unittest.TestCase):
         self.assertEqual(len(self.asked), 2)
         self.assertEqual(self.slept, [check_keys.RETRY_DELAY])
 
+    def test_a_read_timeout_is_retried(self):
+        class TimedOut(io.BytesIO):
+            def read(self, *args, **kwargs):
+                raise socket.timeout("timed out")
+
+        self.patched(TimedOut(), io.BytesIO(b"schema"))
+        self.assertEqual(check_keys.fetch("https://example.test/schema"), b"schema")
+        self.assertEqual(len(self.asked), 2)
+        self.assertEqual(self.slept, [check_keys.RETRY_DELAY])
+
     def test_a_refused_read_is_reported_at_once(self):
         self.patched(http_error(404))
         with self.assertRaises(LookupError) as caught:
@@ -372,7 +384,9 @@ class ReadSchema(unittest.TestCase):
         self.assertEqual(self.slept, [])
 
     def test_attempts_are_bounded_and_the_last_error_keeps_its_code(self):
-        self.patched(*[http_error(429) for _ in range(check_keys.ATTEMPTS)])
+        codes = (500, 502, 503, 504, 429)
+        self.assertEqual(len(codes), check_keys.ATTEMPTS)
+        self.patched(*[http_error(code) for code in codes])
         with self.assertRaises(LookupError) as caught:
             check_keys.fetch("https://example.test/schema")
         self.assertIn("HTTP 429", str(caught.exception))

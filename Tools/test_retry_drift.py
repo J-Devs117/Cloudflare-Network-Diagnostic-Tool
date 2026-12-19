@@ -22,7 +22,7 @@ the same code as the untyped ones. What is left is the retry itself.
 The comparison is handed strings, so the self-test also proves it catches drift: a copy
 with a changed attempt count, a retry status dropped from the set, a pause that no longer
 doubles, a `retrieve` that stops opening with its timeout, a helper that went missing, an
-unparseable copy, and the pins copy returning its headers first are each shown to fail
+unparseable copy, and a copy returning its headers first are each shown to fail
 with the file named. Two more hold the comparison open: annotations and docstrings of
 their own are not drift, and a copy of either helper in `Tools/` that is not one of the
 three listed below fails the list rather than being compared with nothing.

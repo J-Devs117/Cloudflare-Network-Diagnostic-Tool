@@ -44,8 +44,9 @@ key-drift-audit.yml` runs this file daily and on demand, with `GITHUB_TOKEN` set
 request is authenticated.
 
 A flaky response is not a schema that moved, and the audit files an issue when it fails,
-so the schema read goes through `with_retries`: a connection that does not open, a timeout,
-and a status in `RETRY_STATUSES` — a 5xx, 408, 425, 429, and the bare 400 GitHub answers
+so the schema read goes through `with_retries`: a connection that does not open, a timeout
+(including Python 3.8's `socket.timeout` during the read), and a status in
+`RETRY_STATUSES` — 500, 502, 503 or 504, 408, 425, 429, and the bare 400 GitHub answers
 while it sheds load — are asked again, up to five times with the pause doubling from five
 seconds. A 401, 403 or 404 is never retried: it is the whole answer. Neither is a body that
 does not parse, since a second attempt reads the same bytes; the read is repeated, the
@@ -63,6 +64,7 @@ import importlib.util
 import json
 import os
 import re
+import socket
 import sys
 import time
 import urllib.error
@@ -397,13 +399,14 @@ def with_retries(action, attempts=ATTEMPTS, delay=RETRY_DELAY, sleep=None):
         except urllib.error.HTTPError as error:
             if error.code not in RETRY_STATUSES or attempt == attempts:
                 raise
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
+        except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError):
             if attempt == attempts:
                 raise
         (sleep or time.sleep)(delay * 2 ** (attempt - 1))
     raise AssertionError("attempts must be positive")  # pragma: no cover
 
 
+# qlty-ignore(bandit:B310): the audit passes a fixed HTTPS schema URL.
 def retrieve(request, timeout=TIMEOUT):
     """One response body, with a transient failure retried rather than fatal."""
 

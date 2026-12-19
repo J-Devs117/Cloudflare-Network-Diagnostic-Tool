@@ -307,8 +307,9 @@ say here still runs, and a check added tomorrow needs no entry here to run.
 - `Tools/check-pins.py` and `Tools/test_check_pins.py` — every action's release comment
   resolves to its pinned commit through the GitHub API, and a `docker://image@sha256:…`
   reference's digest through Docker Hub. A transient registry failure — a connection that
-  does not open, a timeout, or a 5xx, 429 or the shedding 400 Docker Hub answers — is retried
-  up to five times with a doubling pause from five seconds, while a 404, an unparseable body
+  does not open, a timeout (including Python 3.8 `socket.timeout` during a read), or HTTP
+  500, 502, 503, 504, 408, 425, 429 or the shedding 400 Docker Hub answers — is retried up
+  to five times with a doubling pause from five seconds, while a 404, an unparseable body
   and a differing digest are not, so a flaky registry cannot file a pin-audit issue about a
   correct pin. A
   403 is read before it is reported: a quota-exhausted one — `x-ratelimit-remaining: 0`,
@@ -334,8 +335,9 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   could stand in for the gate. The rule's approval settings are policy and only add gates,
   so they are not compared.
   The read is retried a bounded five times with a doubling pause from five seconds on a
-  failure another attempt can survive — a connection that does not open, a timeout, a
-  5xx, 429 or the shedding 400 — while a 401, 403, 404, a body that does not parse and a
+  failure another attempt can survive — a connection that does not open, a timeout
+  (including Python 3.8 `socket.timeout` during a read), or a 500, 502, 503 or 504, 408,
+  425, 429 or the shedding 400 — while a 401, 403, 404, a body that does not parse and a
   ruleset that differs fail at once, so a flaky response cannot file a ruleset-audit
   issue about a ruleset that is sound. A 403 is read rather than assumed:
   the quota's `x-ratelimit-remaining: 0` or `retry-after` is reported as a rate limit that
@@ -403,9 +405,10 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   rule to. A schema that lacks a definition the audit reads is refused before it is
   compared or recorded, so a partial reading cannot replace that file. The schema read is
   retried a bounded five times with a doubling pause from five seconds on a failure
-  another attempt can survive — a connection that does not open, a timeout, a 5xx, 408,
-  425, 429 or the shedding 400 — while a 401, 403, 404 and a body that does not parse fail
-  at once, so a flaky response cannot file a key-audit issue about a schema that is sound.
+  another attempt can survive — a connection that does not open, a timeout (including
+  Python 3.8 `socket.timeout` during a read), or a 500, 502, 503 or 504, 408, 425, 429 or
+  the shedding 400 — while a 401, 403, 404 and a body that does not parse fail at once, so
+  a flaky response cannot file a key-audit issue about a schema that is sound.
 - `.github/workflows/verify-release.yml` — applies the release contract to the bytes a
   release actually serves, on Linux and again on Windows. A verification that concludes
   red is filed as one issue from the `report` job, which waits on both with `if:
