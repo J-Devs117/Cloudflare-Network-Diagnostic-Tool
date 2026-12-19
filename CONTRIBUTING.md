@@ -302,10 +302,10 @@ run just filed. Both steps read the title from one job-level `AUDIT_ISSUE` rathe
 keeping a copy, because the title is all either one uses to find the issue: a second copy is
 a second place to edit, and one character apart leaves the closer searching for an issue
 nobody filed, so the rule requires the variable and requires both steps to read it. The
-lookup also takes the author, the Actions bot (`app/github-actions` from `gh issue list
---json author`, `github-actions[bot]` from REST): anyone with permission to file an issue
-can file one under the audit's title, and a lookup that read the title alone would comment
-the report on that issue, or close it as if the audit had filed it. Each of
+lookup also takes the author, one of the app's three logins (`github-actions[bot]`,
+`app/github-actions` and `github-actions`) named one by one: anyone with permission to file
+an issue can file one under the audit's title, and a lookup that read the title alone would
+comment the report on that issue, or close it as if the audit had filed it. Each of
 those two steps must also set `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}` itself — `gh` with no
 token refuses the write, so an issue step without it reports nothing at all — which is why
 the rule checks the token in both rather than only in the audit step. Both steps also read
@@ -321,11 +321,11 @@ way — a second issue filed, or nothing closed. The rule pins that lookup whole
 it, a command wrapped over two lines is not it, and a second lookup beside it fails rather
 than borrowing its arguments, and a line that drops the author is not it either. Every
 step that closes an issue also leaves it open when a newer run has written on it: it reads
-the newest run id the issue's body and the comments `github-actions[bot]` wrote, since a
+the newest run id the issue's body and the comments the app's three logins wrote, since a
 run id only grows, and closes only when that run is not newer than itself, so a pass that
-finishes after a newer revision reported a failure cannot take that report away. Only the
-bot's comments count: the issue lookup checks the issue author, but a participant can
-comment on that issue, and `ISSUE_COMMENTS` pins the paged read that selects that login.
+finishes after a newer revision reported a failure cannot take that report away. Only those
+three logins' comments count: the issue lookup checks the issue author, but a participant
+can comment on that issue, and `ISSUE_COMMENTS` pins the paged read that selects them.
 Run ids longer than 18 digits are ignored, so an oversized number in a link cannot become
 the newest report. `ISSUE_COMMENTS`, `ISSUE_COMMENTS_KEPT`, `ISSUE_LAST_RUN`,
 `ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` pin the filtered comment read, the read it feeds,

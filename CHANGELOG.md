@@ -176,10 +176,11 @@ entries have been removed. The first version in this repository is `1.0.0`.
   the paragraph that said the file sets no `account_id` and told a reader to compare
   `npx wrangler whoami` or export `CLOUDFLARE_ACCOUNT_ID`.
 - Every audit's issue lookup now takes the author as well as the title: the pinned
-  `ISSUE_LOOKUP` reads `--json number,title,author` and keeps the issue that
-  `github-actions[bot]` filed, so an issue a participant files under an audit's title is
-  neither commented on nor closed as the audit's own, and all six workflows' steps carry
-  the line. The key audit's closer also leaves an open issue alone when a newer run has
+  `ISSUE_LOOKUP` reads `--json number,title,author` and keeps an issue one of the app's
+  three logins filed — `github-actions[bot]`, `app/github-actions` and `github-actions` —
+  so an issue a participant files under an audit's title is neither commented on nor
+  closed as the audit's own, and all six workflows' steps carry the line. The key
+  audit's closer also leaves an open issue alone when a newer run has
   written on it, since an older run can finish after a newer one reported a failure: it
   reads the newest run id the issue's body and comments name, paging through the comments
   so a long thread's last report is read too, and closes only when that run is not newer
@@ -206,9 +207,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `Tools/test_check_workflows.py` pins all five declarations, gives its shared closer
   fixture the same three lines, and drops each of the four main-health steps' three lines
   in turn, which is 6 new cases beside the 4 that cover the rule itself.
-- Every audit closer now reads only issue comments written by `github-actions[bot]`, so a
-  participant with comment access can no longer add a run link that keeps a resolved
-  issue open or hides a genuine newer report. `ISSUE_COMMENTS` and
+- Every audit closer now reads only issue comments written by one of the app's three
+  logins, so a participant with comment access can no longer add a run link that keeps a
+  resolved issue open or hides a genuine newer report. `ISSUE_COMMENTS` and
   `ISSUE_COMMENTS_KEPT` pin the filtered comment read, and run ids longer than 18 digits
   are ignored, so an oversized number in a link cannot become the newest report.
   `Tools/check-workflows.py` now requires the only `/comments` line in a closer to be
