@@ -750,7 +750,11 @@ jobs:
       # a fresh proof, and an old proof replayed on a new run is outside that window. A hand
       # press that leaves the inputs empty never counts, however many times it is pressed;
       # one signed dispatch inside the bound is a clear, because it says the Worker is
-      # asking for runs again.
+      # asking for runs again. Before a valid proof appears, a recent unverified run leaves
+      # the timer unknown; signed dispatches that do not verify hold that unknown state for
+      # at most the same three hours, then report a stop that names
+      # `WORKER_HEARTBEAT_SECRET`. A missing Actions secret prints a warning in the checker
+      # step on every run.
       # This read and the issue step below run after a failed audit too, and neither is
       # gated on `success()`: a red tip and a stopped timer are two faults, and the audit's
       # own issue names only the first. A run that finds both files both issues. A failed

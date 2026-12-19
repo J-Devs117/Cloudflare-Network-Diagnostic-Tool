@@ -20,6 +20,10 @@ verify are ignored too, so even two fresh presses cannot clear a stop.
 The signer case runs the Worker's own `src/index.js` in Node.js with a fake `fetch`, takes
 the `worker_proof` it sends, and proves that this checker verifies it and rejects a tampered
 copy. That holds the two signers together without a second implementation of the proof.
+
+The unknown state is bounded too: signed dispatches that do not verify hold it for at most
+the same bound, then report a stop that names the heartbeat secret. A missing secret in
+the checker prints a clear warning at once, because no dispatch can verify without it.
 """
 
 import contextlib
@@ -210,6 +214,53 @@ class VerdictTest(unittest.TestCase):
         self.assertIsNone(fresh)
         self.assertIn("unverified dispatch", line)
 
+    def test_unverified_signed_attempts_inside_the_bound_stay_unknown(self):
+        fresh, line = self.judge(
+            [run(hours=0.05), run(hours=1.0)], secret=OTHER_SECRET
+        )
+        self.assertIsNone(fresh)
+        self.assertIn("does not report a stop yet", line)
+        self.assertIn("more than 3h old", line)
+
+    def test_unverified_signed_attempts_past_the_bound_report_a_stop(self):
+        # A Worker that signs with the wrong secret, or a missing Actions secret, keeps
+        # sending recent unverified dispatches. Once those signed attempts are older than
+        # the bound, the unknown state ends and a stop is reported.
+        fresh, line = self.judge(
+            [run(hours=0.05), run(hours=4.0)], secret=OTHER_SECRET
+        )
+        self.assertIs(fresh, False)
+        self.assertIn("oldest signed dispatch that does not verify", line)
+        self.assertIn("more than the 3h bound", line)
+        self.assertIn("does not match", line)
+        self.assertIn("secret is missing", line)
+        self.assertIn("npx wrangler secret put WORKER_HEARTBEAT_SECRET", line)
+
+    def test_the_unverified_bound_moves_with_the_flag(self):
+        runs = [run(hours=0.05), run(hours=4.0)]
+        self.assertIsNone(self.judge(runs, bound=6.0, secret=OTHER_SECRET)[0])
+        self.assertIs(self.judge(runs, bound=3.0, secret=OTHER_SECRET)[0], False)
+
+    def test_a_missing_secret_reports_a_stop_after_the_bound(self):
+        fresh, line = self.judge(
+            [run(hours=0.05), run(hours=4.0)], secret=""
+        )
+        self.assertIs(fresh, False)
+        self.assertIn("secret is missing", line)
+        self.assertIn("WORKER_HEARTBEAT_SECRET", line)
+
+    def test_unsigned_marker_runs_do_not_start_the_unverified_bound(self):
+        # An older Worker sends the marker without a proof token. Its history must not
+        # report a stop during the deploy window before a signed Worker dispatch appears.
+        fresh, line = self.judge(
+            [
+                run(hours=4.0, display_title=dispatcher.WORKER_TITLE),
+                run(hours=0.05, display_title=dispatcher.WORKER_TITLE),
+            ]
+        )
+        self.assertIsNone(fresh)
+        self.assertIn("unverified dispatch", line)
+
     def test_the_signed_time_must_sit_inside_the_skew_window(self):
         inside = AT - timedelta(hours=0.2)
         issued = int(inside.timestamp()) + dispatcher.PROOF_SKEW_SECONDS
@@ -365,6 +416,8 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("ok: ", text)
         self.assertNotIn("stalled: ", text)
+        self.assertNotIn("::warning", text)
+        self.assertNotIn(SECRET, text)
         self.assertTrue(text.rstrip().endswith("state: complete"))
 
     def test_one_signed_dispatch_is_a_clear(self):
@@ -379,10 +432,21 @@ class ReportTest(unittest.TestCase):
             body={"workflow_runs": [run(hours=0.03)]}, secret=""
         )
         self.assertEqual(code, 0)
+        self.assertIn("::warning::WORKER_HEARTBEAT_SECRET is not set", text)
         self.assertIn("unknown: ", text)
         self.assertNotIn("ok: ", text)
         self.assertNotIn("stalled: ", text)
         self.assertTrue(text.rstrip().endswith("state: incomplete"))
+
+    def test_a_missing_heartbeat_secret_files_a_stop_after_the_bound(self):
+        code, text = self.report(
+            body={"workflow_runs": [run(hours=0.05), run(hours=4.0)]}, secret=""
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("::warning::WORKER_HEARTBEAT_SECRET is not set", text)
+        self.assertIn("\nstalled: ", "\n" + text)
+        self.assertIn("secret is missing", text)
+        self.assertTrue(text.rstrip().endswith("state: complete"))
 
     def test_a_run_with_no_date_ends_incomplete_and_files_nothing(self):
         # The issue step reads `state: ` to decide whether silence is a clear, and a run

@@ -23,8 +23,9 @@ declare with HTTP 422, so a Worker deployed first starts no run for that cron sl
 older Worker sends no signed proof. Before the first valid proof appears, a recent
 unverified dispatch leaves the timer unknown because it could be the older Worker, a hand
 press, or a run whose heartbeat does not verify, and while it is unknown the next audit
-does not file a stopped-timer issue. Deploy promptly after the merge, so a valid signed
-run establishes the new history.
+does not file a stopped-timer issue. That unknown state has a limit: signed dispatches
+that do not verify report a stop once the oldest one is more than three hours old. Deploy
+promptly after the merge, so a valid signed run establishes the new history.
 
 ## Token
 
@@ -63,8 +64,10 @@ npx wrangler secret put WORKER_HEARTBEAT_SECRET
 Store the same value as the GitHub Actions repository secret
 `WORKER_HEARTBEAT_SECRET` in **Settings** -> **Secrets and variables** -> **Actions**.
 The workflow reads it into the checker step, so a missing or different value means no run
-verifies. A missing Worker secret throws a line naming `WORKER_HEARTBEAT_SECRET` once per
-cron; the dashboard steps below apply to both secret names.
+verifies. A missing Actions secret prints a `::warning` at the start of the audit log and
+step summary, and signed dispatches that do not verify report a stop once they are older
+than the bound. A missing Worker secret throws a line naming `WORKER_HEARTBEAT_SECRET`
+once per cron; the dashboard steps below apply to both secret names.
 
 ### Confirm the live binding first
 
@@ -166,7 +169,12 @@ appears, no number of presses can clear a stop or hide it. A maintainer who type
 `dispatched_by` marker and copies an old proof gets a stale timestamp, which the checker
 rejects. Before a valid signed run appears in the listing, a recent unverified dispatch
 leaves the timer state unknown, so the next audit does not file a stopped-timer issue even
-if it would otherwise file one. A failed audit still files a stopped timer, but it never
+if it would otherwise file one. That unknown state is limited: when signed dispatches that
+do not verify have been in the listing for longer than the three-hour bound, the checker
+files a stop that names `WORKER_HEARTBEAT_SECRET`, because the Worker and repository secret
+do not match or one is missing. A missing `WORKER_HEARTBEAT_SECRET` in the workflow prints
+a `::warning` on every run, because no dispatch can verify without it. A failed audit
+still files a stopped timer, but it never
 closes the dispatcher issue; only a passing audit whose run id is not older than the run
 named in the issue body can close it.
 

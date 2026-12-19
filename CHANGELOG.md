@@ -321,7 +321,10 @@ entries have been removed. The first version in this repository is `1.0.0`.
   cannot be replayed on a newer run; one signed dispatch inside the bound is a clear,
   because it proves the Worker is asking for runs again. Before any signed run exists, a
   recent unverified dispatch leaves the timer unknown with `state: incomplete`, so the
-  issue step keeps an open finding and files nothing. On 2026-12-12 a drill's hand
+  issue step keeps an open finding and files nothing. That unknown state is bounded:
+  signed dispatches that do not verify report a stop once the oldest is older than the
+  bound, naming `WORKER_HEARTBEAT_SECRET`, and a missing Actions secret prints a
+  `::warning` on every run. On 2026-12-12 a drill's hand
   dispatch, two minutes old, closed the real finding #399 that was 44.6h old, with "the
   timer is starting this workflow again"; that finding is reopened.
   `Tools/test_check_dispatcher.py` pins the signed, tampered, replayed and unverified

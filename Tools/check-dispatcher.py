@@ -28,7 +28,12 @@ inside the bound is a clear: it says the Worker is asking for runs again. Before
 first valid signed run exists, a recent unverified dispatch leaves the answer unknown
 rather than reporting a stop: it could be an older Worker without the signature, a hand
 dispatch, or a run whose signature does not verify, and none can establish the Worker's
-new history. Once a signed run exists, hand dispatches still cannot hide a stop. The bound is
+new history. That unknown state is bounded by the same `--max-age-hours` value: once
+signed dispatches that do not verify have been in the listing for longer than that bound,
+this reports a stop and names `WORKER_HEARTBEAT_SECRET`, because the Worker and the
+repository secret do not match or one is missing. A missing secret in this step prints a
+`::warning` at once, since no run can verify without it. Once a signed run exists, hand
+dispatches still cannot hide a stop. The bound is
 `--max-age-hours` (3 by default): the timer asks for a run every fifteen minutes, so
 twelve slots in a row with none is a fault, and three hours is far longer than the write a
 healthy dispatch takes — the audit finished in nine seconds on 2026-12-12.
@@ -275,18 +280,41 @@ def verdict(runs, now, bound_hours, binding=FROM_CODE, secret=""):
     signed Worker heartbeat are judged, because a press, a drill, or a forged marker cannot
     clear a stop. Before the first valid signed run exists, a recent unverified dispatch is
     unknown rather than a stop, because it could be an older Worker, a press, or a run whose
-    signature does not verify. `None` is a run that judged neither way: it files nothing
-    and closes nothing. `binding` is the name the stalled line gives: the default reads it
-    from the Worker's code, and None is a code that names none.
+    signature does not verify; that unknown state ends once signed dispatches that do not
+    verify are older than `bound_hours`, which reports a stop that names the heartbeat
+    secret. `None` is a run that judged neither way: it files nothing and closes nothing.
+    `binding` is the name the stalled line gives: the default reads it from the Worker's
+    code, and None is a code that names none.
     """
     all_runs = list(runs)
     runs = [run for run in all_runs if from_worker(run, secret)]
     if not runs:
         recent = []
+        attempts = []
         for run in all_runs:
             moment = started_of(run)
-            if moment is not None and (now - moment).total_seconds() / 3600.0 <= bound_hours:
+            if moment is None:
+                continue
+            if (now - moment).total_seconds() / 3600.0 <= bound_hours:
                 recent.append(moment)
+            if proof_of(run) is not None:
+                attempts.append(moment)
+        if attempts:
+            oldest = min(attempts)
+            if (now - oldest).total_seconds() / 3600.0 > bound_hours:
+                at = oldest.strftime(STAMP)
+                return False, (
+                    f"no {EVENT} run of {WORKFLOW} on {BRANCH} carries a valid signed "
+                    f"Worker heartbeat: the oldest signed dispatch that does not verify "
+                    f"began at {at}, more than the {bound_hours:g}h bound. The Worker is "
+                    f"signing with `{HEARTBEAT_SECRET_ENV}`, but the value does not match "
+                    "this repository's Actions secret, or the secret is missing. Set "
+                    f"`{HEARTBEAT_SECRET_ENV}` to one random value in both the Worker "
+                    f"(`npx wrangler secret put {HEARTBEAT_SECRET_ENV}`) and Settings -> "
+                    "Secrets and variables -> Actions, then wait for the next dispatch. "
+                    "Hand dispatches cannot provide a valid signature, so they do not "
+                    "clear this finding"
+                )
         if recent:
             at = max(recent).strftime(STAMP)
             return None, (
@@ -294,8 +322,10 @@ def verdict(runs, now, bound_hours, binding=FROM_CODE, secret=""):
                 f"heartbeat yet, and an unverified dispatch began at {at} inside "
                 f"the {bound_hours:g}h bound: it could be an older Worker, a hand "
                 f"dispatch, or a run whose `{HEARTBEAT_SECRET_ENV}` signature does not "
-                "verify, so this run does not report a stop. Deploy the Worker with the "
-                "shared heartbeat secret so a signed run establishes the new history"
+                "verify, so this run does not report a stop yet. Signed dispatches that "
+                f"do not verify report a stop once they are more than {bound_hours:g}h "
+                "old. Deploy the Worker with the shared heartbeat secret so a signed run "
+                "establishes the new history"
             )
         return False, (
             f"the Actions API lists no {EVENT} run of {WORKFLOW} on {BRANCH} signed by "
@@ -369,6 +399,15 @@ def report(repo, token, now=None, bound_hours=MAX_AGE_HOURS, reader=read, secret
     body, problem = reader(repo, token)
     now = now or datetime.now(timezone.utc)
     lines = []
+    if not secret:
+        warning = (
+            f"{HEARTBEAT_SECRET_ENV} is not set in this step, so no dispatch can verify "
+            "as signed. Set the repository Actions secret "
+            f"{HEARTBEAT_SECRET_ENV} to the same value as the Worker's "
+            f"{HEARTBEAT_SECRET_ENV} secret (infra/main-health-dispatch/README.md)."
+        )
+        print(f"::warning::{warning}")
+        lines.append(f"- warning: {warning}")
     state = "complete"
     if body is None:
         state = "incomplete"
