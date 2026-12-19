@@ -109,7 +109,6 @@ runs — need it, and skip without.
 """
 
 import ast
-import calendar
 import contextlib
 import importlib.util
 import io
@@ -145,8 +144,8 @@ CAP = (
 )
 
 def audit_run(script):
-    """The audit step's observation time lines and the command that runs the audit."""
-    return "\n".join(check_workflows.AUDIT_OBSERVED_AT) + "\n" + f"python {script}"
+    """The command that runs the audit; the script records OBSERVED_AT itself."""
+    return f"python {script}"
 
 
 def read_runs_helper():
@@ -3882,6 +3881,23 @@ class ScheduledAuditRule:
     def test_the_shipped_shape_passes(self):
         self.assertEqual(self.failures(self.workflow(env=self.token())), [])
 
+    def test_a_script_that_stops_recording_the_response_date_fails(self):
+        data = self.workflow(env=self.token())
+        real = check_workflows.body_source
+
+        def mutated(path, sources=None):
+            if path == self.AUDIT["script"]:
+                return "def main():\n    return 0\n"
+            return real(path, sources)
+
+        with mock.patch.object(check_workflows, "body_source", side_effect=mutated):
+            problems = self.failures(data)
+        text = "\n".join(problems)
+        self.assertIn(
+            "does not record OBSERVED_AT from the Date header of its own API response",
+            text,
+        )
+
     @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
     def test_the_shipped_workflow_satisfies_the_rule(self):
         import yaml
@@ -4135,11 +4151,7 @@ class ScheduledAuditRule:
         )
 
     def test_an_interpreter_with_flags_and_a_version_passes(self):
-        run = (
-            "\n".join(check_workflows.AUDIT_OBSERVED_AT)
-            + "\n"
-            + f"python3.12 -u -B {self.AUDIT['script']}"
-        )
+        run = f"python3.12 -u -B {self.AUDIT['script']}"
         self.assertEqual(
             self.failures(self.workflow(env=self.token(), run=run)),
             [],
@@ -4160,19 +4172,24 @@ class ScheduledAuditRule:
         )
         self.assert_fails(
             data,
-            "does not record the observation time from a GitHub API response header",
+            "reads its observation time from the runner clock",
         )
 
-    def test_an_audit_step_that_records_the_time_after_the_audit_fails(self):
-        data = self.workflow(env=self.token())
-        self.audit_step(data)["run"] = (
-            f"python {self.AUDIT['script']}\n"
-            + "\n".join(check_workflows.AUDIT_OBSERVED_AT)
-        )
-        self.assert_fails(
-            data,
-            "records its observation time only after the audit started",
-        )
+    def test_an_audit_step_that_sets_its_own_time_fails(self):
+        for line in (
+            "gh api --include rate_limit >/dev/null",
+            'echo "OBSERVED_AT=123" >> "$GITHUB_ENV"',
+        ):
+            with self.subTest(line=line):
+                check_workflows.problems.clear()
+                data = self.workflow(env=self.token())
+                self.audit_step(data)["run"] = (
+                    line + "\n" + f"python {self.AUDIT['script']}"
+                )
+                self.assert_fails(
+                    data,
+                    "sets OBSERVED_AT or reads a separate Date header itself",
+                )
 
     def test_an_audit_step_that_also_reads_the_runner_clock_fails(self):
         data = self.workflow(env=self.token())
@@ -5473,20 +5490,13 @@ gh() {
     "running the observation-time helper offline needs Bash",
 )
 class ObservedAtClockRule(unittest.TestCase):
-    """The marker time comes from GitHub's response header, not the runner's clock."""
-
-    DATE = "Fri, 19 Dec 2026 12:34:56 GMT"
-    EPOCH = calendar.timegm((2026, 12, 19, 12, 34, 56, 0, 0, 0))
+    """Issue and close steps require OBSERVED_AT and fail without asking GitHub again."""
 
     def run_shell(self, body):
         with tempfile.TemporaryDirectory() as directory:
             script = pathlib.Path(directory) / "step.sh"
             script.write_text(body, encoding="utf-8")
-            env = {
-                "PATH": os.environ.get("PATH", os.defpath),
-                "LC_ALL": "C",
-                "FAKE_DATE": self.DATE,
-            }
+            env = {"PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C"}
             bash = shutil.which("bash")
             # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
             return subprocess.run(
@@ -5498,31 +5508,6 @@ class ObservedAtClockRule(unittest.TestCase):
                 encoding="utf-8",
                 timeout=5,
             )
-
-    def gh_stub(self, header="Date"):
-        return (
-            "gh() {\n"
-            '  [ "$1 $2 $3" = "api --include rate_limit" ] || {\n'
-            '    printf \'unexpected gh call: %s\\n\' "$*" >&2\n'
-            "    return 8\n"
-            "  }\n"
-            f"  printf 'HTTP/2.0 200 OK\\r\\n{header}: %s\\r\\n\\r\\n{{}}' \"$FAKE_DATE\"\n"
-            "}\n"
-        )
-
-    def test_the_response_date_header_sets_the_observation_time(self):
-        for header in ("Date", "date"):
-            with self.subTest(header=header):
-                body = (
-                    "set -o errexit\n"
-                    + self.gh_stub(header)
-                    + "unset OBSERVED_AT\n"
-                    + check_workflows.ISSUE_OBSERVED_AT
-                    + "\nprintf '%s\\n' \"$observed_at\"\n"
-                )
-                result = self.run_shell(body)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout, f"{self.EPOCH}\n")
 
     def test_a_set_observation_time_is_kept_without_calling_the_api(self):
         body = (
@@ -5536,35 +5521,30 @@ class ObservedAtClockRule(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "123\n")
 
-    def test_the_audit_step_records_server_time_in_the_env_file(self):
-        with tempfile.TemporaryDirectory() as directory:
-            env_file = pathlib.Path(directory) / "github-env"
-            body = (
-                "set -o errexit\n"
-                + self.gh_stub()
-                + "unset OBSERVED_AT\n"
-                + "\n".join(check_workflows.AUDIT_OBSERVED_AT).replace(
-                    "$GITHUB_ENV", str(env_file)
-                )
-                + "\n"
-            )
-            result = self.run_shell(body)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(
-                env_file.read_text(encoding="utf-8"),
-                f"OBSERVED_AT={self.EPOCH}\n",
-            )
-
-    def test_a_response_without_a_date_header_fails(self):
+    def test_a_missing_observation_time_fails_without_calling_gh(self):
         body = (
             "set -o errexit\n"
-            "gh() { printf 'HTTP/2.0 200 OK\\r\\n\\r\\n{}'; }\n"
+            "gh() { printf 'gh must not be called\\n' >&2; return 8; }\n"
             "unset OBSERVED_AT\n"
             + check_workflows.ISSUE_OBSERVED_AT
             + "\nprintf '%s\\n' \"$observed_at\"\n"
         )
         result = self.run_shell(body)
         self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("gh must not be called", result.stderr)
+        self.assertIn("no observation time", result.stderr)
+
+    def test_an_empty_observation_time_fails(self):
+        body = (
+            "set -o errexit\n"
+            "gh() { printf 'gh must not be called\\n' >&2; return 8; }\n"
+            "OBSERVED_AT=''\n"
+            + check_workflows.ISSUE_OBSERVED_AT
+            + "\nprintf '%s\\n' \"$observed_at\"\n"
+        )
+        result = self.run_shell(body)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("gh must not be called", result.stderr)
 
 
 class IssueLookupBotAuthorTest(unittest.TestCase):

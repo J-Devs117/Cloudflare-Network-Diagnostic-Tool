@@ -524,10 +524,16 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 ### Fixed
 - The observation times in the five scheduled audits now come from the `Date` header of
-  a GitHub API response, not the runner's clock, so clock skew between runners cannot
-  flip the order of markers. `Tools/check-workflows.py` holds each audit step and issue
-  step to that source, and `Tools/test_check_workflows.py` covers the header read and
-  the runner-clock failures.
+  each audit script's own API response, not the runner's clock and not a separate
+  `gh api --include rate_limit` request before or after the audit. The shared helper
+  `Tools/observed_at.py` records the first usable header as `OBSERVED_AT` in
+  `GITHUB_ENV`, and each audit script records it from its own request. Issue and close
+  steps require `OBSERVED_AT` and fail when it is missing instead of asking GitHub
+  again for a later time. `Tools/check-workflows.py` holds each audit script to the
+  response-header record, rejects a `rate_limit` time or a step that sets `OBSERVED_AT`
+  itself, and keeps the runner-clock check; `Tools/test_observed_at.py` covers header
+  parsing and the one-time write, and `Tools/test_check_workflows.py` covers the failing
+  issue steps and the new workflow rules.
 - `Tools/check-workflows.py` now rejects an explicit `concurrency.queue: null` alongside
   values other than `single` or `max`, so the actionlint suppression for the newer key
   cannot hide an invalid value; `Tools/test_check_workflows.py` pins the null case.

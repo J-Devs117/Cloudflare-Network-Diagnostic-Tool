@@ -1747,8 +1747,9 @@ class Report(unittest.TestCase):
 class Answer:
     """A response shaped like the one `urlopen` returns, with a body that can be read."""
 
-    def __init__(self, payload=b"{}"):
+    def __init__(self, payload=b"{}", headers=None):
         self.payload = payload
+        self.headers = headers or {}
 
     def read(self):
         return self.payload

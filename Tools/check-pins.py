@@ -73,6 +73,8 @@ import urllib.request
 from pathlib import Path
 from typing import NamedTuple
 
+import observed_at
+
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
 
@@ -221,7 +223,9 @@ def retrieve(request, timeout):
 
     def ask():
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read(), response.headers
+            body = response.read()
+            observed_at.record(response.headers)
+            return body, response.headers
 
     return with_retries(ask)
 
@@ -283,6 +287,7 @@ def github_json(path, token=None):
         body, _ = retrieve(request, 20)
         return json.loads(body.decode("utf-8"))
     except urllib.error.HTTPError as error:
+        observed_at.record(error.headers)
         detail = error.read().decode("utf-8", "replace")
         if error.code == 403 and github_rate_limited(error, detail):
             raise LookupError(rate_limited_message(error, detail)) from error
@@ -320,12 +325,14 @@ def resolve_image_digest(image, reference):
         _, answer = retrieve(request, 20)
         return answer.get("Docker-Content-Digest", "")
     except urllib.error.HTTPError as error:
+        observed_at.record(error.headers)
         raise LookupError(f"registry returned HTTP {error.code}") from error
     except urllib.error.URLError as error:
         raise LookupError(f"cannot reach the registry: {error.reason}") from error
 
 
 def main(argv):
+    observed_at.reset()
     if argv:
         print(f"usage: check-pins.py takes no arguments (got: {' '.join(argv)})", file=sys.stderr)
         return 2

@@ -182,8 +182,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          observed_at=$(api_date=$(gh api --include rate_limit | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]:[[:space:]]*//p' | head -1); [ -n "$api_date" ] || exit 1; date -u -d "$api_date" +%s)
-          echo "OBSERVED_AT=$observed_at" >> "$GITHUB_ENV"
+          # The audit script records OBSERVED_AT in GITHUB_ENV from the Date header of
+          # its own API response, so no separate rate-limit request is made here.
           set -o pipefail
           python3 Tools/check-ruleset.py 2>&1 | tee ruleset-audit.log
 
@@ -207,7 +207,7 @@ jobs:
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           run_id=${{ github.run_id }}
           run_attempt=${{ github.run_attempt }}
-          observed_at=${OBSERVED_AT:-$(api_date=$(gh api --include rate_limit | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]:[[:space:]]*//p' | head -1); [ -n "$api_date" ] || exit 1; date -u -d "$api_date" +%s)}
+          observed_at=${OBSERVED_AT:?the audit recorded no observation time from a GitHub API response header}
           run_marker="<!-- failure-report: $run_url attempt=${{ github.run_attempt }} at=$observed_at -->"
           is_newer() {
             local a_at="${1:-0}" a_run="${2:-0}" a_attempt="${3:-1}" b_at="${4:-0}" b_run="${5:-0}" b_attempt="${6:-1}"
@@ -381,7 +381,7 @@ jobs:
           # expansion there is the one place this step could compare the wrong thing.
           run_id=${{ github.run_id }}
           run_attempt=${{ github.run_attempt }}
-          observed_at=${OBSERVED_AT:-$(api_date=$(gh api --include rate_limit | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]:[[:space:]]*//p' | head -1); [ -n "$api_date" ] || exit 1; date -u -d "$api_date" +%s)}
+          observed_at=${OBSERVED_AT:?the audit recorded no observation time from a GitHub API response header}
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           is_newer() {
             local a_at="${1:-0}" a_run="${2:-0}" a_attempt="${3:-1}" b_at="${4:-0}" b_run="${5:-0}" b_attempt="${6:-1}"

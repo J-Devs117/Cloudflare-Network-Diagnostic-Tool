@@ -2106,23 +2106,20 @@ ISSUE_COMMENTS_KEPT = issue_comments("issue_comments")
 # there is the one place the step could compare the wrong thing.
 ISSUE_RUN_ID = "run_id=${{ github.run_id }}"
 ISSUE_RUN_ATTEMPT = "run_attempt=${{ github.run_attempt }}"
-# The time this run observed what it judged, set before the audit step and carried with
-# every failure marker, so a fresh observation from a rerun of an older run id can update
-# the issue while a delayed older observation still cannot replace a newer one. The time
-# comes from the Date header of a GitHub API response, not the runner's clock: markers
+# The time this run observed what it judged, carried with every failure marker, so a
+# fresh observation from a rerun of an older run id can update the issue while a delayed
+# older observation still cannot replace a newer one. The time comes from the Date header
+# of the audit's own API response, not the runner's clock or a separate request: markers
 # from different runners are compared by time, and a clock difference between those
-# runners can flip the order. `gh api --include` prints the response headers, whose Date
-# line is GitHub's GMT time, and `date -u -d` turns that time into an epoch.
-GITHUB_CLOCK = (
-    "api_date=$(gh api --include rate_limit | tr -d '\\r' | "
-    "sed -n 's/^[Dd][Aa][Tt][Ee]:[[:space:]]*//p' | head -1); "
-    "[ -n \"$api_date\" ] || exit 1; date -u -d \"$api_date\" +%s"
+# runners can flip the order. Each audit script records the first usable Date header as
+# OBSERVED_AT in the job's environment file (`GITHUB_ENV`), and the issue and close steps
+# require that value and fail when it is missing instead of asking GitHub again.
+OBSERVED_AT_RECORD = "observed_at.record("
+ISSUE_OBSERVED_AT = (
+    "observed_at=${OBSERVED_AT:?the audit recorded no observation time from a GitHub "
+    "API response header}"
 )
-ISSUE_OBSERVED_AT = "observed_at=${OBSERVED_AT:-$(" + GITHUB_CLOCK + ")}"
-AUDIT_OBSERVED_AT = (
-    "observed_at=$(" + GITHUB_CLOCK + ")",
-    'echo "OBSERVED_AT=$observed_at" >> "$GITHUB_ENV"',
-)
+RATE_LIMIT_CALL = re.compile(r"\bgh\s+api\b[^\n]*\brate_limit\b")
 RUNNER_CLOCK = re.compile(r"\$\(\s*date(?:\s+-u)?\s+\+%s\s*\)")
 # Compare two markers by observation time when both carry one, and by run id and attempt
 # otherwise. Older markers without a time or attempt stay ordered by run id and count as
@@ -5851,9 +5848,11 @@ past 65,536 characters is refused with a 422 that files nothing.
     is chosen inside a branch on both drill inputs and before the lookup, and a run that
     is not a drill closes the drill's issue again, so it does not outlive the drill.
 
-    Every audit step records the observation time from the Date header of a GitHub API
-    response, not the runner's clock, and every issue step carries the same source; a
-    clock difference between runners could otherwise flip the marker order.
+    Every audit script records the observation time from the Date header of its own API
+    response in `GITHUB_ENV` as `OBSERVED_AT`, not from the runner's clock or a separate
+    request, and every issue and close step requires that value and fails when it is
+    missing instead of asking GitHub again; a clock difference between runners or a
+    later request's time could otherwise flip the marker order.
 
     Every reporter also has to name the repository for `gh` in its own env, whatever
     composes its body: a failed checkout leaves no `origin` for `gh` to infer, and the step
@@ -6030,31 +6029,36 @@ past 65,536 characters is refused with a 422 that files nothing.
                     f"{audit['request']}s run on whatever that value authorises, or on no "
                     "token at all"
                 )
-            if not has_lines(script, AUDIT_OBSERVED_AT):
+            audit_source = body_source(audit["script"], sources)
+            if audit_source is None:
                 fail(
-                    f"{label}: the step running {audit['script']} does not record the "
-                    "observation time from a GitHub API response header before it runs "
-                    "the audit, so clock skew between runners can flip the marker order"
+                    f"{label}: {audit['script']} is missing, so no audit step can record "
+                    "OBSERVED_AT from the Date header of its own API response"
                 )
-            elif RUNNER_CLOCK.search(script):
+            elif OBSERVED_AT_RECORD not in audit_source:
+                fail(
+                    f"{label}: {audit['script']} does not record OBSERVED_AT from the "
+                    "Date header of its own API response, so the issue and close steps "
+                    "have no server time to compare markers with"
+                )
+            code = "\n".join(
+                line
+                for line in script.splitlines()
+                if not line.lstrip().startswith("#")
+            )
+            if RUNNER_CLOCK.search(code):
                 fail(
                     f"{label}: the step running {audit['script']} reads its observation "
                     "time from the runner clock, so clock skew between runners can flip "
                     "the marker order"
                 )
-            else:
-                observed_span = lines_span(script, AUDIT_OBSERVED_AT)
-                invoked = invocation.search(script)
-                if (
-                    observed_span is not None
-                    and invoked is not None
-                    and observed_span[1] > invoked.start()
-                ):
-                    fail(
-                        f"{label}: the step running {audit['script']} records its "
-                        "observation time only after the audit started, so the marker "
-                        "can carry a time later than the data the audit read"
-                    )
+            elif RATE_LIMIT_CALL.search(code) or "OBSERVED_AT" in code:
+                fail(
+                    f"{label}: the step running {audit['script']} sets OBSERVED_AT or "
+                    "reads a separate Date header itself instead of letting the audit "
+                    "script record it from its own API response, so the marker can carry "
+                    "a runner time or a different request's time"
+                )
     if not auditing:
         fail(
             f"{label}: no step invokes {audit['script']} through python, so "
@@ -8577,6 +8581,10 @@ NOT_CHECKS = {
     "prose_width.py": (
         "the width rule `check-changelog-width.py` and `check-doc-width.py` import, "
         "not a script"
+    ),
+    "observed_at.py": (
+        "a module the five scheduled audit scripts import to record OBSERVED_AT from "
+        "the Date header of their own API response, not a script"
     ),
 }
 # The subprocess entry points that take a text mode. A call naming one of these with

@@ -173,6 +173,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import NamedTuple, Optional
 
+import observed_at
+
 HERE = Path(__file__).resolve().parent
 RULESET_AUDIT = HERE / "check-ruleset.py"
 DEFAULT_BRANCH = "main"
@@ -941,6 +943,7 @@ def api(repo, path, token=None):
         body = module.retrieve(request, TIMEOUT)
         return json.loads(body.decode("utf-8"))
     except urllib.error.HTTPError as error:
+        observed_at.record(error.headers)
         raise ReadError(refused(url, error, module)) from error
     except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
         raise ReadError(f"could not read {url}: {error}") from error
@@ -1354,6 +1357,7 @@ def report(
 
 
 def main(argv=None):
+    observed_at.reset()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--repo",

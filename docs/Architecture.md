@@ -252,8 +252,11 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   refreshing its marker. `Tools/check-workflows.py` names each audit's form in its
   `SCHEDULED_AUDITS` entry and fails the other one. An entry that sets `body_compare` reads
   the quoted lines and the open body's newest failure marker. It records its observation
-  time as `observed_at` and carries it, with `run_attempt`, in `run_marker`; it sets
-  `run_id`, `observed_at` and `run_marker` before the freshness guard, compares the open
+  time as `observed_at` and carries it, with `run_attempt`, in `run_marker`; the audit
+  script records that time in `GITHUB_ENV` from the `Date` header of its own API response
+  (`Tools/observed_at.py`), and each issue step fails when it is missing instead of asking
+  GitHub again. It sets `run_id`, `observed_at` and `run_marker` before the freshness
+  guard, compares the open
   body's newest `at=` (falling back to run ids for untimed legacy bodies), rewrites the body
   only when the findings differ and no newer observation is there, and records a matching
   run in a marker comment. Both paths have to sit inside the branch that admits an older

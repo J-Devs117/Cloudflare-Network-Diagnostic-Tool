@@ -324,8 +324,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          observed_at=$(api_date=$(gh api --include rate_limit | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]:[[:space:]]*//p' | head -1); [ -n "$api_date" ] || exit 1; date -u -d "$api_date" +%s)
-          echo "OBSERVED_AT=$observed_at" >> "$GITHUB_ENV"
+          # The audit script records OBSERVED_AT in GITHUB_ENV from the Date header of
+          # its own API response, so no separate rate-limit request is made here.
           set -o pipefail
           python3 Tools/check-main-health.py 2>&1 | tee main-health.log
 
@@ -378,7 +378,7 @@ jobs:
           # page as the list fills: the lookup would read it as missing and file a second
           # one. The limit is far past any list this repository is likely to hold.
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          observed_at=${OBSERVED_AT:-$(api_date=$(gh api --include rate_limit | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]:[[:space:]]*//p' | head -1); [ -n "$api_date" ] || exit 1; date -u -d "$api_date" +%s)}
+          observed_at=${OBSERVED_AT:?the audit recorded no observation time from a GitHub API response header}
           run_marker="<!-- failure-report: $run_url attempt=${{ github.run_attempt }} at=$observed_at -->"
           run_id=${{ github.run_id }}
           run_attempt=${{ github.run_attempt }}
@@ -532,7 +532,7 @@ jobs:
           # is the one place this step could compare the wrong thing.
           run_id=${{ github.run_id }}
           run_attempt=${{ github.run_attempt }}
-          observed_at=${OBSERVED_AT:-$(api_date=$(gh api --include rate_limit | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]:[[:space:]]*//p' | head -1); [ -n "$api_date" ] || exit 1; date -u -d "$api_date" +%s)}
+          observed_at=${OBSERVED_AT:?the audit recorded no observation time from a GitHub API response header}
           is_newer() {
             local a_at="${1:-0}" a_run="${2:-0}" a_attempt="${3:-1}" b_at="${4:-0}" b_run="${5:-0}" b_attempt="${6:-1}"
             if [ "$a_at" -gt 0 ] && [ "$b_at" -gt 0 ]; then
@@ -681,7 +681,7 @@ jobs:
           # escalation closes the issue only when no newer run has written on it.
           run_id=${{ github.run_id }}
           run_attempt=${{ github.run_attempt }}
-          observed_at=${OBSERVED_AT:-$(api_date=$(gh api --include rate_limit | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]:[[:space:]]*//p' | head -1); [ -n "$api_date" ] || exit 1; date -u -d "$api_date" +%s)}
+          observed_at=${OBSERVED_AT:?the audit recorded no observation time from a GitHub API response header}
           is_newer() {
             local a_at="${1:-0}" a_run="${2:-0}" a_attempt="${3:-1}" b_at="${4:-0}" b_run="${5:-0}" b_attempt="${6:-1}"
             if [ "$a_at" -gt 0 ] && [ "$b_at" -gt 0 ]; then
@@ -785,7 +785,7 @@ jobs:
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DEADLINE_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number" | head -1)
           if [ -z "$number" ]; then if titled=$(gh issue list --state open --limit 1000 --json number,title,author --jq "first(.[] | select(.title == \"$DEADLINE_ISSUE\") | \"#\(.number) by \(.author.login // \"no author\")\")"); then if [ -n "$titled" ]; then printf 'an open issue has the title the lookup searched for: %s, and the author test dropped it\n' "$titled"; else printf 'no open issue has the title the lookup searched for: %s\n' "${DEADLINE_ISSUE//##\[/##%5B}"; fi; else printf 'the issue listing failed, so this step cannot explain the miss\n'; fi; fi
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          observed_at=${OBSERVED_AT:-$(api_date=$(gh api --include rate_limit | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]:[[:space:]]*//p' | head -1); [ -n "$api_date" ] || exit 1; date -u -d "$api_date" +%s)}
+          observed_at=${OBSERVED_AT:?the audit recorded no observation time from a GitHub API response header}
           run_marker="<!-- failure-report: $run_url attempt=${{ github.run_attempt }} at=$observed_at -->"
           if [ -n "$escalated" ]; then
             # One issue, not one per run, and no comment on an open one: a comment per run
@@ -932,7 +932,7 @@ jobs:
           # rather than `body`: this step composes a body of its own further down.
           run_id=${{ github.run_id }}
           run_attempt=${{ github.run_attempt }}
-          observed_at=${OBSERVED_AT:-$(api_date=$(gh api --include rate_limit | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]:[[:space:]]*//p' | head -1); [ -n "$api_date" ] || exit 1; date -u -d "$api_date" +%s)}
+          observed_at=${OBSERVED_AT:?the audit recorded no observation time from a GitHub API response header}
           is_newer() {
             local a_at="${1:-0}" a_run="${2:-0}" a_attempt="${3:-1}" b_at="${4:-0}" b_run="${5:-0}" b_attempt="${6:-1}"
             if [ "$a_at" -gt 0 ] && [ "$b_at" -gt 0 ]; then
@@ -1025,7 +1025,7 @@ jobs:
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$PR_RUNS_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\" or .author.login == \"github-actions\")) | .number" | head -1)
           if [ -z "$number" ]; then if titled=$(gh issue list --state open --limit 1000 --json number,title,author --jq "first(.[] | select(.title == \"$PR_RUNS_ISSUE\") | \"#\(.number) by \(.author.login // \"no author\")\")"); then if [ -n "$titled" ]; then printf 'an open issue has the title the lookup searched for: %s, and the author test dropped it\n' "$titled"; else printf 'no open issue has the title the lookup searched for: %s\n' "${PR_RUNS_ISSUE//##\[/##%5B}"; fi; else printf 'the issue listing failed, so this step cannot explain the miss\n'; fi; fi
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          observed_at=${OBSERVED_AT:-$(api_date=$(gh api --include rate_limit | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]:[[:space:]]*//p' | head -1); [ -n "$api_date" ] || exit 1; date -u -d "$api_date" +%s)}
+          observed_at=${OBSERVED_AT:?the audit recorded no observation time from a GitHub API response header}
           run_marker="<!-- failure-report: $run_url attempt=${{ github.run_attempt }} at=$observed_at -->"
           if [ -n "$stalled" ]; then
             # One issue, not one per run, and no comment on an open one: a comment per run
@@ -1200,7 +1200,7 @@ jobs:
           # for happens only when no newer run has written on the issue.
           run_id=${{ github.run_id }}
           run_attempt=${{ github.run_attempt }}
-          observed_at=${OBSERVED_AT:-$(api_date=$(gh api --include rate_limit | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]:[[:space:]]*//p' | head -1); [ -n "$api_date" ] || exit 1; date -u -d "$api_date" +%s)}
+          observed_at=${OBSERVED_AT:?the audit recorded no observation time from a GitHub API response header}
           is_newer() {
             local a_at="${1:-0}" a_run="${2:-0}" a_attempt="${3:-1}" b_at="${4:-0}" b_run="${5:-0}" b_attempt="${6:-1}"
             if [ "$a_at" -gt 0 ] && [ "$b_at" -gt 0 ]; then

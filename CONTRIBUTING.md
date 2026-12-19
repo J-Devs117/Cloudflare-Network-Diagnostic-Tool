@@ -354,9 +354,11 @@ its deadline and pull-request bodies, and the bodies `Tools/main-health-issue.sh
 `Tools/dispatcher-issue.sh` compose. The read still accepts legacy markers without an
 attempt or time. Every close comment ends with a line
 `<!-- resolution: <run url> attempt=<n> at=<epoch> -->`; the read accepts the older
-URL-only form too. The observation time is captured at the start of the audit step as
-`OBSERVED_AT` from the `Date` header of a GitHub API response, not the runner's clock, and
-carried in the marker; issue steps use the same source when `OBSERVED_AT` is unset. The
+URL-only form too. Each audit script records `OBSERVED_AT` in `GITHUB_ENV` as the epoch
+from the `Date` header of its own API response, through `Tools/observed_at.py`, not from
+the runner's clock and not from a separate request before or after the audit. Issue and
+close steps require that value and fail when it is missing instead of asking GitHub
+again. The
 read keeps failure markers and resolution
 markers apart and compares the `(at, run_id, attempt)` triple: when both markers carry a
 time, the later time wins, with run id and attempt breaking a tie; when either lacks a
@@ -389,9 +391,10 @@ failure marker is read as `(body_at, body_run, body_attempt)` and checked agains
 `(observed_at, run_id, run_attempt)` through the same helper, and an untimed legacy body
 falls back to its run id with attempt 1. A rerun of an older run id with a fresh
 observation can therefore update the issue while an older observation cannot replace a
-newer report. `ISSUE_OBSERVED_AT`, `AUDIT_OBSERVED_AT`, `GITHUB_CLOCK`, `RUNNER_CLOCK`,
+newer report. `ISSUE_OBSERVED_AT`, `OBSERVED_AT_RECORD`, `RATE_LIMIT_CALL`, `RUNNER_CLOCK`,
 `ISSUE_RUN_MARKER`, `ISSUE_BODY_KEY`, `ISSUE_BODY_RUN`, `ISSUE_BODY_AT` and
-`ISSUE_BODY_ATTEMPT` pin that metadata and its server clock source.
+`ISSUE_BODY_ATTEMPT` pin that metadata, the audit script's response-header record and
+its rejection of a runner-clock or separate `rate_limit` time.
 Each close in the five audits named in `REOPENING_AUDITS` is followed by the same read again
 and a reopen when a newer failure supersedes the resolution: the read and the close are two
 calls, and a report that lands between them would otherwise close with the issue and stay
