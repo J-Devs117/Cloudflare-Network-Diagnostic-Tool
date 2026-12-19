@@ -96,6 +96,15 @@ names nothing it can execute, so a step's must be a directory under `.github/` h
 `.github/workflows/` — resolved first, since a path that climbs out with `..` is written
 like an allowed one.
 
+Checkout credentials: unless `persist-credentials: false` is set, `actions/checkout`
+leaves the token it cloned with where Git's configuration for the clone can read it —
+since v6 in a file under `$RUNNER_TEMP` that `.git/config` includes — and every later
+step in the job can use it. No job here pushes, tags or opens a pull request with that
+token, so it is standing access that nothing asks for. Every checkout must therefore
+clear it, and the value must be written out, because the default is the token. A workflow
+that does need to push passes the token to that one step itself, and every checkout keeps
+`persist-credentials: false`; the checker has no exception.
+
 Continuations: a pwsh line break is a backtick and a POSIX one is a backslash, and
 either must be the last character on the line. Whitespace after it ends the line
 instead, so the continuation is lost and the rest of the command runs as its own
@@ -227,9 +236,10 @@ guarded by `if: success()` must close it
 again, or the issue outlives the fault it describes. Both steps find the issue by one
 title, kept in a job-level `AUDIT_ISSUE` each step must read: a copy in a step is a second
 place to edit, and one character apart leaves the closer looking for an issue nobody filed.
-The lookup takes the author as well — `github-actions[bot]`, the account both steps write as
-— because a participant can file an issue with the audit's title, and a title alone would
-hand that issue the report, or close it as the audit's own.
+The lookup takes the author as well — the Actions bot, whose `gh issue list --json author`
+login is `app/github-actions` while REST uses `github-actions[bot]`, and the lookup accepts
+both — because a participant can file an issue with the audit's title, and a title alone
+would hand that issue the report, or close it as the audit's own.
 Both steps must also set `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}` in their own env, since
 `gh` with no token refuses the write and the failure it exists to report reaches nobody,
 and the reporter must name `GH_REPO: ${{ github.repository }}` as well, since a failed
@@ -879,9 +889,9 @@ DRILL_PASS_CLAIM = "A run that passes closes this issue."
 # Every step that closes an issue therefore reads the newest run the issue's body and the
 # comments `github-actions[bot]` wrote, and closes only when that run is not newer than its
 # own — main-health's four closing steps as well as each audit's pass closer. `unread` is
-# what goes wrong without the read, `unauthored` without limiting comments to the bot,
-# `uncompared` without an id to compare against, and `unguarded` without the comparison
-# itself.
+# what goes wrong without the read, `unpaged` when the comments read is not paged,
+# `unauthored` without limiting comments to the bot, `uncompared` without an id to compare
+# against, and `unguarded` without the comparison itself.
 NEWEST_RUN = {
     "unread": (
         "does not read the newest run the issue's body and comments name, so it cannot "
@@ -1497,14 +1507,16 @@ ERREXIT = re.compile(r"(?:^|\s)(?:-[A-Za-z]*e[A-Za-z]*|-o\s+errexit|--errexit)\b
 # that stripped comments and split commands read prose as code; here every line of a step
 # that names the command must be this line, so a comment cannot stand in for it and a second
 # lookup is never covered by the first one's arguments. The lookup also takes the author:
-# `github-actions[bot]` is the account both steps write as, and a participant can file an
-# issue with the audit's own title, so a title alone would hand that issue the report — or
-# close it as the audit's. The author is part of the pinned line, so a step that reads the
-# title alone does not carry the lookup the rule judged.
+# `gh issue list --json author` gives the Actions bot as `app/github-actions` while REST
+# uses `github-actions[bot]`; the lookup accepts both, and a participant can file an issue
+# with the audit's own title, so a title alone would hand that issue the report — or close
+# it as the audit's. The author is part of the pinned line, so a step that reads the title
+# alone does not carry the lookup the rule judged.
 ISSUE_LOOKUP = (
     "number=$(gh issue list --state open --limit 1000 --json number,title,author "
-    '--jq ".[] | select(.title == \\"$AUDIT_ISSUE\\" and .author.login == '
-    '\\"github-actions[bot]\\") | .number" | head -1)'
+    '--jq ".[] | select(.title == \\"$AUDIT_ISSUE\\" and '
+    '(.author.login == \\"github-actions[bot]\\" or '
+    '.author.login == \\"app/github-actions\\")) | .number" | head -1)'
 )
 # A pass closes the issue only when no newer run has written on it. An older run can finish
 # after a newer revision has already reported a failure, and closing there would take that
@@ -1514,9 +1526,14 @@ ISSUE_LOOKUP = (
 # already checks the issue author, but a participant can comment on that issue, and a run
 # link in their comment must not steer the close. The read and the guard it feeds are
 # pinned whole, because a closer that dropped either would close a report it never read.
+# Run ids longer than 18 digits are ignored, so an oversized number in a link cannot
+# become the newest report. A closer may have exactly one `/comments` line, and it must
+# be the pinned filtered read, so a second unfiltered read or a commented-out filter
+# cannot hide an unfiltered read beside it.
 ISSUE_LAST_RUN = (
     "reported=$(printf '%s\\n%s\\n' \"$body\" \"$comments\" | grep -o "
-    "'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)"
+    "'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, \"\", n); "
+    "if (n != \"\" && length(n) <= 18) print n}' | sort -n | tail -1 || true)"
 )
 # The same read for a step that writes a body of its own: main-health's deadline,
 # pull-request and dispatcher steps compose the text they file in `$body`, so their read
@@ -1524,7 +1541,8 @@ ISSUE_LAST_RUN = (
 # One read or the other, never neither: both name the newest run the same way.
 ISSUE_LAST_RUN_KEPT = (
     "reported=$(printf '%s\\n%s\\n' \"$issue_body\" \"$issue_comments\" | grep -o "
-    "'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)"
+    "'actions/runs/[0-9]*' | awk -F/ '{n=$NF; sub(/^0+/, \"\", n); "
+    "if (n != \"\" && length(n) <= 18) print n}' | sort -n | tail -1 || true)"
 )
 ISSUE_LAST_RUN_FORMS = (ISSUE_LAST_RUN, ISSUE_LAST_RUN_KEPT)
 # The comments read that feeds it, pinned whole as well. `gh issue view --json comments`
@@ -1653,6 +1671,22 @@ def newest_run_problems(script, newest, who):
         problems.append(f"{who} {newest['unpaged']}")
     if authored_missing:
         problems.append(f"{who} {newest['unauthored']}")
+    elif reads:
+        read_form = next(
+            (form for form in ISSUE_LAST_RUN_FORMS if carries(script, form)), None
+        )
+        expected = (
+            ISSUE_COMMENTS if read_form == ISSUE_LAST_RUN else ISSUE_COMMENTS_KEPT
+        )
+        fetches = [
+            line.strip() for line in script.splitlines() if "/comments" in line
+        ]
+        if fetches != [expected]:
+            problems.append(
+                f"{who} {newest['unauthored']} — its comment read must be exactly "
+                "one `/comments` line, the pinned filtered line, and its script "
+                f"has {len(fetches)} such line(s)"
+            )
     for forms, key in NEWEST_RUN_PINS:
         if not any(form in lines for form in forms):
             problems.append(f"{who} {newest[key]}")
@@ -2724,6 +2758,57 @@ def check_pins(label, data):
                 "passed"
             )
     print(f"ok {label}: {pinned} action/image reference(s) pinned")
+
+
+def checkout_steps(data):
+    """Yield (where, step) for every `actions/checkout` step in a workflow."""
+    for job_name, job in (data.get("jobs") or {}).items():
+        if not isinstance(job, dict):
+            continue
+        for number, step in enumerate(job.get("steps") or [], 1):
+            if not isinstance(step, dict):
+                continue
+            uses = step.get("uses")
+            if isinstance(uses, str) and uses.split("@", 1)[0].strip().lower() == (
+                "actions/checkout"
+            ):
+                yield f"job {job_name!r} step {number}", step
+
+
+def check_checkout_credentials(label, data):
+    """Fail on a checkout that leaves the job's token in the clone.
+
+    `actions/checkout` leaves the token it cloned with where Git's configuration for the
+    clone can read it — in a file under `$RUNNER_TEMP` that `.git/config` includes since
+    v6 — for every later step. Every job here reads its tree and stops:
+    none pushes, tags or opens a pull request with that token, so it is access nothing
+    asked for, held where a later step or a script it runs can use it. The key has to be
+    written out rather than left to the default, because the default is the token.
+    """
+    before = len(problems)
+    checked = 0
+    for where, step in checkout_steps(data):
+        checked += 1
+        settings = step.get("with")
+        if not isinstance(settings, dict):
+            settings = {}
+        value = settings.get("persist-credentials", MISSING)
+        if value is False:
+            continue
+        if value is MISSING:
+            fail(
+                f"{label}: {where} runs actions/checkout without "
+                "`persist-credentials: false`, so the token it cloned with stays where "
+                "Git can read it for every later step; a job that only reads its tree "
+                "holds the credential for nothing"
+            )
+        else:
+            fail(
+                f"{label}: {where} sets `persist-credentials: {value!r}`; expected "
+                "`false`, the only value that clears the token after the clone"
+            )
+    if len(problems) == before:
+        print(f"ok {label}: {checked} checkout(s) clear the job token")
 
 
 def local_uses_problem(value, step, root):
@@ -4168,9 +4253,10 @@ def check_scheduled_audit(label, data, audit, sources=None):
     issue on a pass, the report of a fixed fault stays open and is read as current; and
     since both steps find the issue by its title and by the account that filed it, that
     title lives once in the job-level `AUDIT_ISSUE`, which each step must read, so neither
-    can carry its own copy a character away from the other's; the account is
-    `github-actions[bot]`, the one both steps write as, because a participant can file an
-    issue with the audit's title and a lookup that read the title alone would write to it;
+    can carry its own copy a character away from the other's; the lookup takes the Actions
+    bot as `app/github-actions` from `gh issue list` or `github-actions[bot]` from REST,
+    because a participant can file an issue with the audit's title and a lookup that read
+    the title alone would write to it;
     and each must set `GH_TOKEN` to `${{ secrets.GITHUB_TOKEN }}`,
     because an unauthenticated `gh` refuses the write and the issue is never filed or never
     closed; and each must run under `set -o pipefail`, since both read the issue number out
@@ -6903,6 +6989,7 @@ def main():
         check_timeouts(label, data)
         check_needs_guards(label, data)
         check_pins(label, data)
+        check_checkout_credentials(label, data)
         check_allowed_actions(label, data)
         check_piped_status(label, data)
         run_block_count += check_continuations(label, data)

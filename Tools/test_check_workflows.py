@@ -1394,6 +1394,69 @@ class PinRule(unittest.TestCase):
         self.assertIn("job 'call'", problems[0])
 
 
+class CheckoutCredentialsRule(unittest.TestCase):
+    def setUp(self):
+        check_workflows.problems.clear()
+
+    def failures(self, *steps):
+        data = {"jobs": {"probe": {"runs-on": "ubuntu-latest", "steps": list(steps)}}}
+        quiet(check_workflows.check_checkout_credentials, "probe.yml", data)
+        return check_workflows.problems
+
+    def checkout(self, **settings):
+        step = {"uses": f"actions/checkout@{SHA}"}
+        if settings:
+            step["with"] = settings
+        return step
+
+    def test_a_cleared_checkout_passes(self):
+        self.assertEqual(self.failures(self.checkout(**{"persist-credentials": False})), [])
+
+    def test_a_checkout_with_no_with_block_fails(self):
+        problems = self.failures(self.checkout())
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("persist-credentials: false", problems[0])
+
+    def test_a_with_block_holding_another_key_still_fails(self):
+        problems = self.failures(self.checkout(**{"fetch-depth": 0}))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("persist-credentials", problems[0])
+
+    def test_a_checkout_that_keeps_the_token_fails(self):
+        problems = self.failures(self.checkout(**{"persist-credentials": True}))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("expected", problems[0])
+
+    def test_a_quoted_false_fails(self):
+        # The action reads the input as text, so `'false'` is not the boolean this rule
+        # holds; failing it keeps one spelling of the key in the tree.
+        problems = self.failures(self.checkout(**{"persist-credentials": "false"}))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("'false'", problems[0])
+
+    def test_another_action_passes(self):
+        self.assertEqual(self.failures({"uses": f"actions/setup-node@{SHA}"}), [])
+
+    def test_a_called_workflow_is_not_a_checkout(self):
+        data = {"jobs": {"call": {"uses": "./.github/workflows/core-checks.yml"}}}
+        quiet(check_workflows.check_checkout_credentials, "probe.yml", data)
+        self.assertEqual(check_workflows.problems, [])
+
+    @unittest.skipUnless(HAVE_YAML, "reading the shipped workflows needs PyYAML")
+    def test_the_shipped_workflows_pass(self):
+        import yaml
+
+        root = pathlib.Path(__file__).resolve().parent.parent / ".github" / "workflows"
+        for path in sorted(root.glob("*.yml")):
+            check_workflows.problems.clear()
+            quiet(
+                check_workflows.check_checkout_credentials,
+                path.name,
+                yaml.safe_load(path.read_text(encoding="utf-8")),
+            )
+            self.assertEqual(check_workflows.problems, [], path.name)
+
+
 class ActionAllowlistRule(unittest.TestCase):
     def setUp(self):
         check_workflows.problems.clear()
@@ -3640,13 +3703,27 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
         # The pinned lookup takes the author as well as the title, so an issue a participant
         # filed under the audit's own title is neither commented on nor closed as the
         # audit's. A step that reads the title alone does not carry the line the rule judged.
-        run = self.reporter()["run"].replace(
-            ' and .author.login == \\"github-actions[bot]\\"', "", 1
-        )
+        lookup = check_workflows.ISSUE_LOOKUP
+        title_only = lookup[: lookup.index(" and (")] + ') | .number" | head -1)'
+        run = self.reporter()["run"].replace(lookup, title_only, 1)
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run)),
             "must find the issue through exactly one `gh issue list` line",
         )
+
+
+class IssueLookupBotAuthorTest(unittest.TestCase):
+    """The lookup accepts the Actions bot login `gh issue list` returns.
+
+    `gh issue list --json author` returns the GraphQL login `app/github-actions`, while
+    REST uses `github-actions[bot]`. Matching only the REST form made every scheduled run
+    miss the open issue and file a new copy.
+    """
+
+    def test_the_lookup_accepts_both_actions_bot_logins(self):
+        self.assertIn("github-actions[bot]", check_workflows.ISSUE_LOOKUP)
+        self.assertIn("app/github-actions", check_workflows.ISSUE_LOOKUP)
+        self.assertIn(" or ", check_workflows.ISSUE_LOOKUP)
 
 
 class KeyAuditNewestReportRule(unittest.TestCase):
@@ -3814,6 +3891,111 @@ class KeyAuditNewestReportRule(unittest.TestCase):
                 for problem in problems
             ),
             problems,
+        )
+
+    def unfiltered_comments(self, name="comments"):
+        return (
+            f"{name}=$(gh api --paginate "
+            '"repos/${{ github.repository }}/issues/$1/comments" --jq \'.[].body\')'
+        )
+
+    def test_a_closer_that_reads_every_authors_comments_fails(self):
+        run = self.close().replace(
+            check_workflows.ISSUE_COMMENTS,
+            self.unfiltered_comments(),
+            1,
+        )
+        problems = self.problems_for(self.closer(run))
+        self.assertTrue(any("accounts other than" in problem for problem in problems), problems)
+
+    def test_a_second_unfiltered_comment_read_after_the_filtered_one_fails(self):
+        run = self.close() + "\n" + self.unfiltered_comments() + "\n"
+        problems = self.problems_for(self.closer(run))
+        self.assertTrue(any("accounts other than" in problem for problem in problems), problems)
+
+    def test_a_commented_filter_does_not_cover_an_unfiltered_read(self):
+        run = self.close().replace(
+            check_workflows.ISSUE_COMMENTS,
+            "# "
+            + check_workflows.ISSUE_COMMENTS
+            + "\n"
+            + self.unfiltered_comments(),
+            1,
+        )
+        problems = self.problems_for(self.closer(run))
+        self.assertTrue(any("accounts other than" in problem for problem in problems), problems)
+
+    def test_the_issue_comments_variant_is_held_to_one_filtered_read(self):
+        kept = self.close().replace(
+            check_workflows.ISSUE_COMMENTS,
+            check_workflows.ISSUE_COMMENTS_KEPT,
+            1,
+        ).replace(
+            check_workflows.ISSUE_LAST_RUN,
+            check_workflows.ISSUE_LAST_RUN_KEPT,
+            1,
+        )
+        self.assertFalse(
+            [
+                problem
+                for problem in self.problems_for(self.closer(kept))
+                if "accounts other than" in problem
+            ]
+        )
+        unfiltered = kept.replace(
+            check_workflows.ISSUE_COMMENTS_KEPT,
+            self.unfiltered_comments("issue_comments"),
+            1,
+        )
+        problems = self.problems_for(self.closer(unfiltered))
+        self.assertTrue(any("accounts other than" in problem for problem in problems), problems)
+
+    def test_a_closer_that_keeps_the_unbounded_read_fails(self):
+        old = (
+            "reported=$(printf '%s\\n%s\\n' \"$body\" \"$comments\" | grep -o "
+            "'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)"
+        )
+        run = self.close().replace(check_workflows.ISSUE_LAST_RUN, old, 1)
+        problems = self.problems_for(self.closer(run))
+        self.assertTrue(
+            any("does not read the newest run" in problem for problem in problems), problems
+        )
+
+    def newest_from(self, body, comments):
+        script = (
+            f"body='{body}'\ncomments='{comments}'\n"
+            + check_workflows.ISSUE_LAST_RUN
+            + '\nprintf "%s" "$reported"\n'
+        )
+        bash = shutil.which("bash") or "bash"
+        # qlty-ignore(bandit:B603): fixed argv; script is pinned read and test ids.
+        run = subprocess.run(
+            [bash, "-c", script],
+            capture_output=True,
+            encoding="utf-8",
+            text=True,
+            check=True,
+        )
+        return run.stdout
+
+    def test_run_ids_over_eighteen_digits_are_ignored(self):
+        self.assertEqual(
+            self.newest_from(
+                "actions/runs/1240",
+                "actions/runs/3300 actions/runs/" + "9" * 24,
+            ),
+            "3300",
+        )
+        self.assertEqual(
+            self.newest_from(
+                "actions/runs/3300",
+                "actions/runs/" + "9" * 19,
+            ),
+            "3300",
+        )
+        self.assertEqual(
+            self.newest_from("", "actions/runs/" + "9" * 18),
+            "9" * 18,
         )
 
     def test_every_audit_declares_the_newest_report(self):
