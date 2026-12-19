@@ -167,6 +167,41 @@ class EntryRule(Base):
         rules = group(**{"applies-to": "security-update"})
         self.assert_fails(entry(groups={"codeql-action": rules}), "applies-to must be one of")
 
+    def test_update_types_pass(self):
+        rules = group(**{"update-types": ["minor", "patch"]})
+        self.assert_sound(entry(groups={"actions": rules}))
+
+    def test_an_unknown_update_type_fails_naming_the_value(self):
+        # Dependabot drops a filter it cannot read, so every bump would come back in.
+        rules = group(**{"update-types": ["minors"]})
+        self.assert_fails(entry(groups={"actions": rules}), "got ['minors']")
+
+    def test_update_types_must_be_a_non_empty_list(self):
+        # An empty list is a filter that drops every bump size.
+        rules = group(**{"update-types": []})
+        self.assert_fails(entry(groups={"actions": rules}), "non-empty list")
+
+    def test_update_types_must_be_a_list(self):
+        rules = group(**{"update-types": "minor"})
+        self.assert_fails(entry(groups={"actions": rules}), "non-empty list")
+
+    def test_a_narrowed_security_group_fails(self):
+        # The file says a fix is not held back by its size; this holds it to that.
+        rules = group(**{"applies-to": "security-updates"})
+        rules["update-types"] = ["minor", "patch"]
+        problems = self.failures(entry(groups={"codeql-action-security": rules}))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("must not be set on a security group", problems[0])
+        self.assertIn("got ['minor', 'patch']", problems[0])
+
+    def test_a_security_group_listing_every_size_still_fails(self):
+        # The rule is "none at all": a filter on a security group is one to keep in step.
+        rules = group(**{"applies-to": "security-updates"})
+        rules["update-types"] = ["major", "minor", "patch"]
+        problems = self.failures(entry(groups={"codeql-action-security": rules}))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("must not be set on a security group", problems[0])
+
     def test_exclude_patterns_must_be_strings(self):
         rules = group(**{"exclude-patterns": [1]})
         self.assert_fails(entry(groups={"codeql-action": rules}), "exclude-patterns must be")
@@ -266,26 +301,16 @@ class ConfigRule(Base):
         self.assertIn("updates[1]", problems[1])
 
 
-class CodeQLGroupCoverage(Base):
-    """The `github-actions` entry must group both CodeQL actions for both update types.
+class ActionCoverage(Base):
+    """Every action the workflows pin must be in a group, for both update types."""
 
-    Coverage is what is asserted, not a group's name: a renamed group that still matches
-    both actions keeps the pair whole, and a deleted one, or one narrowed to a single
-    action, is the split `Tools/check-runtimes.py` fails.
-    """
-
-    ACTIONS = ["github/codeql-action/analyze", "github/codeql-action/init"]
+    ACTIONS = []
 
     def failures(self, groups, actions=None):
         updates = [entry()] if groups is None else [entry(groups=groups)]
         config = {"version": 2, "updates": updates}
-        return Base.failures(
-            self,
-            check_dependabot.check_config,
-            config,
-            [],
-            self.ACTIONS if actions is None else actions,
-        )
+        found = self.ACTIONS if actions is None else actions
+        return Base.failures(self, check_dependabot.check_config, config, [], found)
 
     def assert_sound(self, groups, actions=None):
         self.assertEqual(self.failures(groups, actions), [])
@@ -294,6 +319,17 @@ class CodeQLGroupCoverage(Base):
         problems = self.failures(groups, actions)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn(expected, problems[0])
+
+
+class CodeQLGroupCoverage(ActionCoverage):
+    """The `github-actions` entry must group both CodeQL actions for both update types.
+
+    Coverage is what is asserted, not a group's name: a renamed group that still matches
+    both actions keeps the pair whole, and a deleted one, or one narrowed to a single
+    action, is the split `Tools/check-runtimes.py` fails.
+    """
+
+    ACTIONS = ["github/codeql-action/analyze", "github/codeql-action/init"]
 
     def both(self, **security):
         return {
@@ -335,6 +371,22 @@ class CodeQLGroupCoverage(Base):
         groups = self.both(**{"patterns": ["github/codeql-action/analyze"]})
         self.assert_fails(groups, "security updates")
 
+    def test_an_ungrouped_action_is_named_with_the_pair_it_splits(self):
+        # The pair is the reason the CodeQL groups exist, so the message says so.
+        groups = {"codeql-action": group(patterns=["github/codeql-action/init"])}
+        problems = self.failures(groups)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("split the pair", problems[0])
+        self.assertIn("github/codeql-action/analyze", problems[0])
+
+    def test_a_narrowed_security_group_is_named_once(self):
+        # The fault is the filter, not the coverage: a reader fixes the one the message
+        # names, and the group that already matches both actions stays quiet.
+        groups = self.both(**{"update-types": ["minor", "patch"]})
+        problems = self.failures(groups)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("must not be set on a security group", problems[0])
+
     def test_excluding_an_action_from_the_security_group_fails(self):
         groups = self.both(**{"exclude-patterns": ["github/codeql-action/init"]})
         problems = self.failures(groups)
@@ -368,7 +420,9 @@ class CodeQLGroupCoverage(Base):
 
     def test_a_groups_value_that_is_not_a_mapping_fails_once(self):
         config = {"version": 2, "updates": [entry(groups=["codeql-action"])]}
-        problems = Base.failures(self, check_dependabot.check_config, config, [], self.ACTIONS)
+        problems = Base.failures(
+            self, check_dependabot.check_config, config, [], self.ACTIONS
+        )
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("non-empty mapping of group name", problems[0])
 
@@ -390,8 +444,192 @@ class CodeQLGroupCoverage(Base):
         self.assertIn("upload-sarif", problems[1])
 
 
-class CodeQLActionDiscovery(unittest.TestCase):
-    """The grouped actions are read from the workflows, so a new one joins the rule."""
+class ActionsGroupCoverage(ActionCoverage):
+    """The rest of `actions/` is grouped the same way, so its updates arrive together."""
+
+    ACTIONS = ["actions/checkout", "actions/setup-node", "actions/upload-artifact"]
+
+    def both(self, **security):
+        return {
+            "actions": group(patterns=["actions/*"]),
+            "actions-security": group(
+                patterns=["actions/*"], **{"applies-to": "security-updates", **security}
+            ),
+        }
+
+    def test_both_groups_pass(self):
+        self.assert_sound(self.both())
+
+    def test_no_group_fails_for_both_update_types(self):
+        problems = self.failures(None)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("no group covers", problems[0])
+        self.assertIn("actions/checkout", problems[0])
+        # The fault for these actions is the pile of pull requests, not a broken run.
+        self.assertIn("one pull request for each action", problems[0])
+        self.assertIn("security updates", problems[1])
+
+    def test_version_group_without_security_group_fails(self):
+        self.assert_fails({"actions": group(patterns=["actions/*"])}, "security updates")
+
+    def test_one_action_left_out_fails(self):
+        narrow = group(patterns=["actions/checkout", "actions/setup-node"])
+        groups = self.both()
+        groups["actions"] = narrow
+        self.assert_fails(groups, "actions/upload-artifact")
+
+    def test_one_group_can_cover_every_action(self):
+        groups = {
+            "all": group(patterns=["*"]),
+            "all-security": group(patterns=["*"], **{"applies-to": "security-updates"}),
+        }
+        config = {"version": 2, "updates": [entry(groups=groups)]}
+        actions = ["github/codeql-action/init", "actions/checkout"]
+        self.assertEqual(
+            Base.failures(self, check_dependabot.check_config, config, [], actions), []
+        )
+
+    def test_no_other_action_needs_a_group(self):
+        self.assert_sound(None, [])
+
+
+class OtherOwnerCoverage(ActionCoverage):
+    """An owner the file has no group for is held to the same rule, so it cannot split.
+
+    The rule is coverage of every pin, not a list of owners this check knows, so a step
+    added under a new owner fails the check until its group covers it.
+    """
+
+    ACTIONS = ["actions/checkout", "rhysd/actionlint"]
+
+    def both(self):
+        return {
+            "actions": group(patterns=["actions/*"]),
+            "actions-security": group(
+                patterns=["actions/*"], **{"applies-to": "security-updates"}
+            ),
+        }
+
+    def test_an_ungrouped_owner_fails_for_both_update_types(self):
+        problems = self.failures(self.both())
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("rhysd/actionlint", problems[0])
+        self.assertIn("rhysd/actionlint", problems[1])
+        # The grouped action is named by neither, so the message is about the new one.
+        self.assertNotIn("actions/checkout", problems[0])
+        self.assertNotIn("actions/checkout", problems[1])
+
+    def test_a_new_owner_under_a_wildcard_group_passes(self):
+        groups = {
+            "all": group(patterns=["*"]),
+            "all-security": group(patterns=["*"], **{"applies-to": "security-updates"}),
+        }
+        self.assert_sound(groups)
+
+
+class LockfileCoverage(Base):
+    """An npm lockfile outside every entry's directories would never get an update.
+
+    Dependabot reads the lockfile of the directory it is given, so the directories have to
+    be the ones that hold a lockfile. A workspace added later is the case this holds.
+    """
+
+    DIRECTORIES = ["/installers", "/server"]
+
+    def config(self, **npm):
+        fields = {"package-ecosystem": "npm", "directories": self.DIRECTORIES}
+        fields.update(npm)
+        value = entry(**fields)
+        value.pop("directory")
+        return {"version": 2, "updates": [value]}
+
+    def failures(self, config, lockfiles):
+        return Base.failures(
+            self, check_dependabot.check_config, config, [], [], lockfiles
+        )
+
+    def test_every_named_lockfile_passes(self):
+        self.assertEqual(self.failures(self.config(), self.DIRECTORIES), [])
+
+    def test_a_lockfile_outside_the_list_fails(self):
+        problems = self.failures(self.config(), [*self.DIRECTORIES, "/web"])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("/web", problems[0])
+        self.assertIn("would never be updated", problems[0])
+
+    def test_a_single_directory_entry_covers_its_lockfile(self):
+        config = self.config()
+        config["updates"][0].pop("directories")
+        config["updates"][0]["directory"] = "/server"
+        self.assertEqual(self.failures(config, ["/server"]), [])
+
+    def test_a_trailing_slash_names_the_same_directory(self):
+        config = self.config(directories=["/installers/", "/server"])
+        self.assertEqual(self.failures(config, self.DIRECTORIES), [])
+
+    def test_a_star_covers_one_segment(self):
+        # `directories` takes a `*` for one path segment, so a config GitHub accepts must
+        # not fail here just for using one.
+        config = self.config(directories=["/installers", "/apps/*"])
+        self.assertEqual(self.failures(config, ["/apps/web"]), [])
+
+    def test_a_star_does_not_reach_one_segment_deeper(self):
+        config = self.config(directories=["/apps/*"])
+        problems = self.failures(config, ["/apps/web/sub"])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("/apps/web/sub", problems[0])
+
+    def test_a_double_star_covers_any_depth(self):
+        config = self.config(directories=["/apps/**"])
+        self.assertEqual(self.failures(config, ["/apps/a/b"]), [])
+
+    def test_an_entry_for_another_ecosystem_does_not_cover(self):
+        config = {"version": 2, "updates": [entry()]}
+        problems = self.failures(config, ["/server"])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("/server", problems[0])
+
+    def test_no_lockfile_needs_no_entry(self):
+        self.assertEqual(self.failures(self.config(), []), [])
+
+
+class LockfileDiscovery(unittest.TestCase):
+    """The lockfiles are read from the tree, so a new one joins the rule by existing."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.directory = pathlib.Path(self.temporary.name)
+
+    def lockfile(self, relative):
+        path = self.directory / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}\n", encoding="utf-8")
+
+    def test_a_root_lockfile_is_the_root(self):
+        self.lockfile("package-lock.json")
+        self.assertEqual(check_dependabot.lockfile_directories(self.directory), ["/"])
+
+    def test_nested_lockfiles_are_found(self):
+        self.lockfile("server/package-lock.json")
+        self.lockfile("web/app/package-lock.json")
+        self.assertEqual(
+            check_dependabot.lockfile_directories(self.directory),
+            ["/server", "/web/app"],
+        )
+
+    def test_an_installed_lockfile_is_not_ours(self):
+        # An installed package ships a lockfile of its own, which this repository does
+        # not own and Dependabot does not update.
+        self.lockfile("node_modules/pkg/package-lock.json")
+        self.assertEqual(check_dependabot.lockfile_directories(self.directory), [])
+
+    def test_a_tree_without_a_lockfile_is_empty(self):
+        self.assertEqual(check_dependabot.lockfile_directories(self.directory), [])
+
+
+class ActionDiscovery(unittest.TestCase):
+    """The grouped actions are read from the workflows, so a new one joins a rule."""
 
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -412,29 +650,58 @@ class CodeQLActionDiscovery(unittest.TestCase):
     def test_a_named_step_is_read(self):
         """`uses:` on the line after `- name:`, which is how every step here is written."""
         self.workflow("probe.yml", "github/codeql-action/init@abc123 # v4.39.6")
-        self.assertEqual(check_dependabot.codeql_actions(self.directory), ["github/codeql-action/init"])
+        self.assertEqual(
+            check_dependabot.grouped_actions(self.directory),
+            ["github/codeql-action/init"],
+        )
 
     def test_a_step_with_an_inline_uses_is_read(self):
         self.workflow("probe.yml", "github/codeql-action/analyze@abc123", named=False)
-        self.assertEqual(check_dependabot.codeql_actions(self.directory), ["github/codeql-action/analyze"])
+        self.assertEqual(
+            check_dependabot.grouped_actions(self.directory),
+            ["github/codeql-action/analyze"],
+        )
 
     def test_both_actions_are_sorted_and_deduplicated(self):
         self.workflow("probe.yml", "github/codeql-action/init@abc123 # v4.39.6")
         self.workflow("other.yaml", "github/codeql-action/analyze@abc123 # v4.39.6")
         self.workflow("third.yml", "github/codeql-action/init@abc123 # v4.39.6")
         self.assertEqual(
-            check_dependabot.codeql_actions(self.directory),
+            check_dependabot.grouped_actions(self.directory),
             ["github/codeql-action/analyze", "github/codeql-action/init"],
         )
 
-    def test_another_action_is_ignored(self):
-        self.workflow("probe.yml", "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1")
-        self.assertEqual(check_dependabot.codeql_actions(self.directory), [])
+    def test_an_action_of_actions_is_read(self):
+        self.workflow("probe.yml", "actions/checkout@abc123 # v6.0.1")
+        self.assertEqual(
+            check_dependabot.grouped_actions(self.directory),
+            ["actions/checkout"],
+        )
+
+    def test_actions_of_two_owners_are_read(self):
+        self.workflow("probe.yml", "actions/checkout@abc123 # v6.0.1")
+        self.workflow("other.yml", "github/codeql-action/init@abc123 # v4.39.6")
+        self.assertEqual(
+            check_dependabot.grouped_actions(self.directory),
+            ["actions/checkout", "github/codeql-action/init"],
+        )
+
+    def test_an_action_of_another_owner_is_read(self):
+        """The rule is coverage of every pin, so no owner is left out by name."""
+        self.workflow("probe.yml", "rhysd/actionlint@abc123 # v1.7.12")
+        self.assertEqual(
+            check_dependabot.grouped_actions(self.directory), ["rhysd/actionlint"]
+        )
+
+    def test_a_local_action_is_not_read(self):
+        # Dependabot does not update a local action, so it needs no group.
+        self.workflow("probe.yml", "./.github/actions/probe@abc123")
+        self.assertEqual(check_dependabot.grouped_actions(self.directory), [])
 
     def test_a_commented_step_is_not_a_pin(self):
         body = "jobs:\n  probe:\n    steps:\n      # - uses: github/codeql-action/init@abc123\n"
         (self.directory / ".github" / "workflows" / "probe.yml").write_text(body, encoding="utf-8")
-        self.assertEqual(check_dependabot.codeql_actions(self.directory), [])
+        self.assertEqual(check_dependabot.grouped_actions(self.directory), [])
 
 
 class WorkflowDiscovery(unittest.TestCase):

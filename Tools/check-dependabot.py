@@ -6,13 +6,18 @@ malformed or a key is misspelled: the updates simply never arrive. No workflow r
 it either, so without this check a broken file is invisible until someone notices the
 Dependabot pull requests stopped.
 
-It also holds the one rule that keeps a bump whole: the `github-actions` entry groups
-both `github/codeql-action` pins, so one pull request moves them together, and a security
-update gets a group with the same patterns because `groups` defaults to version updates.
-A group that is deleted, renamed or mistyped splits the next bump in two, which
-`Tools/check-runtimes.py` then fails, and Dependabot says nothing about a rule it cannot
-read. The actions are read from the workflows rather than listed, so a third CodeQL step
-is covered without this file changing.
+The npm entry is held to the lockfiles that exist, because Dependabot reads only the ones
+under a directory the entry names: a lockfile outside them is one whose dependencies never
+move, and GitHub says nothing about it.
+
+It also holds the rule that keeps a bump whole: the `github-actions` entry groups the
+actions the workflows pin, so one pull request moves them together, and a second group
+covers security updates because `groups` defaults to version updates. A group that is
+deleted, renamed, narrowed or mistyped splits the next bump in two, which
+`Tools/check-runtimes.py` then fails for CodeQL, and Dependabot says nothing about a rule
+it cannot read. The actions are read from the workflows rather than listed, so a step
+added under any owner is covered without this file changing — and a group that leaves one
+out fails here, rather than handing back a pull request for each action.
 
 The repository's own tools are stdlib-only; this one needs PyYAML, because writing a
 YAML parser to validate a YAML file would be a worse failure mode than installing the
@@ -76,9 +81,23 @@ GROUP = {
     "update-types",
 }
 APPLIES_TO = {"version-updates", "security-updates"}
-# The actions released together and grouped in `dependabot.yml`: `Tools/check-runtimes.py`
-# fails a pair left on two commits, so the group is what keeps a bump in one pull request.
+# A group's `update-types` is a filter. A value Dependabot does not know is a filter it
+# drops, which lets every bump back into the pull request the group was added for. A
+# security group takes no filter at all: a fix of another size would arrive on its own.
+UPDATE_TYPES = {"major", "minor", "patch"}
+# What a group that leaves a pin out costs, named for the reader: a CodeQL pair on two
+# commits is a run that fails, and any other action arrives alone. Every action is held to
+# the same coverage rule, so an owner nobody has grouped yet cannot split either.
 CODEQL_PREFIX = "github/codeql-action/"
+ONE_BY_ONE = "arrive as one pull request for each action"
+# A `uses:` value that names a repository. A local action (`./dir`) is not one Dependabot
+# can update, so it is not one a group has to cover. An owner starts with a letter or a
+# digit, which is what tells a repository apart from a path.
+ACTION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$")
+# An npm lockfile is the dependency list Dependabot updates, and it reads only the ones in
+# the directories an npm entry names. A lockfile outside them never gets an update, and
+# nothing would say so.
+LOCKFILE = "package-lock.json"
 
 problems = []
 
@@ -141,7 +160,11 @@ def group_fault(where, rules):
 
     `patterns` is the key that decides what a group takes, and a misspelling of it leaves
     a group that matches nothing while GitHub reports nothing. `applies-to` says which
-    update type the group moves, version updates by default.
+    update type the group moves, version updates by default, and `update-types` narrows
+    that to some bump sizes — a value it cannot read is a filter Dependabot drops. A
+    security group carries no such filter: the second group exists because a security
+    update would otherwise arrive alone, and narrowing it brings that split back for
+    every fix outside the sizes named.
     """
     patterns = rules.get("patterns")
     if not (
@@ -165,6 +188,22 @@ def group_fault(where, rules):
             f"{where}: applies-to must be one of {', '.join(sorted(APPLIES_TO))}, "
             f"got {applies!r}"
         )
+    kinds = rules.get("update-types")
+    if kinds is not None and not (
+        isinstance(kinds, list)
+        and kinds
+        and all(kind in UPDATE_TYPES for kind in kinds)
+    ):
+        return (
+            f"{where}: update-types must be a non-empty list of "
+            f"{', '.join(sorted(UPDATE_TYPES))}, got {kinds!r}"
+        )
+    if applies == "security-updates" and kinds is not None:
+        return (
+            f"{where}: update-types must not be set on a security group, got {kinds!r}; "
+            "a fix of another size would arrive in a pull request of its own and split "
+            "the actions this group exists to keep together"
+        )
     return None
 
 
@@ -186,16 +225,17 @@ def check_groups(index, groups):
                 fail(message)
 
 
-def codeql_actions(root=None):
-    """Every `github/codeql-action/*` action the workflows pin, in sorted order.
+def grouped_actions(root=None):
+    """Every action the workflows pin, sorted, so the group rule can hold each one.
 
     Read from the files rather than listed: Dependabot gives each subpath its own
     dependency name, so a step added later would arrive in a pull request of its own
-    unless the group already matches it. A step writes `uses:` either on its `- ` line or
-    on the next one, so both are read, and a commented example is not a step.
+    unless a group already matches it, whoever the owner is. A step writes `uses:` either
+    on its `- ` line or on the next one, so both are read, and a commented example is not
+    a step. A local action is skipped, because Dependabot does not update one.
     """
     directory = Path(ROOT if root is None else root) / ".github" / "workflows"
-    actions = set()
+    found = set()
     for path in sorted(directory.glob("*.y*ml")):
         if not path.is_file():
             continue
@@ -204,9 +244,67 @@ def codeql_actions(root=None):
             if step is None:
                 continue
             action = step.group(1).split("@", 1)[0]
-            if action.startswith(CODEQL_PREFIX):
-                actions.add(action)
-    return sorted(actions)
+            if ACTION.match(action):
+                found.add(action)
+    return sorted(found)
+
+
+def lockfile_directories(root=None):
+    """The directories under `root` that hold an npm lockfile, as Dependabot paths.
+
+    Read from the tree rather than listed, because a workspace added later would otherwise
+    never get an update and nothing would say so. `node_modules` is skipped: an installed
+    package ships a lockfile of its own, which this repository does not own.
+    """
+    directory = Path(ROOT if root is None else root)
+    found = set()
+    for path in directory.glob(f"**/{LOCKFILE}"):
+        if not path.is_file() or "node_modules" in path.parts:
+            continue
+        relative = path.parent.relative_to(directory).as_posix()
+        found.add("/" if relative == "." else "/" + relative)
+    return sorted(found)
+
+
+def covered(pattern, directory):
+    """Whether one `directories` pattern names a lockfile directory.
+
+    `directories` takes `*` for one path segment and `**` for the rest. A plain string
+    compare would read `/packages/*` as not naming `/packages/web` and so fail a config
+    GitHub accepts. Comparing the parts also makes `/server/` and `/server` the same.
+    """
+    pattern = pattern.strip("/").split("/")
+    directory = directory.strip("/").split("/")
+    for index, part in enumerate(pattern):
+        if part == "**":
+            return len(directory) >= index
+        if index == len(directory):
+            return False
+        if part not in ("*", directory[index]):
+            return False
+    return len(pattern) == len(directory)
+
+
+def check_lockfile_coverage(config, lockfiles):
+    """Every npm lockfile must sit in a directory an npm entry names.
+
+    Dependabot reads the lockfile of each directory it is given, so a lockfile outside
+    every `directories` pattern is one whose dependencies never move. GitHub says nothing
+    about a directory no entry names, which is why this is a failure rather than a note.
+    """
+    patterns = [
+        path
+        for entry in config.get("updates") or []
+        if isinstance(entry, dict) and entry.get("package-ecosystem") == "npm"
+        for path in entry.get("directories") or [entry.get("directory")]
+        if isinstance(path, str)
+    ]
+    for directory in lockfiles:
+        if not any(covered(pattern, directory) for pattern in patterns):
+            fail(
+                f"{directory} holds a {LOCKFILE}, but no npm entry names it, so its "
+                "dependencies would never be updated; add it to the entry's directories"
+            )
 
 
 def grouped(rules, action):
@@ -223,13 +321,22 @@ def grouped(rules, action):
     return any(fnmatch.fnmatchcase(action, pattern.strip()) for pattern in patterns)
 
 
-def check_codeql_groups(config, actions):
-    """The `github-actions` entry must group the CodeQL actions for both update types.
+def harm_for(actions):
+    """What the pin(s) a group left out would cost, in the words of the failing check."""
+    if all(action.startswith(CODEQL_PREFIX) for action in actions):
+        return "split the pair `Tools/check-runtimes.py` refuses"
+    return ONE_BY_ONE
 
-    One group keeps the two pins in one pull request; `groups` defaults to version
-    updates, so a security update without a group of its own arrives alone and splits the
-    pair. Coverage is the test rather than the group's name, so renaming a group keeps the
-    rule green and deleting or narrowing one fails it.
+
+def check_action_groups(config, actions):
+    """The `github-actions` entry must group every action the workflows pin, both ways.
+
+    One group keeps the pins in one pull request; `groups` defaults to version updates, so
+    a security update without a group of its own arrives alone. Coverage is the test,
+    rather than a group's name or an owner the check knows in advance, so renaming a group
+    keeps the rule green and deleting, narrowing or excluding a pin fails it. An owner
+    nobody has grouped is held to the same rule: a new action cannot bring back one pull
+    request for each action.
     """
     if not actions:
         return
@@ -260,26 +367,31 @@ def check_codeql_groups(config, actions):
         return
 
     for applies in ("version-updates", "security-updates"):
-        if any(
-            isinstance(rules, dict)
-            and rules.get("applies-to", "version-updates") == applies
-            and all(grouped(rules, action) for action in actions)
-            for rules in groups.values()
-        ):
+        uncovered = [
+            action
+            for action in actions
+            if not any(
+                isinstance(rules, dict)
+                and rules.get("applies-to", "version-updates") == applies
+                and grouped(rules, action)
+                for rules in groups.values()
+            )
+        ]
+        if not uncovered:
             continue
-        listed = ", ".join(actions)
+        listed = ", ".join(uncovered)
+        harm = harm_for(uncovered)
         if applies == "security-updates":
             fail(
-                f"no group applies to security updates and covers {listed}; `groups` "
-                "defaults to version updates, so a security update would arrive as its "
-                "own pull request and split the pair Tools/check-runtimes.py refuses; "
-                "add a group with `applies-to: security-updates` and the same patterns"
+                f"no group applies to security updates and covers {listed}; "
+                "`groups` defaults to version updates, so a security update would "
+                f"{harm}; add a group with `applies-to: security-updates` and the "
+                "same patterns"
             )
         else:
             fail(
-                f"no group covers {listed}, so a Dependabot update can move one CodeQL "
-                "pin and leave the pair on two commits, which Tools/check-runtimes.py "
-                "fails; add a group whose patterns match both actions"
+                f"no group covers {listed}, so a Dependabot update would {harm}; "
+                "add a group whose patterns match them"
             )
 
 
@@ -299,8 +411,9 @@ def pinned_workflows():
     )
 
 
-def check_config(config, pinned, actions=()):
-    """Assert the top-level keys, every update entry, and the pin coverage of `pinned`.
+def check_config(config, pinned, actions=(), lockfiles=()):
+    """Assert the top-level keys, every entry, the group coverage of `actions`, and that
+    every lockfile in `lockfiles` is a directory an npm entry names.
 
     Returns the `updates` list so the caller can report what it found.
     """
@@ -329,7 +442,8 @@ def check_config(config, pinned, actions=()):
             + ", but no github-actions entry with directory '/' exists, "
             "so those actions would never be updated"
         )
-    check_codeql_groups(config, actions)
+    check_action_groups(config, actions)
+    check_lockfile_coverage(config, lockfiles)
     return updates
 
 
@@ -354,7 +468,9 @@ def main():
         return f"{CONFIG.relative_to(ROOT)} must be a mapping at the top level"
     unrecognized(CONFIG.relative_to(ROOT), config, TOP_LEVEL)
 
-    updates = check_config(config, pinned_workflows(), codeql_actions())
+    updates = check_config(
+        config, pinned_workflows(), grouped_actions(), lockfile_directories()
+    )
 
     if problems:
         for message in problems:

@@ -107,11 +107,16 @@ stdlib-only. It checks the keys Dependabot needs and reports unrecognized ones a
 rather than failures (GitHub keeps adding keys), and it exists because GitHub reads
 `dependabot.yml` only from the default branch and says nothing when the file is malformed,
 so a typo would silently stop the action updates. It also holds the `github-actions` entry
-to grouping both `github/codeql-action` pins: one group for version updates and one for
-security updates, because `groups` defaults to the first. The actions are read from the
-workflows, so a third CodeQL step joins the rule by itself, and coverage is what is
-checked — deleting a group, renaming one, narrowing its patterns or excluding one of the
-two fails rather than splitting the next bump.
+to grouping every action the workflows pin, whatever its owner, with one group for version
+updates and one for security updates, because `groups` defaults to the first. The actions
+are read from the workflows, so a third CodeQL step or a step under a new owner joins the
+rule by itself, and coverage is what is checked — deleting a group, renaming one, narrowing
+its patterns, excluding an action, naming an `update-types` value Dependabot does not know
+or setting one on a security group fails rather than splitting the next bump or letting a
+major back in. The npm entry is checked against the tree the same way: every
+`package-lock.json` must sit under a directory the entry names, because Dependabot reads
+only the lockfiles of the directories it is given, so one outside them would never get an
+update.
 
 `Tools/run-tests.py` runs every `Tools/test_*.py` and `Tools/check-*.py` by discovery, so
 `ci.yml` names the runner and not the suite; a file that cannot run there is named in its
@@ -1287,7 +1292,10 @@ request that moves the SHA and its comment together: take those, rather than edi
 a pin by hand or pointing it back at a tag, so an already cut tag keeps running the
 code it was tested with. Both `github/codeql-action` pins arrive in one pull request,
 for a version update and for a security update alike, because the two actions ship
-together and `Tools/check-runtimes.py` fails a pair left on two commits.
+together and `Tools/check-runtimes.py` fails a pair left on two commits. The rest of
+`actions/` arrives in one pull request the same way, so four updates in a week are one
+review, and a breaking major is left out of that group to arrive on its own, where a job
+it breaks does not hold the rest back. A security update is never filtered by its size.
 
 Those two linters are the exception: they are release tarballs rather than actions, and
 Dependabot's `github-actions` updater only rewrites `owner/repo@ref` action references, so

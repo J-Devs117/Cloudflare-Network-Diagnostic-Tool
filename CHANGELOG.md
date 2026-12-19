@@ -67,6 +67,21 @@ offline, with the per-pin verdicts passing in the split case.
   a renamed group stays green while a deleted one, a mistyped `patterns`, a narrowed
   pattern or an `exclude-patterns` entry that drops a pin fails before the bump lands.
   `Tools/test_check_dependabot.py` pins each rule both ways.
+- `.github/dependabot.yml` groups the rest of `actions/` as well, and
+  `Tools/check-dependabot.py` holds every action the workflows pin to the same rule: one
+  group for version updates and one for security updates, covering each pin whichever
+  owner it has. Four updates in a week are one pull request and one review, and a deleted,
+  renamed or narrowed group fails the check instead of handing back one pull request per
+  action — as does an `update-types` value Dependabot does not know, which would drop the
+  filter. The version group takes minor and patch only, so a breaking major arrives on its
+  own rather than holding the rest back, while the security group takes every version,
+  since a fix is not held back by its size — and a filter on a security group fails the
+  check, so that promise is held rather than stated. The actions are read from the
+  workflows, so a step under a new owner joins the rule by being written, and the check
+  names each pin it left out. The npm entry is held to the lockfiles that exist: every
+  `package-lock.json` must sit under a directory the entry names, since Dependabot reads
+  only the lockfiles of the directories it is given and a workspace outside them would
+  never get an update.
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
   `infra/main-health-dispatch/` last started it with `workflow_dispatch`, and files one
   issue when that is older than three hours, rather than leaving the fault in the Worker's
