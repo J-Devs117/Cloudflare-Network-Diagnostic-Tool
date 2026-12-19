@@ -8,10 +8,9 @@ name: Dispatch stale audits
 # does not belong in that check; the write lives here instead, on a dispatch someone asks
 # for. Nothing runs this on its own: a schedule would make the watchdog act on the audits it
 # watches, and a push would let an ordinary merge dispatch without anyone asking. It starts
-# the other schedules too: a red line from `macos.yml`, `security-scan.yml` or `codeql.yml`
-# used to end at the Actions tab, so `--dispatch-stale` now starts that workflow when its own
-# cron has stopped delivering runs — or has never delivered one by the first slot its
-# recorded start allows plus the bound — and the file carries a `workflow_dispatch`.
+# other workflows that support `workflow_dispatch` too. CodeQL is judged by the last
+# successful scan on the selected ref. For other schedules, the newest cron run is
+# judged regardless of its conclusion.
 on:
   workflow_dispatch:
     # The bound the script applies, passed straight through, because a press with no value

@@ -54,5 +54,5 @@ and no data upload path.
 
 ## Reporting a concern
 
-Use [GitHub private vulnerability reporting](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0/security/advisories/new)
+Use [GitHub private vulnerability reporting](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/security/advisories/new)
 as described in [SECURITY.md](../SECURITY.md).

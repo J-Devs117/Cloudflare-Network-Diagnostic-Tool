@@ -125,7 +125,7 @@ These checks come from the GitHub App, not from a workflow file, so the next com
 **With one command** (verified against this repository; needs `curl` and `python3`). Pass the commit to judge — a SHA, or a branch whose newest commit was pushed after the disconnect — and a commit pushed before it, whose count of checks that are not Workers Builds is what the judged commit must still reach:
 
 ```bash
-REPO=hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0
+REPO=hyrated117/Cloudflare-Network-Diagnostic-Tool
 AFTER=${1:?pass a commit SHA or branch pushed after you disconnected}
 BEFORE=${2:?pass a commit SHA or branch pushed before you disconnected}
 dir=$(mktemp -d) || exit 1
@@ -1738,7 +1738,7 @@ long after its push. Read once more after 19:00Z before calling this proof close
 [//]: # "fb-suggestion: eyJpZCI6ImItMGZuMmtnOCIsImtpbmQiOiJpZCIsImhhc2giOiIwMXE4ZDYwIn0"
 [//]: # "fb-suggestion: eyJpZCI6ImItMGNtbHJ4eiIsImtpbmQiOiJpZCIsImhhc2giOiIwbnUzMzl0In0"
 [//]: # "fb-suggestion: eyJpZCI6ImItMWs1cXJ2OCIsImtpbmQiOiJpZCIsImhhc2giOiIxZ2VvNjVjIn0"
-[//]: # "fb-suggestion: eyJpZCI6ImItMDdvdWRoOSIsImtpbmQiOiJpZCIsImhhc2giOiIxZWlrMWRpIn0"
+[//]: # "fb-suggestion: eyJpZCI6ImItMDdvdWRoOSIsImtpbmQiOiJpZCIsImhhc2giOiIwc20xeHo2In0"
 [//]: # "fb-suggestion: eyJpZCI6ImItMGlhMmcyYSIsImtpbmQiOiJpZCIsImhhc2giOiIwdWFkYXVqIn0"
 [//]: # "fb-suggestion: eyJpZCI6ImItMXRhbDQ3bSIsImtpbmQiOiJpZCIsImhhc2giOiIxNGh2eG5hIn0"
 [//]: # "fb-suggestion: eyJpZCI6ImItMThnc3lxOCIsImtpbmQiOiJpZCIsImhhc2giOiIxMzN1eXV4In0"

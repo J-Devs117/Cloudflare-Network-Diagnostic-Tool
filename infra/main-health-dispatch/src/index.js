@@ -11,14 +11,18 @@
 // and the throw is the line `wrangler tail` shows.
 //
 // The token is a fine-grained personal access token with `Actions: write` on the one
-// repository, read from the one secret `dispatch` reads from `env`. Nothing here writes
-// to the repository itself.
+// repository. The heartbeat secret is a random value shared with the workflow's
+// `WORKER_HEARTBEAT_SECRET` Actions secret; it signs each dispatch so the dispatcher watch
+// can verify that a marked run came from this Worker. `dispatch` reads both secrets from
+// `env`. Nothing here writes to the repository itself.
 
 const OWNER = "hyrated117";
 const REPO = "Cloudflare-Network-Diagnostic-Tool";
 const WORKFLOW = "main-health-audit.yml";
 const REF = "main";
 const DISPATCH_URL = `https://api.github.com/repos/${OWNER}/${REPO}/actions/workflows/${WORKFLOW}/dispatches`;
+const PROOF_VERSION = "v1";
+const PROOF_SCOPE = `main-health-dispatch:${OWNER}/${REPO}:${WORKFLOW}:${REF}`;
 
 export default {
   async scheduled(controller, env) {
@@ -43,6 +47,14 @@ async function dispatch(env, at) {
       "GITHUB_DISPATCH_TOKEN is not set: add it with `npx wrangler secret put GITHUB_DISPATCH_TOKEN`"
     );
   }
+  const heartbeat = env.WORKER_HEARTBEAT_SECRET;
+  if (!heartbeat) {
+    throw new Error(
+      "WORKER_HEARTBEAT_SECRET is not set: add it with `npx wrangler secret put WORKER_HEARTBEAT_SECRET`"
+    );
+  }
+  const issued = Math.floor(Date.now() / 1000);
+  const proof = await signProof(heartbeat, `${PROOF_SCOPE}:${issued}`, issued);
   const response = await fetch(DISPATCH_URL, {
     method: "POST",
     headers: {
@@ -52,14 +64,35 @@ async function dispatch(env, at) {
       "user-agent": "main-health-dispatch",
       "x-github-api-version": "2022-11-28",
     },
-    body: JSON.stringify({ ref: REF }),
+    body: JSON.stringify({
+      ref: REF,
+      inputs: { dispatched_by: "main-health-dispatch", worker_proof: proof },
+    }),
   });
   if (response.status === 204) {
-    console.log(`dispatched ${WORKFLOW} on ${REF} at ${at.toISOString()}`);
+    console.log(
+      `dispatched ${OWNER}/${REPO} ${WORKFLOW} on ${REF} at ${at.toISOString()}`
+    );
     return;
   }
   const text = (await response.text()).slice(0, 300);
   throw new Error(
-    `could not dispatch ${WORKFLOW} on ${REF}: GitHub answered ${response.status}${text ? `: ${text}` : ""}`
+    `could not dispatch ${OWNER}/${REPO} ${WORKFLOW} on ${REF}: GitHub answered ${response.status}${text ? `: ${text}` : ""}`
   );
+}
+
+async function signProof(secret, message, issued) {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(message));
+  const hex = Array.from(new Uint8Array(signature), (byte) =>
+    byte.toString(16).padStart(2, "0")
+  ).join("");
+  return `${PROOF_VERSION}.${issued}.${hex}`;
 }

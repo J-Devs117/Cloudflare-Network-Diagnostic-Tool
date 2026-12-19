@@ -10,13 +10,16 @@
 # every `Tools/run-tests.py` run.
 #
 #     sh Tools/dispatcher-issue.sh --log PATH --run-url URL --drill BOOL \
-#         --body PATH --comment PATH --cleanup PATH
+#         --job-status STATUS --body PATH --comment PATH --cleanup PATH
 #
 # `--drill` is the `simulate_dispatcher` input: `true` on the run that asked for that drill,
 # and `false` — or empty, which is what an input renders to on a schedule and on a push — on
 # every other. It is required, so no branch has to pick one, and a value that is none of the
 # three is refused rather than read as off: reading it as off would file a drilled run's
 # issue as a real fault.
+#
+# `--job-status` is `${{ job.status }}`. A failed audit may still file a stopped timer, but
+# it never closes the dispatcher issue or a drill issue: only a passing run clears one.
 #
 # The three paths are written on every run and used by the branch the plan names, so a file
 # left by an earlier step cannot be filed: `--body` is the issue body, `--comment` the
@@ -27,13 +30,12 @@
 # from `Tools/check-dispatcher.py`:
 #
 #     action: file    file or refresh the issue from `--body`: a dispatch is past the bound
-#     action: close   close the issue with `--comment`: two dispatches are inside the bound,
-#                     which is a timer asking every fifteen minutes rather than one press
-#     action: keep    close nothing. One dispatch inside the bound is not a clear, because a
-#                     press or a drill leaves exactly one; an answer that could not be read
-#                     is not a clear either, and a step that never ran leaves no state at
-#                     all. Either way the issue stays open for a run that can judge the
-#                     timer
+#     action: close   close the issue with `--comment`: a signed Worker dispatch is inside
+#                     the bound and the audit passed, so the timer is running again
+#     action: keep    close nothing. A failed audit never clears one, an answer that could
+#                     not be read is not a clear either, and a step that never ran leaves no
+#                     state at all. Either way the issue stays open for a run that can judge
+#                     the timer
 #     title: real     the issue a finding is filed in
 #     title: drill    the drill's own issue, so canned text never replaces a real finding
 #     cleanup: yes    also close an issue a drill left behind; `no` on the drill's own run
@@ -47,6 +49,7 @@ set -u
 log=''
 run_url=''
 drill=''
+job_status=''
 body_out=''
 comment_out=''
 cleanup_out=''
@@ -74,6 +77,9 @@ while [ "$#" -gt 0 ]; do
             drill=$option_value
             drill_given=true
             ;;
+        --job-status)
+            job_status=$option_value
+            ;;
         --body)
             body_out=$option_value
             ;;
@@ -95,6 +101,7 @@ done
 # would be the real one: a workflow that stopped passing the input would file a drill's
 # canned text over a real finding.
 [ -n "$drill_given" ] || usage
+[ -n "$job_status" ] || usage
 [ -n "$body_out" ] || usage
 [ -n "$comment_out" ] || usage
 [ -n "$cleanup_out" ] || usage
@@ -103,6 +110,13 @@ case $drill in
     true | false | '') ;;
     *)
         printf '%s: --drill takes true, false or an empty value, not %s\n' "${0##*/}" "$drill" >&2
+        exit 2
+        ;;
+esac
+case $job_status in
+    success | failure | cancelled) ;;
+    *)
+        printf '%s: --job-status takes success, failure or cancelled, not %s\n' "${0##*/}" "$job_status" >&2
         exit 2
         ;;
 esac
@@ -143,11 +157,17 @@ if [ -n "$stalled" ]; then
         printf 'The main health audit on run %s found that the Cloudflare Worker in `infra/main-health-dispatch/` has stopped starting this workflow inside the bound it gives it. The timer lives outside this repository, so the record of why it stopped is in that Worker, not here.\n\n' "$run_url"
         printf '%s\n\n' "$list"
         # shellcheck disable=SC2016 # prose again: `main` here is the branch, not a command
-        printf '`infra/main-health-dispatch/README.md` names the token, the two ways to set it, and the logs a failed cron writes. Before you write the secret, check the failing log line in Workers Logs to confirm the binding the live Worker reads, especially after a rename or rollback. This workflow keeps its own cron as the fallback, so `main` is still judged: what stopped is the quarter-hour timer. A hand dispatch of this workflow creates the same event, so this line can also be a press that arrived long before the timer did. A press alone closes nothing, because a clear needs two dispatches inside the bound. A later run that finds the timer starting this workflow again closes this issue.\n'
+        # shellcheck disable=SC2016 # prose again: `main` here is the branch, not a command
+        printf '`infra/main-health-dispatch/README.md` names the token, the two ways to set it, and the logs a failed cron writes. Before you write the secret, check the failing log line in Workers Logs to confirm the binding the live Worker reads, especially after a rename or rollback. This workflow keeps its own cron as the fallback, so `main` is still judged: what stopped is the quarter-hour timer. Only runs the Worker signed with its dispatch proof count here, so a hand dispatch of this workflow cannot clear this issue, and a single signed dispatch inside the bound is a clear. A later run that finds the timer starting this workflow again closes this issue.\n'
     } > "$body_out"
 elif [ "$state" = 'complete' ]; then
-    action=close
-    printf 'The main health audit on run %s found two dispatches inside the bound, so the timer is starting this workflow again. One press of Run workflow leaves one run, and a timer asking every fifteen minutes leaves more. Another stop files a new issue.\n' "$run_url" > "$comment_out"
+    if [ "$job_status" = 'success' ]; then
+        action=close
+        printf 'The main health audit on run %s found a signed Worker dispatch inside the bound, so the timer is starting this workflow again. A hand dispatch leaves no valid signature and counts as nothing. Another stop files a new issue.\n' "$run_url" > "$comment_out"
+    else
+        action=keep
+        notice='the audit itself did not pass, so this run does not clear the dispatcher issue: a failed run may report a stopped timer, but only a passing run closes one'
+    fi
 else
     action=keep
     # An answer that could not be read is not a clear, and a step that never ran leaves no
@@ -162,10 +182,13 @@ fi
 if [ "$drill" = true ]; then
     title=drill
     cleanup=no
-else
+elif [ "$job_status" = 'success' ]; then
     title=real
     cleanup=yes
     printf "A drill's issue is closed by the next run that is not a drill: the main health audit on run %s judged the timer for real, and the drill that filed this staged a finding rather than reading one. No dispatch was read by that drill.\n" "$run_url" > "$cleanup_out"
+else
+    title=real
+    cleanup=no
 fi
 
 printf 'action: %s\n' "$action"
