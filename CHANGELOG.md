@@ -14,6 +14,11 @@ entries have been removed. The first version in this repository is `1.0.0`.
 ## [Unreleased]
 
 ### Security
+- `github/codeql-action/init` and `github/codeql-action/analyze` move from v4.39.5 to
+  v4.39.7, so both steps stay on one commit. v4.39.7 carries the fix for
+  GHSA-r4rr-x8p7-qv2x, where registry and external repository tokens could leak through
+  later job steps, debug artifacts or the Actions cache. It also raises the default
+  CodeQL CLI bundle to 2.27.7 for GHSA-xxjw-29hm-5vc9.
 - Node's `CNDT_DEBUG` diagnostic now escapes remote text to one ASCII line and caps it
   at 1024 characters, matching Python. Python keeps at most one fallback diagnostic
   worker when `select` cannot check stderr, so a full pipe cannot add one thread per
