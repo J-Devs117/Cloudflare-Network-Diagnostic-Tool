@@ -11357,7 +11357,7 @@ class DispatcherIssueRule(unittest.TestCase):
     def test_a_checker_without_the_heartbeat_secret_fails(self):
         checker = self.repo(check_workflows.DISPATCHER_CHECKER).replace(
             check_workflows.DISPATCHER_CHECKER_SECRET,
-            'HEARTBEAT_SECRET_ENV = "OTHER_SECRET"',
+            'HEARTBEAT_ENV_NAME = "OTHER_SECRET"',
         )
         problems = self.failures(self.shipped(), checker=checker)
         self.assertEqual(len(problems), 1, problems)

@@ -323,38 +323,41 @@ class WorkerSignerTest(unittest.TestCase):
 
     def worker_inputs(self, secret=SECRET):
         """Run the Worker's `scheduled` with a fake fetch and return its dispatch inputs."""
-        script = (
-            'import { webcrypto } from "node:crypto";\n'
-            "if (!globalThis.crypto || !globalThis.crypto.subtle) {\n"
-            "  globalThis.crypto = webcrypto;\n"
-            "}\n"
-            "const worker = (await import(__WORKER__)).default;\n"
-            "let captured = null;\n"
-            "globalThis.fetch = async (url, options) => {\n"
-            "  captured = JSON.parse(options.body);\n"
-            "  return { status: 204 };\n"
-            "};\n"
-            "const log = console.log;\n"
-            "console.log = () => {};\n"
-            "await worker.scheduled({ scheduledTime: 0 }, {\n"
-            '  GITHUB_DISPATCH_TOKEN: "test-token",\n'
-            "  WORKER_HEARTBEAT_SECRET: __HEARTBEAT__,\n"
-            "});\n"
-            "console.log = log;\n"
-            "process.stdout.write(JSON.stringify(captured.inputs));\n"
-        )
-        script = script.replace(
-            "__WORKER__", json.dumps(WORKER_CODE.as_uri())
-        ).replace("__HEARTBEAT__", json.dumps(secret))
-        node = shutil.which("node")
-        completed = subprocess.run(
-            [node, "--input-type=module", "--eval", script],
-            cwd=str(HERE.parent),
-            capture_output=True,
-            encoding="utf-8",
-            text=True,
-            timeout=60,
-        )
+        with tempfile.TemporaryDirectory() as folder:
+            worker = Path(folder) / "index.mjs"
+            worker.write_text(WORKER_CODE.read_text(encoding="utf-8"), encoding="utf-8")
+            script = (
+                'import { webcrypto } from "node:crypto";\n'
+                "if (!globalThis.crypto || !globalThis.crypto.subtle) {\n"
+                "  globalThis.crypto = webcrypto;\n"
+                "}\n"
+                "const worker = (await import(__WORKER__)).default;\n"
+                "let captured = null;\n"
+                "globalThis.fetch = async (url, options) => {\n"
+                "  captured = JSON.parse(options.body);\n"
+                "  return { status: 204 };\n"
+                "};\n"
+                "const log = console.log;\n"
+                "console.log = () => {};\n"
+                "await worker.scheduled({ scheduledTime: 0 }, {\n"
+                '  GITHUB_DISPATCH_TOKEN: "test-token",\n'
+                "  WORKER_HEARTBEAT_SECRET: __HEARTBEAT__,\n"
+                "});\n"
+                "console.log = log;\n"
+                "process.stdout.write(JSON.stringify(captured.inputs));\n"
+            )
+            script = script.replace(
+                "__WORKER__", json.dumps(worker.as_uri())
+            ).replace("__HEARTBEAT__", json.dumps(secret))
+            node = shutil.which("node")
+            completed = subprocess.run(
+                [node, "--input-type=module", "--eval", script],
+                cwd=str(HERE.parent),
+                capture_output=True,
+                encoding="utf-8",
+                text=True,
+                timeout=60,
+            )
         self.assertEqual(completed.returncode, 0, completed.stderr)
         return json.loads(completed.stdout)
 

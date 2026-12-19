@@ -101,7 +101,7 @@ PROOF_SCOPE = f"main-health-dispatch:{DEFAULT_REPO}:{WORKFLOW}:{BRANCH}"
 # public proof be replayed hours later.
 PROOF_SKEW_SECONDS = 300
 # The Actions secret that carries the shared signing key into this checker.
-HEARTBEAT_SECRET_ENV = "WORKER_HEARTBEAT_SECRET"
+HEARTBEAT_ENV_NAME = "WORKER_HEARTBEAT_SECRET"
 # The shape GitHub writes both timestamps in.
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
 # The Worker's own code, which is where the secret's name is read: the stalled line tells a
@@ -194,7 +194,7 @@ def proof_cause(run, secret):
     if parsed is None:
         return None
     if not isinstance(secret, str) or not secret:
-        return f"missing secret: {HEARTBEAT_SECRET_ENV} is not set in this step"
+        return f"missing secret: {HEARTBEAT_ENV_NAME} is not set in this step"
     issued, signature = parsed
     message = f"{PROOF_SCOPE}:{issued}"
     expected = hmac.new(
@@ -203,7 +203,7 @@ def proof_cause(run, secret):
     if not hmac.compare_digest(expected, signature):
         return (
             "wrong signature: the proof does not match "
-            f"{HEARTBEAT_SECRET_ENV}"
+            f"{HEARTBEAT_ENV_NAME}"
         )
     created = started_of(run)
     if created is not None:
@@ -336,10 +336,10 @@ def verdict(runs, now, bound_hours, binding=FROM_CODE, secret=""):
                     f"no {EVENT} run of {WORKFLOW} on {BRANCH} carries a valid signed "
                     f"Worker heartbeat: the oldest signed dispatch that does not verify "
                     f"began at {at}, more than the {bound_hours:g}h bound. The Worker is "
-                    f"signing with `{HEARTBEAT_SECRET_ENV}`, but the value does not match "
+                    f"signing with `{HEARTBEAT_ENV_NAME}`, but the value does not match "
                     "this repository's Actions secret, or the secret is missing. Set "
-                    f"`{HEARTBEAT_SECRET_ENV}` to one random value in both the Worker "
-                    f"(`npx wrangler secret put {HEARTBEAT_SECRET_ENV}`) and Settings -> "
+                    f"`{HEARTBEAT_ENV_NAME}` to one random value in both the Worker "
+                    f"(`npx wrangler secret put {HEARTBEAT_ENV_NAME}`) and Settings -> "
                     "Secrets and variables -> Actions, then wait for the next dispatch. "
                     f"Hand dispatches cannot provide a valid signature, so they do not "
                     f"clear this finding.{suffix}"
@@ -352,7 +352,7 @@ def verdict(runs, now, bound_hours, binding=FROM_CODE, secret=""):
                 f"no {EVENT} run of {WORKFLOW} on {BRANCH} carries a valid signed Worker "
                 f"heartbeat yet, and an unverified dispatch began at {at} inside "
                 f"the {bound_hours:g}h bound: it could be an older Worker, a hand "
-                f"dispatch, or a run whose `{HEARTBEAT_SECRET_ENV}` signature does not "
+                f"dispatch, or a run whose `{HEARTBEAT_ENV_NAME}` signature does not "
                 f"verify, so this run does not report a stop yet.{suffix} Signed dispatches that "
                 f"do not verify report a stop once they are more than {bound_hours:g}h "
                 "old. Deploy the Worker with the shared heartbeat secret so a signed run "
@@ -395,7 +395,7 @@ def verdict(runs, now, bound_hours, binding=FROM_CODE, secret=""):
             "Workers & Pages, that Worker, then Logs. Read the failing error line and "
             "confirm the binding the live Worker reads before you write a secret, "
             "especially after a rename or rollback; "
-            f"{setting}. The Worker must also share `{HEARTBEAT_SECRET_ENV}` with this "
+            f"{setting}. The Worker must also share `{HEARTBEAT_ENV_NAME}` with this "
             "repository's Actions secret, or no dispatch can verify as signed. "
             "The audit's own cron still judges main, so nothing here is unjudged; the "
             "quarter-hour timer is what stopped. Hand dispatches carry no valid heartbeat "
@@ -432,10 +432,10 @@ def report(repo, token, now=None, bound_hours=MAX_AGE_HOURS, reader=read, secret
     lines = []
     if not secret:
         warning = (
-            f"{HEARTBEAT_SECRET_ENV} is not set in this step, so no dispatch can verify "
+            f"{HEARTBEAT_ENV_NAME} is not set in this step, so no dispatch can verify "
             "as signed. Set the repository Actions secret "
-            f"{HEARTBEAT_SECRET_ENV} to the same value as the Worker's "
-            f"{HEARTBEAT_SECRET_ENV} secret (infra/main-health-dispatch/README.md)."
+            f"{HEARTBEAT_ENV_NAME} to the same value as the Worker's "
+            f"{HEARTBEAT_ENV_NAME} secret (infra/main-health-dispatch/README.md)."
         )
         print(f"::warning::{warning}")
         lines.append(f"- warning: {warning}")
@@ -487,7 +487,7 @@ def main(arguments=None, reader=read, now=None, secret=None):
     )
     options = parser.parse_args(arguments)
     if secret is None:
-        secret = os.environ.get(HEARTBEAT_SECRET_ENV) or ""
+        secret = os.environ.get(HEARTBEAT_ENV_NAME) or ""
     return report(
         options.repo,
         os.environ.get("GITHUB_TOKEN") or None,
