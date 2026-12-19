@@ -145,9 +145,13 @@ settings hold it, and both must stay:
   `npx wrangler deploy`.
 - The Worker's settings show `observability.enabled: true` and `logpush: false`.
 
-Each run writes a `scheduled` row with the cron and its outcome. A good one writes no error
-row and follows it with the line
-`dispatched hyrated117/Cloudflare-Network-Diagnostic-Tool main-health-audit.yml on main at …`.
+Each run writes a `scheduled` row with the cron and its outcome. A successful run follows
+it with this line and writes no error row:
+
+```text
+dispatched hyrated117/Cloudflare-Network-Diagnostic-Tool main-health-audit.yml on main at …
+```
+
 A failed token check shows `outcome: exception` with `GITHUB_DISPATCH_TOKEN is not set`.
 A failed heartbeat check shows `outcome: exception` with a line naming
 `WORKER_HEARTBEAT_SECRET`.

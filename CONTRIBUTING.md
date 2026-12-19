@@ -322,22 +322,27 @@ way — a second issue filed, or nothing closed. The rule pins that lookup whole
 `gh issue list` must be that exact `--limit 1000` command, so a comment cannot stand in for
 it, a command wrapped over two lines is not it, and a second lookup beside it fails rather
 than borrowing its arguments, and a line that drops the author is not it either. Every
-step that closes an issue also leaves it open when a newer run has reported on it: it reads
-the newest run id the issue names, since a run id only grows, and closes only when that run
-is not newer than itself, so a pass that finishes after a newer revision reported a failure
-cannot take that report away. `BODY_WRITER`, `ISSUE_LAST_RUN`, `ISSUE_RUN_ID` and
-`ISSUE_NEWER_REPORT` pin the reads, the id it compares against and the guard, and all five
-`SCHEDULED_AUDITS` entries declare them with `newest`, so an audit added without them
-fails `Validate`. The four body-writing audits read the writer from the opening sentence
-of the issue body (`BODY_WRITER`), which names the run that wrote it; they do not read
-comments, so a participant cannot veto an update or a close. Main-health's pass closer reads
-under `$body`, and its three steps that compose a body of their own read under
-`issue_body`, so the read never overwrites the body they file. The key audit reports later
-failures as bot-authored comments, so its closer reads only comments authored by
-`github-actions[bot]` or `app/github-actions`; reading every comment would let a participant
-veto a close by quoting
-a higher run id. The
-reporter also names `GH_REPO: ${{ github.repository }}` in
+step that closes an issue also leaves it open when a newer run has written on it: it reads
+the newest run id the issue's body and the comments `github-actions[bot]` wrote, since a
+run id only grows, and closes only when that run is not newer than itself, so a pass that
+finishes after a newer revision reported a failure cannot take that report away. Only the
+bot's comments count: the issue lookup checks the issue author, but a participant can
+comment on that issue, and the shared guard reads comments only through a paged
+`--jq` filter that selects that login. Run ids longer than 18 digits are ignored, so an
+oversized number in a link cannot become the newest report. Every issue edit or close
+calls `Tools/issue-newest.py` through the pinned shape in `Tools/check-workflows.py`,
+with this run's id and the issue's `--source`: the helper compares ids as numbers and
+writes only when this run is newest, and a direct `gh issue edit` or `gh issue close`
+fails `Validate`. All five `SCHEDULED_AUDITS` entries declare `newest`, so an audit
+added without the guard fails `Validate`, and `Tools/test_issue_newest.py` tests the
+helper directly. The rule holds every step whose script can edit or close an issue,
+`main-health-audit.yml`'s four included: its pass closer and the other three steps call
+the helper, which reads the issue itself and leaves the composed body alone. The
+reporter also names
+`main-health-audit.yml`'s four included: its pass closer reads `$body` and `$comments`,
+and the three steps that compose a body of their own read it through `issue_body` and
+`issue_comments`, so the read never overwrites the body they file. The reporter also names
+`GH_REPO: ${{ github.repository }}` in
 its own env: a failed checkout leaves `gh` no `origin` to infer the repository from, and that
 reporter is the step such a run reaches, so without it the body is written and nothing is
 filed. That report step must survive a failure ahead of the audit too: a checkout or

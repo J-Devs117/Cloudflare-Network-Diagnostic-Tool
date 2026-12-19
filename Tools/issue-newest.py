@@ -10,9 +10,10 @@ the issue number, the repository and the source to read:
 - ``body-comments`` reads the whole body and every paged comment written by
   ``github-actions[bot]``. A comment from another account cannot affect the result.
 
-When a newer run is named, the script prints a notice and exits 0 without writing. When
-this run is newest, it runs ``gh issue edit`` or ``gh issue close`` with the given body or
-comment. A failed read exits nonzero and writes nothing.
+When a newer run is named, the script prints a notice and exits 0 without writing. Run
+ids longer than 18 digits are ignored, so an oversized link cannot become the newest
+report. When this run is newest, it runs ``gh issue edit`` or ``gh issue close`` with the
+given body or comment. A failed read exits nonzero and writes nothing.
 """
 
 import argparse
@@ -25,6 +26,7 @@ import sys
 BOT_FILTER = '.[] | select(.user.login == "github-actions[bot]") | .body'
 WRITER_ID = re.compile(r"on run https?://[^ ]*actions/runs/([0-9]+)")
 RUN_ID = re.compile(r"actions/runs/([0-9]+)")
+MAX_RUN_ID_DIGITS = 18
 
 
 def gh(args, *, capture=False):
@@ -44,22 +46,33 @@ def gh(args, *, capture=False):
     return result.stdout if capture else ""
 
 
+def run_id_value(raw):
+    """The run id as an int, or None when it is empty past leading zeros or over 18 digits."""
+    digits = raw.lstrip("0")
+    if not digits or len(digits) > MAX_RUN_ID_DIGITS:
+        return None
+    return int(digits)
+
+
 def newest_writer_id(body):
     """The run id in the body's opening line, or None."""
     first = body.splitlines()[0] if body.splitlines() else ""
-    ids = [int(value) for value in WRITER_ID.findall(first)]
+    ids = []
+    for raw in WRITER_ID.findall(first):
+        value = run_id_value(raw)
+        if value is not None:
+            ids.append(value)
     return max(ids) if ids else None
 
 
 def newest_issue_id(body, comments):
     """The newest run id named anywhere in the body or bot-authored comments, or None."""
-    ids = [
-        int(value)
-        for value in RUN_ID.findall(body)
-    ] + [
-        int(value)
-        for value in RUN_ID.findall(comments)
-    ]
+    ids = []
+    for text in (body, comments):
+        for raw in RUN_ID.findall(text):
+            value = run_id_value(raw)
+            if value is not None:
+                ids.append(value)
     return max(ids) if ids else None
 
 

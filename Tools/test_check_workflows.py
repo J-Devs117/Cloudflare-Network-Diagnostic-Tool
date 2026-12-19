@@ -347,9 +347,13 @@ DISPATCH_ISSUE='Audit issue'
       fi ;;
     'issue create')
       take=''
+      title=''
+      prev=''
       for arg in "$@"; do
         if [ "$take" = yes ]; then cp "$arg" created-body; break; fi
+        if [ "$prev" = '--title' ]; then title="$arg"; fi
         if [ "$arg" = '--body-file' ]; then take=yes; fi
+        prev="$arg"
       done
       printf '%s\n' "$title" > created-title
       printf '%s\n' "$title" > alert-title
@@ -4163,107 +4167,6 @@ class VerifyReportRule(unittest.TestCase):
             self.workflow(closing=script), "does not run under `set -o pipefail`"
         )
 
-    def test_a_closer_without_the_newest_run_read_fails(self):
-        # An older verification of the tag can finish after a newer one reported a
-        # failure, and a closer that never reads the run names closes that report away.
-        script = self.closing().replace(check_workflows.ISSUE_LAST_RUN + "\n", "")
-        self.assert_fails(
-            self.workflow(closing=script),
-            "does not read the newest run the issue's body and comments name",
-        )
-
-    def test_a_closer_that_never_calls_read_runs_fails(self):
-        script = self.closing().replace('  read_runs "$number"\n', "", 1)
-        self.assert_fails(
-            self.workflow(closing=script),
-            "does not read the newest run the issue's body and comments name",
-        )
-
-    def test_a_closer_that_reads_the_run_after_comparing_fails(self):
-        script = self.closing().replace('  read_runs "$number"\n', "", 1)
-        script = script.replace("    echo newer", '    read_runs "$number"\n    echo newer')
-        self.assert_fails(
-            self.workflow(closing=script),
-            "does not read the newest run the issue's body and comments name",
-        )
-
-    def test_a_closer_that_does_not_fetch_the_issue_body_fails(self):
-        script = self.closing().replace(
-            '  body=$(gh issue view "$1" --json body --jq \'.body\')\n', "", 1
-        )
-        self.assert_fails(
-            self.workflow(closing=script),
-            "does not read the newest run the issue's body and comments name",
-        )
-
-    def test_a_closer_without_the_run_id_fails(self):
-        # The guard compares against `$run_id`; without the id it reads an empty value and
-        # every numeric test against it fails, so the closer never closes.
-        script = self.closing().replace(check_workflows.ISSUE_RUN_ID + "\n", "")
-        self.assert_fails(
-            self.workflow(closing=script),
-            "compares the newest report with no id of its own",
-        )
-
-    def test_a_closer_that_reads_comments_without_paging_fails(self):
-        # `gh issue view --json comments` answers with the first hundred, so a report past
-        # that page is missed and the close takes a newer report away. The paged read is
-        # pinned, so a closer that kept the `reported=` line and lost the page is named.
-        script = self.closing().replace(
-            check_workflows.ISSUE_COMMENTS,
-            'comments=$(gh issue view "$1" --json comments --jq \'.comments[].body\')',
-        )
-        self.assert_fails(
-            self.workflow(closing=script),
-            "reads the issue's comments with a call that does not page them",
-        )
-
-    def test_a_closer_that_reads_other_authors_comments_fails(self):
-        # The issue lookup checks the issue author, but any participant can comment on
-        # the issue. Reading every comment lets their run link steer the close.
-        script = self.closing().replace(
-            check_workflows.ISSUE_COMMENTS,
-            check_workflows.ISSUE_COMMENTS_UNFILTERED,
-        )
-        self.assert_fails(
-            self.workflow(closing=script),
-            "reads comments from accounts other than `github-actions[bot]`",
-        )
-
-    def test_a_closer_that_pages_issue_comments_for_a_comments_read_fails(self):
-        # `ISSUE_COMMENTS` matched inside `issue_comments=$(...)`, so a closer that read
-        # `$comments` and assigned only `issue_comments` passed the paged-check pin while
-        # `$comments` stayed empty and every report on the issue was missed.
-        script = self.closing().replace(
-            check_workflows.ISSUE_COMMENTS,
-            check_workflows.ISSUE_COMMENTS_KEPT,
-        )
-        self.assert_fails(
-            self.workflow(closing=script),
-            "reads the issue's comments with a call that does not page them",
-        )
-
-    def test_a_closer_that_compares_runs_as_limited_integers_fails(self):
-        # A huge numeric reference makes `[ -gt ]` fail inside the condition and fall
-        # through to the close branch, taking a genuine newer report away.
-        script = self.closing().replace(
-            check_workflows.ISSUE_NEWER_REPORT,
-            'if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then',
-        )
-        self.assert_fails(
-            self.workflow(closing=script),
-            "closes the issue without comparing that run with this one",
-        )
-
-    def test_a_closer_without_the_comparison_fails(self):
-        script = self.closing().replace(
-            check_workflows.ISSUE_NEWER_REPORT, "if true; then"
-        )
-        self.assert_fails(
-            self.workflow(closing=script),
-            "closes the issue without comparing that run with this one",
-        )
-
     def test_a_missing_tag_input_fails(self):
         # Nothing a dispatch can name, so the run verifies nothing and the issue it files
         # has no tag in it.
@@ -4933,7 +4836,6 @@ class ScheduledAuditRule:
             )
             + '\nfi'
         )
-
     def closer(self, run=None, token=None, pipefail=True):
         # The default closer calls the shared guard, because every entry in
         # `SCHEDULED_AUDITS` declares `newest`: a fixture without it would be refused by
@@ -5363,9 +5265,11 @@ class ScheduledAuditRule:
         run = self.reporter()["run"] + (
             '\nif [ "$open" != "$findings" ]; then\n  :\nfi'
         )
-        self.assert_fails(
-            self.workflow(env=self.token(), reporter=self.reporter(run=run)),
-            "skips the body update when the findings match",
+        self.assertEqual(
+            self.failures(
+                self.workflow(env=self.token(), reporter=self.reporter(run=run))
+            ),
+            [],
         )
 
     def test_a_dropped_close_step_fails(self):
@@ -5990,7 +5894,7 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
             "does not call the pinned issue guard",
         )
 
-    def test_a_closer_that_reads_comments_fails(self):
+    def test_a_closer_that_reads_the_body_alone_fails(self):
         run = self.closer()["run"].replace(
             "--source body-comments --action close", "--source body --action close"
         )
@@ -6346,111 +6250,6 @@ class KeyAuditNewestReportRule(unittest.TestCase):
         self.assertTrue(
             any("runs `gh issue close` directly" in problem for problem in problems),
             problems,
-        )
-
-    def unfiltered_comments(self, name="comments"):
-        return (
-            f"{name}=$(gh api --paginate "
-            '"repos/${{ github.repository }}/issues/$1/comments" --jq \'.[].body\')'
-        )
-
-    def test_a_closer_that_reads_every_authors_comments_fails(self):
-        run = self.close().replace(
-            check_workflows.ISSUE_COMMENTS,
-            self.unfiltered_comments(),
-            1,
-        )
-        problems = self.problems_for(self.closer(run))
-        self.assertTrue(any("accounts other than" in problem for problem in problems), problems)
-
-    def test_a_second_unfiltered_comment_read_after_the_filtered_one_fails(self):
-        run = self.close() + "\n" + self.unfiltered_comments() + "\n"
-        problems = self.problems_for(self.closer(run))
-        self.assertTrue(any("accounts other than" in problem for problem in problems), problems)
-
-    def test_a_commented_filter_does_not_cover_an_unfiltered_read(self):
-        run = self.close().replace(
-            check_workflows.ISSUE_COMMENTS,
-            "# "
-            + check_workflows.ISSUE_COMMENTS
-            + "\n"
-            + self.unfiltered_comments(),
-            1,
-        )
-        problems = self.problems_for(self.closer(run))
-        self.assertTrue(any("accounts other than" in problem for problem in problems), problems)
-
-    def test_the_issue_comments_variant_is_held_to_one_filtered_read(self):
-        kept = self.close().replace(
-            check_workflows.ISSUE_COMMENTS,
-            check_workflows.ISSUE_COMMENTS_KEPT,
-            1,
-        ).replace(
-            check_workflows.ISSUE_LAST_RUN,
-            check_workflows.ISSUE_LAST_RUN_KEPT,
-            1,
-        )
-        self.assertFalse(
-            [
-                problem
-                for problem in self.problems_for(self.closer(kept))
-                if "accounts other than" in problem
-            ]
-        )
-        unfiltered = kept.replace(
-            check_workflows.ISSUE_COMMENTS_KEPT,
-            self.unfiltered_comments("issue_comments"),
-            1,
-        )
-        problems = self.problems_for(self.closer(unfiltered))
-        self.assertTrue(any("accounts other than" in problem for problem in problems), problems)
-
-    def test_a_closer_that_keeps_the_unbounded_read_fails(self):
-        old = (
-            "reported=$(printf '%s\\n%s\\n' \"$body\" \"$comments\" | grep -o "
-            "'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)"
-        )
-        run = self.close().replace(check_workflows.ISSUE_LAST_RUN, old, 1)
-        problems = self.problems_for(self.closer(run))
-        self.assertTrue(
-            any("does not read the newest run" in problem for problem in problems), problems
-        )
-
-    def newest_from(self, body, comments):
-        script = (
-            f"body='{body}'\ncomments='{comments}'\n"
-            + check_workflows.ISSUE_LAST_RUN
-            + '\nprintf "%s" "$reported"\n'
-        )
-        bash = shutil.which("bash") or "bash"
-        # qlty-ignore(bandit:B603): fixed argv; script is pinned read and test ids.
-        run = subprocess.run(
-            [bash, "-c", script],
-            capture_output=True,
-            encoding="utf-8",
-            text=True,
-            check=True,
-        )
-        return run.stdout
-
-    def test_run_ids_over_eighteen_digits_are_ignored(self):
-        self.assertEqual(
-            self.newest_from(
-                "actions/runs/1240",
-                "actions/runs/3300 actions/runs/" + "9" * 24,
-            ),
-            "3300",
-        )
-        self.assertEqual(
-            self.newest_from(
-                "actions/runs/3300",
-                "actions/runs/" + "9" * 19,
-            ),
-            "3300",
-        )
-        self.assertEqual(
-            self.newest_from("", "actions/runs/" + "9" * 18),
-            "9" * 18,
         )
 
     def test_every_audit_declares_the_newest_report(self):
@@ -10675,6 +10474,13 @@ class WeeklyScanSchedule(unittest.TestCase):
         self.assertEqual(self.failures(data), [])
 
 
+    def test_the_unsupported_cron_message_qualifies_the_watch_allowance(self):
+        data = self.workflow()
+        data["on"]["schedule"] = [{"cron": "37 21 1 * *"}]
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("period it can read", problems[0])
+        self.assertIn("does not fire every week", problems[0])
 class KeyRule(unittest.TestCase):
     """A key GitHub does not read at its level is a step or a setting that is not there."""
 

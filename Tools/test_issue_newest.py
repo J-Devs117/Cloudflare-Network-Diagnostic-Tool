@@ -194,11 +194,11 @@ class IssueNewestRule(unittest.TestCase):
     def test_large_run_ids_compare_as_numbers(self):
         body = (
             "The audit failed on run "
-            "https://github.com/o/r/actions/runs/100000000000000000000\n"
+            "https://github.com/o/r/actions/runs/100000000000000000\n"
         )
         run = self.compose(
             self.edit_args(
-                run_id="99999999999999999999",
+                run_id="99999999999999999",
                 extra=("--body-file", str(self.body_file)),
             ),
             body=body,
@@ -206,6 +206,27 @@ class IssueNewestRule(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("newer than this run", run.stdout)
         self.assertNotIn("issue edit", self.calls())
+
+    def test_run_ids_longer_than_eighteen_digits_are_ignored(self):
+        body = "The audit failed on run https://github.com/o/r/actions/runs/3300\n"
+        run = self.compose(
+            self.close_args(run_id="3300", extra=("--comment", "fixed")),
+            body=body,
+            comments="actions/runs/" + "9" * 19 + "\n",
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("closed 7", run.stdout)
+
+    def test_an_eighteen_digit_run_id_still_counts(self):
+        body = "The audit failed on run https://github.com/o/r/actions/runs/3300\n"
+        run = self.compose(
+            self.close_args(run_id="3300", extra=("--comment", "fixed")),
+            body=body,
+            comments="actions/runs/" + "9" * 18 + "\n",
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("newer than this run 3300", run.stdout)
+        self.assertNotIn("issue close", self.calls())
 
     def test_body_argument_is_passed_to_edit(self):
         run = self.compose(

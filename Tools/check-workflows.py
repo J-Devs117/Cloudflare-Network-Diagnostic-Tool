@@ -49,16 +49,17 @@ required checks on the tip on every merge to `main` and files an issue for one t
 concluded red, on the merge's push, which arrives whether or not a cron fires.
 
 Weekly scan: `codeql.yml` is the one schedule a check watches by name rather than reading
-from the tree. `Tools/check-audit-runs.py` ages the workflow's newest `schedule` run
-against two slots of its cron plus a day — fifteen days for the shipped Friday cron —
-whatever it concluded: the weekly scan is the only run that re-reads unchanged code against
-CodeQL's current queries, and a red one opens no issue. That watch reads the cron, the
-bound and the start point from the file, so a removed `schedule` no longer goes unsaid — but
-it says so on the next `ci.yml` run, and every other cron it judges is found in the tree, so
-the schedule is held here, where the edit lands: a `codeql.yml` with no `schedule`, or one
-due less often than weekly, fails the pull request. The watch forgives one missed slot, so
-its bound alone would let a fortnightly cron pass; this rule holds the scan to weekly
-anyway, because that is the interval this tree wants between scans of unchanged code.
+from the tree. `Tools/check-audit-runs.py` ages the workflow's newest success of any
+trigger against two slots of its cron plus a day — fifteen days for the shipped Friday
+cron: the weekly scan is the only run that re-reads unchanged code against CodeQL's current
+queries, a dispatch of it is a repair, and a red one opens no issue. That watch reads the
+cron, the bound and the start point from the file, so a removed `schedule` no longer goes
+unsaid — but it says so on the next `ci.yml` run, and every other cron it judges is found in
+the tree, so the schedule is held here, where the edit lands: a `codeql.yml` with no
+`schedule`, or one due less often than weekly, fails the pull request. The watch forgives
+one missed slot, so its bound alone would let a fortnightly cron pass; this rule holds the
+scan to weekly anyway, because that is the interval this tree wants between scans of
+unchanged code.
 
 Timeouts: a job without `timeout-minutes` inherits GitHub's six-hour default, so a hung
 download, trace or upload holds a runner until then. Every job that can set one must
@@ -1618,7 +1619,7 @@ ISSUE_LOOKUP = (
     '--jq ".[] | select(.title == \\"$AUDIT_ISSUE\\" and '
     '(.author.login == \\"app/github-actions\\" or '
     '.author.login == \\"github-actions[bot]\\" or '
-    '.author.login == \\"github-actions\\")) | .number" | head -1)'
+    '.author.login == \\"github-actions\\")) | .number" | sort -n | head -1)'
 )
 # Release tags come from event data, so encode the title before passing it to jq.
 VERIFY_ISSUE_TITLE = """issue_title=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')"""
@@ -1872,25 +1873,11 @@ def executable_command_count(script, command):
     return sum(1 for line in script.splitlines() if runs_command(line, command))
 
 
-SHELL_IF_LINE = re.compile(r"if\b")
-SHELL_FI_LINE = re.compile(r"fi\b")
-SHELL_INLINE_FI = re.compile(r"(?<!\\);[ \t]*fi[ \t]*;?[ \t]*$")
+SHELL_TOKEN = re.compile(r"&&|\|\||[;|&(){}]|[^\s;|&(){}]+")
+SHELL_SEPARATORS = frozenset((";", "&", "&&", "|", "||", "(", ")", "{"))
+SHELL_KEYWORDS = frozenset(("if", "fi", "then", "else", "elif", "do"))
 SHELL_ELSE_LINE = re.compile(r"else\b")
 SHELL_ELIF_LINE = re.compile(r"elif\b")
-
-
-SHELL_COMMENT = re.compile(
-    r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|(^|[ \t;|&()<>])#[^\n]*""",
-    re.MULTILINE,
-)
-
-
-def strip_shell_comments(script):
-    """Remove comments at shell word boundaries, preserving quotes and escapes."""
-    return SHELL_COMMENT.sub(
-        lambda match: match.group(1) if match.group(1) is not None else match.group(),
-        script,
-    )
 
 
 def branch_scope(script, marker):
@@ -1908,21 +1895,25 @@ def branch_scope(script, marker):
     return rest, lines, indent
 
 
-def branch_depth_changes(line):
-    """The shell `if`/`fi` depth changes on `line`, in written order."""
-    masked = next(masked_lines([without_shell_comment(line)], "bash"))
-    changes = []
-    command_start = True
-    for word in SHELL_TOKEN.findall(masked):
-        if word in SHELL_SEPARATORS:
-            command_start = True
-        elif command_start and word in SHELL_KEYWORDS:
-            if word in ("if", "fi"):
-                changes.append(1 if word == "if" else -1)
-            command_start = word != "fi"
-        else:
-            command_start = False
-    return changes
+def branch_depth_changes(lines):
+    """Yield each line's shell `if`/`fi` depth changes, masking the stream first.
+
+    Masking one line at a time loses the quote and here-document state that a literal
+    `fi` on a later line depends on, so a multiline diagnostic would be read as shell.
+    """
+    for masked in masked_lines(lines, "bash"):
+        changes = []
+        command_start = True
+        for word in SHELL_TOKEN.findall(masked):
+            if word in SHELL_SEPARATORS:
+                command_start = True
+            elif command_start and word in SHELL_KEYWORDS:
+                if word in ("if", "fi"):
+                    changes.append(1 if word == "if" else -1)
+                command_start = word != "fi"
+            else:
+                command_start = False
+        yield changes
 
 
 def branch_keyword(line, indent):
@@ -1950,14 +1941,14 @@ def branch_tail(script, marker):
     depth = 0
     tail_at = None
     offset = 0
-    for line in lines:
+    for line, masked, changes in zip(lines, masked_lines(lines, "bash"), branch_depth_changes(lines)):
         if (
             depth == 1
             and tail_at is None
-            and branch_keyword(line, indent) in ("else", "elif")
+            and branch_keyword(masked, indent) in ("else", "elif")
         ):
             tail_at = offset
-        for change in branch_depth_changes(line):
+        for change in changes:
             depth += change
             if depth == 0:
                 return rest[tail_at:offset] if tail_at is not None else None
@@ -1974,10 +1965,10 @@ def branch_final_else(script, marker):
     depth = 0
     else_at = None
     offset = 0
-    for line in lines:
-        if depth == 1 and branch_keyword(line, indent) == "else":
+    for line, masked, changes in zip(lines, masked_lines(lines, "bash"), branch_depth_changes(lines)):
+        if depth == 1 and branch_keyword(masked, indent) == "else":
             else_at = offset + len(line)
-        for change in branch_depth_changes(line):
+        for change in changes:
             depth += change
             if depth == 0:
                 return rest[else_at:offset] if else_at is not None else None
@@ -2018,15 +2009,15 @@ def branch_else_body(script, marker):
     start_at = None
     end_at = None
     offset = 0
-    for line in lines:
+    for line, masked, changes in zip(lines, masked_lines(lines, "bash"), branch_depth_changes(lines)):
         if depth == 1:
-            keyword = branch_keyword(line, indent)
+            keyword = branch_keyword(masked, indent)
             if keyword == "else" and start_at is None:
                 start_at = offset + len(line)
             elif keyword == "elif":
                 end_at = offset
                 break
-        for change in branch_depth_changes(line):
+        for change in changes:
             depth += change
             if depth == 0:
                 end_at = offset
@@ -2378,9 +2369,9 @@ def check_codeql_schedule(label, data):
     file, so a removed `schedule` fails its judged run as well — one `ci.yml` run after the
     edit, though, and no earlier. So the schedule is held here, on the pull request: a
     `codeql.yml` with no `schedule`, or whose cron is due less often than weekly, fails the
-    edit itself. The watch forgives one missed slot, which would also let a fortnightly cron
-    pass; this holds the scan to weekly regardless, because that is the interval this tree
-    wants between scans of unchanged code.
+    edit itself. Where the watch can read the cron's period it forgives one missed slot,
+    which would also let a fortnightly cron pass; this holds the scan to weekly regardless,
+    because that is the interval this tree wants between scans of unchanged code.
     """
     if data is None:
         return fail(
@@ -2411,8 +2402,9 @@ def check_codeql_schedule(label, data):
     elif not any(is_weekly(cron) for cron in crons):
         fail(
             f"{label}: schedule cron {crons[0]!r} does not fire every week, so unchanged "
-            "code goes unscanned for longer than a week even when the cron fires, and the "
-            "watch that ages it forgives one missed slot of whatever cron the file carries"
+            "code goes unscanned for longer than a week even when the cron fires; the "
+            "watch that ages it forgives one missed slot only for a cron whose period it "
+            "can read, so this still does not promise a weekly scan"
         )
     if len(problems) == before:
         print(
@@ -3314,12 +3306,14 @@ def creation_path_ok(path, creates):
     refresh_at = command_at(path, VERIFY_REFRESH_PASSES_COMMAND)
     if creates != 2 or command_count(replace_guard, ISSUE_CREATE_COMMAND) != 1:
         return False
+    if reclassify_at < 0 or refresh_at < 0:
+        return False
     if not (
         0 <= path.find("read_passes")
         < path.find(VERIFY_RECHECK_REPORT)
         < path.find("linux_failure=$linux_failure_raw")
         < path.find("windows_failure=$windows_failure_raw")
-        < command_at(path, VERIFY_REFRESH_PASSES_COMMAND)
+        < refresh_at
         < reclassify_at
         < path.find(VERIFY_REPLACE_GUARD)
     ):
@@ -3350,10 +3344,7 @@ def check_verify_report(label, data):
     naming the tag but neither asset; one that hashes nothing, so it cannot say where the
     digest diverged;     a lookup through `gh issue list | head -1` without pipefail, which
     files a second issue; an uncapped body GitHub refuses with a 422; and no closer, which
-    leaves the issue open over a release that verifies again. A closer is also held to the
-    newest-report guard every audit's closer carries: an older verification of the same tag
-    can finish after a newer one has reported a failure on the issue, and a close there
-    takes that report away.
+    leaves the issue open over a release that verifies again.
 
     The report names the tag, so `tag` is the one input a dispatch has to carry: an optional
     input lets a dispatch start with none, verify nothing and file an issue naming no

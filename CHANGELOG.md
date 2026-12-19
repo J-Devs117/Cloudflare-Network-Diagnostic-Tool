@@ -107,6 +107,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 
 ### Changed
+- `Tools/check-workflows.py` now walks every workflow and fails when a script runs
+  `gh issue close` outside the scheduled audits and `verify-release.yml`. Only those
+  workflows have a rule that reads their closers, so a closer added to any other file
+  would close over a newer report with every check still green. The message names the
+  workflow, job and step, and `Tools/test_check_workflows.py` holds an unguarded closer
+  as a failure and the covered workflows as quiet.
 - `Tools/check-audit-runs.py` now lets `codeql.yml`'s weekly scan miss one Friday before
   its line fails: the bound is two slots of the cron plus a day, fifteen days for the
   shipped `37 21 * * 5`, where one slot plus a day made it eight. GitHub dropped the
@@ -135,6 +141,74 @@ entries have been removed. The first version in this repository is `1.0.0`.
   now names
   `.github/workflows/main-health-audit.yml`, the workflow that runs it, rather than a
   `dispatcher-watch.yml` this repository does not have.
+- `verify-release.yml`'s closer now leaves its report issue open when a newer run wrote
+  on it, as every audit's closer does: it reads the newest run id the issue's body and
+  comments `github-actions[bot]` wrote, paging through the comments, and closes only when
+  that run is not newer than this verification. Only the bot's comments count, so a
+  participant cannot steer the close, and the guard compares digit strings by length then
+  order, so an out-of-range reference cannot make the shell numeric test fail open into
+  the close branch. An older verification of a tag can finish after a newer one reported
+  a failure, and the close took that report away. `Tools/check-workflows.py` holds that
+  closer to `ISSUE_LAST_RUN`, `ISSUE_COMMENTS`, `ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` in
+  `check_verify_report`, so a line dropped from it, a comments read that stops paging or
+  keeps other accounts, or a limited-integer comparison fails `Validate`, and
+  `Tools/test_check_workflows.py` gives its closer fixture the four lines and drops each
+  one in turn.
+- `docs/Architecture.md` now records the hosting decision: the MCP servers run locally
+  over stdio and are not hosted. A proposed HTTP endpoint that would expose the same
+  tools was not placed on Vercel. The note gives the four reasons — this repository
+  already deploys a Worker there, an account already answers `/api/dns`, `/api/ssl`,
+  `/api/http` and `/api/health`, network-bound tools fit the free plan's CPU limit, and
+  Vercel's Hobby plan is for non-commercial use only — and the `trace_route` gap that
+  applies to either host.
+- Both servers cap one request line at 1 MiB of UTF-8 bytes. Python's
+  `for line in sys.stdin` and Node's growing buffer read until a newline arrived, so one
+  client could make either process hold a line of any size. A longer line now gets one
+  `-32600` error and is dropped up to its newline, and the next request is still answered.
+  `Tools/test_request_line.py` pins a line of exactly the cap, one byte past it, and a
+  multi-byte line whose byte count is past the cap while its character count is not, on
+  both servers. The performance guide no longer says there is no cap.
+- `Tools/check-dispatcher.py`'s `stalled: ` line now takes the secret's name from
+  `infra/main-health-dispatch/src/index.js` instead of holding a copy of its own, so the
+  command it gives a reader cannot name a secret the Worker no longer reads. The copy was
+  the one an instruction is worst to get wrong: it prints exactly when a missing secret is
+  the fault. `Tools/test_check_dispatcher.py` holds the tool's source to that — it fails if
+  the name is written inside the tool again — and a code file built to read another name
+  moves the line with it.
+- `infra/main-health-dispatch/README.md` now names the account that holds the Worker as
+  fact, with its id and a link to that Worker's settings page, where step 1 carried a
+  `**[unconfirmed: …]**` marker before: nothing in the tree tied the id to this script, so
+  the step asked the reader to check the address bar. A read of the Workers API on
+  2026-12-13 answered with that account and `main-health-dispatch`, and no script of that
+  name sits in another account this login can see. The link opens the page the next four
+  steps reach by hand, under the account a multi-account login has to pick first.
+- `Tools/check-worker-account.py` fails when the account id in
+  `infra/main-health-dispatch/wrangler.toml` and any id the dispatch Worker's README names
+  part ways, and when the file pins none, since a copy edited on one side only leaves a
+  deploy, a link and a reader on different accounts with nothing saying so.
+  `Tools/test_check_worker_account.py` holds the rule to the tree as it is and to seven
+  trees that drift, including the value's two spellings, a key indented under a table and
+  a run of hex one character too long. `Tools/run-tests.py` discovers both by name.
+- `Tools/check-worker-secret.py` fails when the secret
+  `infra/main-health-dispatch/src/index.js` reads from `env` and the name the dispatch
+  Worker's README gives part ways, in the prose, in either `wrangler secret put` command,
+  or in the error line it quotes; that line is derived from the code's own `throw`, so a
+  reworded message fails there too. A rename on one side leaves every cron logging a name
+  the README never mentions, with its only record in Workers Logs.
+  `Tools/test_check_worker_secret.py` holds the rule to the tree as it is and to the trees
+  that drift, and `Tools/run-tests.py` discovers both by name. The two hand-written copies
+  of the name in `docs/Workers-Builds.md` and its `.artifact.md` twin are held to the same
+  binding in the paragraphs that name the Worker, and each note must name it there, so a
+  rename in the Worker cannot leave them stale; another placeholder such as Part G's
+  `API_TOKEN` sits in a paragraph that names no Worker and is left alone. The tests pin a
+  stale doc line, one stale copy among two, a doc with no name at all, an unrelated
+  credential beside a passing note and the real notes passing.
+- `infra/main-health-dispatch/wrangler.toml` now pins `account_id` to the account that
+  holds the Worker, so `npx wrangler deploy`, `npx wrangler secret put` and `npx wrangler
+  tail` reach it whatever account `wrangler login` picked, and a login with no access to
+  that account fails instead of writing to another one. The README's fallback steps drop
+  the paragraph that said the file sets no `account_id` and told a reader to compare
+  `npx wrangler whoami` or export `CLOUDFLARE_ACCOUNT_ID`.
 - Every audit's issue lookup now takes the author as well as the title: the pinned
   `ISSUE_LOOKUP` reads `--json number,title,author` and keeps the issue that
   `github-actions[bot]` filed, so an issue a participant files under an audit's title is
@@ -174,6 +248,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
   does not wrap the edit, and `CONTRIBUTING.md` names the pin, ruleset, verify-release and
   main-health reporters as replacing the body on every newer failure, even when the
   findings match.
+- The shared issue guard `Tools/issue-newest.py` reads only opening issue body for body
+  edits and only bot-authored comments for closers, and ignores run ids longer than 18
+  digits, so a participant's comment or an oversized link cannot keep a resolved issue
+  open or hide a genuine newer report. `Tools/test_issue_newest.py` covers the bot-only
+  comment read and the 18/19-digit boundary. `CONTRIBUTING.md` describes the trusted
+  comment read and the 18-digit cap.
 - `Tools/check-workflows.py` now holds each `RECHECKS` entry to a workflow that really
   runs the file it names. The two entries that let `ci.yml` and `release.yml` re-run a
   suite file were checked only for a non-empty reason and a file beside the runner, so an
@@ -259,6 +339,31 @@ entries have been removed. The first version in this repository is `1.0.0`.
   reads as far from the bound as one past it does.
 
 ### Fixed
+- Every audit workflow's issue lookup now sorts matching open issue numbers ascending
+  before it takes the first match. `gh issue list` returns newest first, so a newer
+  duplicate took updates meant for the older issue: #483 was updated while #454 stayed
+  unchanged. The lookup now picks the oldest open issue, and
+  `Tools/test_check_workflows.py` pins the sort.
+- `Tools/check-workflow-keys.py` now retries the workflow schema read instead of failing
+  the audit on one flaky response. A connection that does not open, a timeout (including
+  Python 3.8 `socket.timeout` during the read), HTTP 500, 502, 503, 504, 408, 425 or 429,
+  or the shedding 400 is asked again up to five times with a doubling pause from five
+  seconds, while a 401, 403, 404 and a body that does not parse fail at once and the last
+  error keeps its status code or reason. Issue #485 was opened by one HTTP 429 on that
+  read. `Tools/test_check_workflow_keys.py` pins the bounds, distinct failed statuses with
+  the last one reported, and the single read for an unparseable body;
+  `Tools/test_retry_drift.py` now holds all three copies of the helper equal, including
+  this one.
+- `Tools/check-dispatcher.py` now defaults to
+
+  `hyrated117/Cloudflare-Network-Diagnostic-Tool` and names
+  `.github/workflows/main-health-audit.yml` in its docstring.
+  `Tools/test_check_dispatcher.py` checks both against the Worker and the tree.
+- Every audit workflow's issue lookup now matches the Actions bot login `gh issue list
+  --json author` returns, `app/github-actions`, as well as REST's `github-actions[bot]`.
+  Matching only the REST form made every scheduled run miss the open issue and file a new
+  copy. The shared `ISSUE_LOOKUP` accepts both and still excludes participant logins;
+  `Tools/test_check_workflows.py` pins the two logins.
 - `.github/workflows/verify-release.yml` now clears an untimestamped failure (order `0`)
   when a later pass on the same served pair has a greater run id, carries each failed
   platform's asset identity into the comparison and stored markers, and suppresses a
@@ -290,6 +395,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
   are re-pinned to live revision 89: the record matches the doc's current blocks and
   seals, the outline lists 356 blocks, and the one-command check names
   `hyrated117/Cloudflare-Network-Diagnostic-Tool`.
+- `Tools/check-pr-runs.py` now reads each stalled pull request's merge state and names
+  merge conflicts with `main` as the fault to fix first: GitHub does not start
+  `pull_request` workflows while a branch has conflicts, so the finding says to merge
+  `main` into the branch or rebase it instead of pushing an empty commit. The pull
+  request's issue body names the same repair. `Tools/test_check_pr_runs.py` pins the
+  conflict finding, its repair line and the fallback when the merge-state read fails.
 - `server/index.js` filtered DNS answers at dial time, so a name whose first answer was
   public and whose second was loopback could still start a TLS handshake at the refused
   address: a ClientHello carrying the URL's name left the process before the connected
