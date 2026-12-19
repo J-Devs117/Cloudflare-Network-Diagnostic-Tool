@@ -308,8 +308,9 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   resolves to its pinned commit through the GitHub API, and a `docker://image@sha256:…`
   reference's digest through Docker Hub. A transient registry failure — a connection that
   does not open, a timeout, or a 5xx, 429 or the shedding 400 Docker Hub answers — is retried
-  up to three times with a doubling pause, while a 404, an unparseable body and a differing
-  digest are not, so a flaky registry cannot file a pin-audit issue about a correct pin. A
+  up to five times with a doubling pause from five seconds, while a 404, an unparseable body
+  and a differing digest are not, so a flaky registry cannot file a pin-audit issue about a
+  correct pin. A
   403 is read before it is reported: a quota-exhausted one — `x-ratelimit-remaining: 0`,
   `retry-after`, or a body that says "rate limit" — is named as a rate limit that judged
   nothing, since its plain `HTTP 403` read like a stale pin, while a refusal keeps the
@@ -339,14 +340,14 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   issue about a ruleset that is sound. A 403 is read rather than assumed:
   the quota's `x-ratelimit-remaining: 0` or `retry-after` is reported as a rate limit that
   judged nothing, since blaming `RULESET_TOKEN` for it would point at the wrong fix.
-- `Tools/test_retry_drift.py` — the two copies of the retry — `check-pins.py` and
-  `check-ruleset.py` — are read as source and compared,
+- `Tools/test_retry_drift.py` — the three copies of the retry — `check-pins.py`,
+  `check-ruleset.py` and `check-workflow-keys.py` — are read as source and compared,
   since a file in `Tools/` runs on its own and a shared module would tie one tool's landing
   to another's. The bounds, every statement of `with_retries` and the body of `retrieve`
-  must match; the pins copy returning the response headers beside the body and the ruleset
-  copy defaulting its timeout are reduced to a common shape, and type annotations and
-  docstrings are not compared at all. A copy in `Tools/` that the test's own list does not
-  name fails it instead of being compared with nothing.
+  must match; the pins copy returning the response headers beside the body is reduced to a
+  common shape, and type annotations and docstrings are not compared at all. A copy in
+  `Tools/` that the test's own list does not name fails it instead of being compared with
+  nothing.
 - `Tools/test_injection.py` — a fake `traceroute` first on `PATH` records its argv and
   resolver stubs record names; flag-shaped and shell-shaped destinations and domains must
   be refused or arrive as one literal argument, never as extra flags or shell code.
@@ -400,7 +401,11 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   cannot be: it fails when the schema reads a key the rule does not accept, and the
   reading it keeps in `docs/Workflow-Keys.state` is what the offline self-test holds the
   rule to. A schema that lacks a definition the audit reads is refused before it is
-  compared or recorded, so a partial reading cannot replace that file.
+  compared or recorded, so a partial reading cannot replace that file. The schema read is
+  retried a bounded five times with a doubling pause from five seconds on a failure
+  another attempt can survive — a connection that does not open, a timeout, a 5xx, 408,
+  425, 429 or the shedding 400 — while a 401, 403, 404 and a body that does not parse fail
+  at once, so a flaky response cannot file a key-audit issue about a schema that is sound.
 - `.github/workflows/verify-release.yml` — applies the release contract to the bytes a
   release actually serves, on Linux and again on Windows. A verification that concludes
   red is filed as one issue from the `report` job, which waits on both with `if:

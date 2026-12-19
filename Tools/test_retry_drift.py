@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
 """Self-test for the copies of the retry helpers, compared with each other.
 
-`Tools/check-pins.py` and `Tools/check-ruleset.py` each
+`Tools/check-pins.py`, `Tools/check-ruleset.py` and `Tools/check-workflow-keys.py` each
 carry their own `with_retries` and `retrieve`, because a file in `Tools/` is run on its
 own — by the suite runner, by a workflow — and importing a shared module would make one
 tool's landing depend on another's. The cost is that a fix reaches one copy and not the
 others and nothing notices: each self-test exercises only its own audit, so a retry
 corrected in one, or a status added to `RETRY_STATUSES` in one, stays green everywhere
-and comes back as the same flake in the two tools that were not edited.
+and comes back as the same flake in the tools that were not edited.
 
 This compares them instead, read as source rather than imported. The retry bounds —
-`ATTEMPTS`, `RETRY_DELAY`, `RETRY_STATUSES` — must hold the same value in both, and
+`ATTEMPTS`, `RETRY_DELAY`, `RETRY_STATUSES` — must hold the same value in all of them, and
 `with_retries` must be the same function down to its statements, defaults included.
-`retrieve` must be the same body, since the two differ in one way that is not drift:
+`retrieve` must be the same body, since the copies differ in one way that is not drift:
 `check-pins.py` returns the response headers beside the body, because its 403
-classification reads `x-ratelimit-remaining` and `retry-after` from them, and
-`check-ruleset.py` defaults the timeout to its own `TIMEOUT` while `check-pins.py` requires
+classification reads `x-ratelimit-remaining` and `retry-after` from them, while the ruleset
+and key-audit copies default the timeout to their own `TIMEOUT` and the pins copy requires
 one. Type annotations and docstrings are not compared either, so the typed copy is held to
 the same code as the untyped ones. What is left is the retry itself.
 
@@ -25,7 +25,7 @@ doubles, a `retrieve` that stops opening with its timeout, a helper that went mi
 unparseable copy, and the pins copy returning its headers first are each shown to fail
 with the file named. Two more hold the comparison open: annotations and docstrings of
 their own are not drift, and a copy of either helper in `Tools/` that is not one of the
-two listed below fails the list rather than being compared with nothing.
+three listed below fails the list rather than being compared with nothing.
 
     python3 Tools/test_retry_drift.py
 
@@ -39,12 +39,12 @@ import re
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
-COPIES = ("check-pins.py", "check-ruleset.py")
+COPIES = ("check-pins.py", "check-ruleset.py", "check-workflow-keys.py")
 FUNCTIONS = ("with_retries", "retrieve")
 CONSTANTS = ("ATTEMPTS", "RETRY_DELAY", "RETRY_STATUSES")
 CONSTRAINT = (
-    "The retry helpers are copies in two standalone tools, so one fix has to land in "
-    "both of them"
+    "The retry helpers are copies in three standalone tools, so one fix has to land in "
+    "all of them"
 )
 SOURCES = {name: (HERE / name).read_text(encoding="utf-8") for name in COPIES}
 
@@ -141,7 +141,8 @@ def pieces(parsed, name):
 
     `with_retries` is compared whole, signature included, since its defaults are two of
     the retry bounds. `retrieve` is compared by body only, because its signature is where
-    the copies deliberately differ: one defaults the timeout, one requires it.
+    the copies deliberately differ: the pins copy requires its timeout, and the others
+    default it.
     """
     helper = function(parsed, name)
     if name == "with_retries":
@@ -318,13 +319,13 @@ class Drift(unittest.TestCase):
     def test_headers_before_the_body_is_not_the_accepted_difference(self):
         found = drift(
             edited(
-                "check-pins.py",
-                "return response.read(), response.headers",
+                "check-ruleset.py",
+                "return response.read()",
                 "return response.headers, response.read()",
             )
         )
         self.assertEqual(1, len(found), found)
-        self.assertIn("retrieve differs", found[0])
+        self.assertIn("check-ruleset.py's retrieve differs", found[0])
         self.assertIn("response.headers, response.read()", found[0])
 
     def test_annotations_and_a_docstring_of_its_own_are_not_drift(self):

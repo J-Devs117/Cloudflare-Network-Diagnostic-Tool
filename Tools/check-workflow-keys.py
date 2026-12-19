@@ -40,8 +40,17 @@ may name only the strings this audit excludes, which are shapes rather than even
 
 It needs network access, so it is not part of `Validate`. `Tools/test_check_workflow_keys.py`
 pins its rules offline and `Validate` runs that as a self-test. `.github/workflows/
-key-drift-audit.yml` runs this file daily and on demand, with `GITHUB_TOKEN` set so the one
+key-drift-audit.yml` runs this file daily and on demand, with `GITHUB_TOKEN` set so the
 request is authenticated.
+
+A flaky response is not a schema that moved, and the audit files an issue when it fails,
+so the schema read goes through `with_retries`: a connection that does not open, a timeout,
+and a status in `RETRY_STATUSES` — a 5xx, 408, 425, 429, and the bare 400 GitHub answers
+while it sheds load — are asked again, up to five times with the pause doubling from five
+seconds. A 401, 403 or 404 is never retried: it is the whole answer. Neither is a body that
+does not parse, since a second attempt reads the same bytes; the read is repeated, the
+parse is not. The last failure is reported unchanged, so the `FAIL` line still names the
+status or reason that never cleared.
 
 Usage:
     python Tools/check-workflow-keys.py
@@ -55,6 +64,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -71,6 +81,13 @@ SCHEMA_URL = (
     + SCHEMA_COMMIT
     + "/src/Sdk/WorkflowParser/workflow-v1.0.json"
 )
+TIMEOUT = 30
+# The pause doubles from `RETRY_DELAY`, so these two set the window a shed has to clear.
+# The three copies of this retry hold the same bounds, and `Tools/test_retry_drift.py` is
+# what keeps them equal.
+ATTEMPTS = 5
+RETRY_DELAY = 5.0
+RETRY_STATUSES = frozenset({400, 408, 425, 429, 500, 502, 503, 504})
 # Where each of the four sets lives in the schema. The names are the schema's own, checked
 # against the file at `SCHEMA_COMMIT`: `on-string` lists the events as `-string` definitions,
 # `on-event-config-mapping-relaxed` is the union of every event's filters, the three entry
@@ -366,15 +383,45 @@ def load_rule(path=RULE):
     return module
 
 
-def fetch(url, token=None, timeout=30):
+def with_retries(action, attempts=ATTEMPTS, delay=RETRY_DELAY, sleep=None):
+    """What `action` returns, retrying a failure a second attempt could survive.
+
+    A connection that does not open, a timeout and a status in `RETRY_STATUSES` are
+    retried, `delay` doubling between attempts, for at most `attempts` calls in all. The
+    last failure is raised unchanged, so the caller still reports the status that never
+    cleared rather than a wrapper around it.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            return action()
+        except urllib.error.HTTPError as error:
+            if error.code not in RETRY_STATUSES or attempt == attempts:
+                raise
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            if attempt == attempts:
+                raise
+        (sleep or time.sleep)(delay * 2 ** (attempt - 1))
+    raise AssertionError("attempts must be positive")  # pragma: no cover
+
+
+def retrieve(request, timeout=TIMEOUT):
+    """One response body, with a transient failure retried rather than fatal."""
+
+    def ask():
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.read()
+
+    return with_retries(ask)
+
+
+def fetch(url, token=None, timeout=TIMEOUT):
     """The schema's bytes, with the token when one is set, so the request is signed."""
     headers = {"User-Agent": "check-workflow-keys"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     request = urllib.request.Request(url, headers=headers)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as answer:
-            return answer.read()
+        return retrieve(request, timeout)
     except urllib.error.HTTPError as error:
         raise LookupError(f"the schema answered HTTP {error.code}") from error
     except urllib.error.URLError as error:

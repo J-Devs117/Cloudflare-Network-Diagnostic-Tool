@@ -302,7 +302,17 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- `Tools/check-workflow-keys.py` now retries the workflow schema read instead of failing
+  the audit on one flaky response. A connection that does not open, a timeout, a 5xx, 408,
+  425, 429 or the shedding 400 is asked again up to five times with a doubling pause from
+  five seconds, while a 401, 403, 404 and a body that does not parse fail at once and the
+  last error keeps its status code or reason. Issue #485 was opened by one HTTP 429 on
+  that read.
+  `Tools/test_check_workflow_keys.py` pins the bounds, the retried and refused statuses
+  and the single read for an unparseable body;   `Tools/test_retry_drift.py` now holds all
+  three copies of the helper equal, including this one.
 - `Tools/check-dispatcher.py` now defaults to
+
   `hyrated117/Cloudflare-Network-Diagnostic-Tool` and names
   `.github/workflows/main-health-audit.yml` in its docstring.
   `Tools/test_check_dispatcher.py` checks both against the Worker and the tree.
