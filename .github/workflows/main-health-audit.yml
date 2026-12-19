@@ -414,7 +414,7 @@ jobs:
           if [ "${{ inputs.simulate_failure }}" = 'true' ] || [ "${{ inputs.simulate_drift }}" = 'true' ]; then
             AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
           fi
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
           if [ -n "$number" ]; then
             # The body is the report, so it is replaced rather than appended to: every merge
             # runs this while `main` stays red, and a comment per run would bury the failing
@@ -476,7 +476,7 @@ jobs:
           # The lookup reads the same page: without a limit of its own, `gh` answers with
           # the 30 newest issues, the audit issue falls off that page, and this step closes
           # nothing while staying green.
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
           # A passing run is not necessarily a run that judged every check: the grace window
           # lets one exit 0 with a required context still queued or not reported at all, so
           # a comment claiming every required check passed would describe a judgment that
@@ -509,7 +509,7 @@ jobs:
           # again. The same lookup by the drill title, which is this step's second.
           if [ -z "$drilled" ]; then
             AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
-            number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | head -1)
+            number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
             if [ -n "$number" ]; then
               read_runs "$number"
               if [ -n "$reported" ] && { [ "${#reported}" -gt "${#run_id}" ] || { [ "${#reported}" -eq "${#run_id}" ] && [[ "$reported" > "$run_id" ]]; }; }; then
@@ -582,7 +582,7 @@ jobs:
             echo "::notice::the main health audit was drilled with simulate_partial: no escalation and no walk were read, so this step files and closes nothing"
             exit 0
           fi
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DEADLINE_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DEADLINE_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           if [ -n "$escalated" ]; then
             # One issue, not one per run, and no comment on an open one: a comment per run
@@ -622,7 +622,7 @@ jobs:
           # by the drill title, and this is the step's second use of it.
           if [ -z "$drilled" ]; then
             DEADLINE_ISSUE="$DEADLINE_DRILL_ISSUE"
-            number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DEADLINE_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | head -1)
+            number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DEADLINE_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
             if [ -n "$number" ]; then
               read_runs "$number"
               if [ -n "$reported" ] && { [ "${#reported}" -gt "${#run_id}" ] || { [ "${#reported}" -eq "${#run_id}" ] && [[ "$reported" > "$run_id" ]]; }; }; then
@@ -707,7 +707,7 @@ jobs:
             PR_RUNS_ISSUE="$PR_RUNS_DRILL_ISSUE"
             drilled='true'
           fi
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$PR_RUNS_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$PR_RUNS_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           if [ -n "$stalled" ]; then
             # One issue, not one per run, and no comment on an open one: a comment per run
@@ -759,7 +759,7 @@ jobs:
           # the drill title, and this is the step's second use of it.
           if [ -z "$drilled" ]; then
             PR_RUNS_ISSUE="$PR_RUNS_DRILL_ISSUE"
-            number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$PR_RUNS_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | head -1)
+            number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$PR_RUNS_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
             if [ -n "$number" ]; then
               read_runs "$number"
               if [ -n "$reported" ] && { [ "${#reported}" -gt "${#run_id}" ] || { [ "${#reported}" -eq "${#run_id}" ] && [[ "$reported" > "$run_id" ]]; }; }; then
@@ -858,7 +858,7 @@ jobs:
           # The listing answers with the 30 newest issues unless it is told otherwise, so
           # an issue open since the first failure would fall off that page and read as
           # missing: the limit is far past any list this repository is likely to hold.
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DISPATCH_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DISPATCH_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
           case $action in
             file)
               if [ -n "$number" ]; then
@@ -895,7 +895,7 @@ jobs:
           # the drill title, and this is the step's second use of it.
           if [ "$cleanup" = 'yes' ]; then
             DISPATCH_ISSUE="$DISPATCH_DRILL_ISSUE"
-            number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DISPATCH_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | head -1)
+            number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DISPATCH_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
             if [ -n "$number" ]; then
               read_runs "$number"
               if [ -n "$reported" ] && { [ "${#reported}" -gt "${#run_id}" ] || { [ "${#reported}" -eq "${#run_id}" ] && [[ "$reported" > "$run_id" ]]; }; }; then

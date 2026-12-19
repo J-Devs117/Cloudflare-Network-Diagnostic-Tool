@@ -223,8 +223,9 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   "no issue open" and leave the step green with the issue untouched, and both read it
   through the one lookup pinned whole in `Tools/check-workflows.py`, whose `--limit 1000`
   is past the 30 newest issues `gh` answers with and keeps the audit issue — open since the
-  first failure, and so the first off that page — on it, and whose author names the account
-  that filed it, while a comment or a second lookup beside the pinned line fails rather
+  first failure, and so the first off that page — on it, whose `sort -n` then picks the
+  oldest open match instead of a newer duplicate, and whose author names the account that
+  filed it, while a comment or a second lookup beside the pinned line fails rather
   than standing in for it, and every step that can close an issue reads the newest run id
   the issue's body and `github-actions[bot]`'s comments name and leaves it open when a
   newer run wrote there, so a participant's comment cannot steer the close and an older

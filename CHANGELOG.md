@@ -302,6 +302,11 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- Every audit workflow's issue lookup now sorts matching open issue numbers ascending
+  before it takes the first match. `gh issue list` returns newest first, so a newer
+  duplicate took updates meant for the older issue: #483 was updated while #454 stayed
+  unchanged. The lookup now picks the oldest open issue, and
+  `Tools/test_check_workflows.py` pins the sort.
 - `Tools/check-dispatcher.py` now defaults to
   `hyrated117/Cloudflare-Network-Diagnostic-Tool` and names
   `.github/workflows/main-health-audit.yml` in its docstring.
