@@ -249,7 +249,8 @@ and both must run under `set -o pipefail`, because each reads the issue number t
 that failed would otherwise look like "no issue open" and the step would pass with the
 issue left exactly as it was. And each reads that number through the one lookup pinned
 whole in `ISSUE_LOOKUP`, whose `--limit 1000` is what keeps the audit issue on the page as
-a list fills, while a reporter that writes its own body caps what it quotes through
+a list fills and whose `sort -n` picks the oldest open match, while a reporter that writes
+its own body caps what it quotes through
 `ISSUE_CAP` before `gh` reads it, since a body past 65,536 characters is refused with a 422
 that files nothing. Each claim the issue opens with also names how the run was started —
 `scheduled`, `push-triggered` or `dispatch-triggered`, from `github.event_name` in one
@@ -1502,8 +1503,10 @@ ERREXIT = re.compile(r"(?:^|\s)(?:-[A-Za-z]*e[A-Za-z]*|-o\s+errexit|--errexit)\b
 # answers with the 30 newest issues unless it is told otherwise, newest first, so the audit
 # issue — open since the first failure — is the first to fall off that page as a list fills:
 # a lookup that reads it misses the issue, and the step then files a second one, or closes
-# nothing, while exiting 0. The limit is the command's own and far past any list this
-# repository is likely to hold. The line is pinned instead of searched for, because a rule
+# nothing, while exiting 0. It also returns newest first, so matching issue numbers are
+# sorted ascending before `head -1`: an older open copy is the one updated or closed, not
+# a newer duplicate. The limit is the command's own and far past any list this repository
+# is likely to hold. The line is pinned instead of searched for, because a rule
 # that stripped comments and split commands read prose as code; here every line of a step
 # that names the command must be this line, so a comment cannot stand in for it and a second
 # lookup is never covered by the first one's arguments. The lookup also takes the author:
@@ -1516,7 +1519,7 @@ ISSUE_LOOKUP = (
     "number=$(gh issue list --state open --limit 1000 --json number,title,author "
     '--jq ".[] | select(.title == \\"$AUDIT_ISSUE\\" and '
     '(.author.login == \\"github-actions[bot]\\" or '
-    '.author.login == \\"app/github-actions\\")) | .number" | head -1)'
+    '.author.login == \\"app/github-actions\\")) | .number" | sort -n | head -1)'
 )
 # A pass closes the issue only when no newer run has written on it. An older run can finish
 # after a newer revision has already reported a failure, and closing there would take that
@@ -5556,9 +5559,10 @@ past 65,536 characters is refused with a 422 that files nothing.
             "file the issue in"
         )
 
-    # Both steps find the issue through `gh issue list | head -1`, and a pipeline's status
-    # is its last command's: without pipefail, `gh` failing leaves the step green with the
-    # issue untouched, which is exactly the silence these steps exist to break.
+    # Both steps find the issue through `gh issue list | sort -n | head -1`, and a
+    # pipeline's status is its last command's: without pipefail, `gh` failing leaves the
+    # step green with the issue untouched, which is exactly the silence these steps exist
+    # to break.
     for when, entry in pair:
         if not PIPEFAIL_SET.search(entry["script"]):
             fail(

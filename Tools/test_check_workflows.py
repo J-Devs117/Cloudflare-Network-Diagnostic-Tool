@@ -3704,7 +3704,9 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
         # filed under the audit's own title is neither commented on nor closed as the
         # audit's. A step that reads the title alone does not carry the line the rule judged.
         lookup = check_workflows.ISSUE_LOOKUP
-        title_only = lookup[: lookup.index(" and (")] + ') | .number" | head -1)'
+        title_only = (
+            lookup[: lookup.index(" and (")] + ') | .number" | sort -n | head -1)'
+        )
         run = self.reporter()["run"].replace(lookup, title_only, 1)
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run)),
@@ -3724,6 +3726,20 @@ class IssueLookupBotAuthorTest(unittest.TestCase):
         self.assertIn("github-actions[bot]", check_workflows.ISSUE_LOOKUP)
         self.assertIn("app/github-actions", check_workflows.ISSUE_LOOKUP)
         self.assertIn(" or ", check_workflows.ISSUE_LOOKUP)
+
+
+class IssueLookupOldestTest(unittest.TestCase):
+    """The lookup chooses the oldest open issue when two issues match.
+
+    `gh issue list` returns newest first, so `| head -1` updated a newer duplicate
+    (#483) while the original issue (#454) stayed unchanged. Sorting the issue numbers
+    ascending before `head -1` picks the oldest open match.
+    """
+
+    def test_the_lookup_sorts_matching_numbers_before_taking_the_first(self):
+        lookup = check_workflows.ISSUE_LOOKUP
+        self.assertIn('.number" | sort -n | head -1)', lookup)
+        self.assertLess(lookup.index("sort -n"), lookup.index("head -1"))
 
 
 class KeyAuditNewestReportRule(unittest.TestCase):
