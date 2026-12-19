@@ -53,6 +53,9 @@ does not parse, since a second attempt reads the same bytes; the read is repeate
 parse is not. The last failure is reported unchanged, so the `FAIL` line still names the
 status or reason that never cleared.
 
+An HTTPS read never follows a redirect to a URL outside HTTPS: the redirect is refused
+before it is followed, so a fixed HTTPS start URL cannot move the read to cleartext.
+
 Usage:
     python Tools/check-workflow-keys.py
     python Tools/check-workflow-keys.py --schema workflow-v1.0.json
@@ -68,6 +71,7 @@ import socket
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -406,12 +410,26 @@ def with_retries(action, attempts=ATTEMPTS, delay=RETRY_DELAY, sleep=None):
     raise AssertionError("attempts must be positive")  # pragma: no cover
 
 
-# qlty-ignore(bandit:B310): the audit passes a fixed HTTPS schema URL.
+# qlty-ignore(bandit:B310): every lookup URL is fixed HTTPS and a redirect away is refused.
 def retrieve(request, timeout=TIMEOUT):
     """One response body, with a transient failure retried rather than fatal."""
 
+    class HTTPSOnlyRedirects(urllib.request.HTTPRedirectHandler):
+        """Follow a redirect only when it stays on HTTPS."""
+
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            source = urllib.parse.urlsplit(req.full_url).scheme
+            target = urllib.parse.urlsplit(
+                urllib.parse.urljoin(req.full_url, newurl)
+            )
+            if source == "https" and target.scheme != "https":
+                raise LookupError(f"refused redirect to non-HTTPS URL {newurl}")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    opener = urllib.request.build_opener(HTTPSOnlyRedirects())
+
     def ask():
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with opener.open(request, timeout=timeout) as response:
             return response.read()
 
     return with_retries(ask)

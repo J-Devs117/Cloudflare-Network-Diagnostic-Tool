@@ -1760,6 +1760,13 @@ class Answer:
         return False
 
 
+def fake_opener(*answers):
+    """An opener whose `open` raises or returns `answers` in turn."""
+    opener = mock.Mock()
+    opener.open.side_effect = list(answers)
+    return opener
+
+
 class Reads(unittest.TestCase):
     """The requests the audit makes, and what a refused one means."""
 
@@ -2000,7 +2007,9 @@ class Reads(unittest.TestCase):
             {"x-ratelimit-remaining": "42"},
             io.BytesIO(b'{"message": "Resource not accessible by integration"}'),
         )
-        with mock.patch("urllib.request.urlopen", side_effect=[refused]):
+        with mock.patch(
+            "urllib.request.build_opener", return_value=fake_opener(refused)
+        ):
             _tip, _outcomes, _repeated, problems = main_health.audit("o/r")
         self.assertEqual(1, len(problems), problems)
         self.assertIn("HTTP 403", problems[0])
@@ -2015,7 +2024,9 @@ class Reads(unittest.TestCase):
             {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1767225600"},
             io.BytesIO(b'{"message": "API rate limit exceeded"}'),
         )
-        with mock.patch("urllib.request.urlopen", side_effect=[limited]):
+        with mock.patch(
+            "urllib.request.build_opener", return_value=fake_opener(limited)
+        ):
             _tip, _outcomes, _repeated, problems = main_health.audit("o/r")
         self.assertEqual(1, len(problems), problems)
         self.assertIn("rate-limited", problems[0])
@@ -2033,9 +2044,8 @@ class Reads(unittest.TestCase):
         body = json.dumps(
             {"sha": "abc123", "commit": {"committer": {"date": "2026-12-04T03:41:42Z"}}}
         ).encode("utf-8")
-        with mock.patch(
-            "urllib.request.urlopen", side_effect=[shed, Answer(body)]
-        ) as asked:
+        opener = fake_opener(shed, Answer(body))
+        with mock.patch("urllib.request.build_opener", return_value=opener):
             with mock.patch("time.sleep"):
                 tip, _outcomes, _repeated, problems = main_health.audit(
                     "o/r",
@@ -2047,22 +2057,23 @@ class Reads(unittest.TestCase):
                 )
         self.assertEqual("abc123", tip.sha)
         self.assertEqual([], problems)
-        self.assertEqual(2, asked.call_count)
+        self.assertEqual(2, opener.open.call_count)
 
     def test_a_body_that_does_not_parse_is_not_asked_again(self):
-        with mock.patch(
-            "urllib.request.urlopen", side_effect=[Answer(b"not json")]
-        ) as asked:
+        opener = fake_opener(Answer(b"not json"))
+        with mock.patch("urllib.request.build_opener", return_value=opener):
             _tip, _outcomes, _repeated, problems = main_health.audit("o/r")
         self.assertEqual(1, len(problems), problems)
         self.assertIn("could not parse", problems[0])
-        self.assertEqual(1, asked.call_count)
+        self.assertEqual(1, opener.open.call_count)
 
     def test_a_successful_read_parses_the_commit_and_its_date(self):
         body = json.dumps(
             {"sha": "abc123", "commit": {"committer": {"date": "2026-12-04T03:41:42Z"}}}
         ).encode("utf-8")
-        with mock.patch("urllib.request.urlopen", side_effect=[Answer(body)]):
+        with mock.patch(
+            "urllib.request.build_opener", return_value=fake_opener(Answer(body))
+        ):
             tip = main_health.tip_of("o/r")
         self.assertEqual("abc123", tip.sha)
         self.assertEqual(

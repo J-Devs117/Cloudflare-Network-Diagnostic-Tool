@@ -942,7 +942,7 @@ def api(repo, path, token=None):
         return json.loads(body.decode("utf-8"))
     except urllib.error.HTTPError as error:
         raise ReadError(refused(url, error, module)) from error
-    except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+    except (urllib.error.URLError, TimeoutError, ConnectionError, LookupError) as error:
         raise ReadError(f"could not read {url}: {error}") from error
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ReadError(f"could not parse the answer from {url}: {error}") from error

@@ -9,12 +9,14 @@ without a release comment fails while a local workflow is skipped, and an image 
 passes only when the registry serves it. A skipped pin is printed with its file, line and
 reason, and the count in the summary is tied to those lines, so a skip cannot go back to
 being only a number. Transient failures are retried and permanent ones are not, pinned
-the same way: a 503, 429 or the bare 400 Docker Hub sheds load with is asked again, a
-404 or a body that does not parse is not, the attempts and their doubling pause are
-bounded, and both live lookups — the GitHub API and the registry — are shown to go
-through those retries, so a flaky registry cannot file an issue about a pin that was
-fine. A 403 is not retried but is read: a quota-exhausted one — `x-ratelimit-remaining:
-0`, `retry-after`, or a body that says "rate limit" — is reported as a rate limit that
+the same way: every status in `RETRY_STATUSES` — 400, 408, 425, 429, 500, 502, 503 and
+504 — is asked again, while a 401, 403, 404, 416 or a body that does not parse is not,
+and an HTTPS-to-HTTP redirect is refused before it is followed. The attempts and their
+doubling pause are bounded, and both live lookups — the GitHub API and the registry —
+are shown to go through those retries, so a flaky registry cannot file an issue about a
+pin that was fine. A 403 is not retried but is read: a quota-exhausted one —
+`x-ratelimit-remaining: 0`, `retry-after`, or a body that says "rate limit" — is reported
+as a rate limit that
 judged nothing, so the `FAIL` line cannot read as a stale pin, while a permission 403
 keeps the plain status. `Validate` runs this as `Self-test the pin
 check`; the live audit needs network access and is not part of CI.
@@ -303,6 +305,7 @@ class Retries(unittest.TestCase):
     def setUp(self):
         self.calls = 0
         self.slept = []
+        self.handlers = []
         self.addCleanup(mock.patch.stopall)
 
     def then(self, errors, value=(b"{}", {})):
@@ -320,17 +323,16 @@ class Retries(unittest.TestCase):
     def run_retries(self, action, **kwargs):
         return check_pins.with_retries(action, sleep=self.slept.append, **kwargs)
 
-    def test_a_transient_status_is_retried(self):
-        self.assertEqual(self.run_retries(self.then([http_error(503)])), (b"{}", {}))
-        self.assertEqual(self.calls, 2)
-        self.assertEqual(self.slept, [check_pins.RETRY_DELAY])
-
-    def test_the_rate_limit_and_the_shedding_400_are_retried(self):
-        for code in (400, 429):
+    def test_every_retry_status_is_retried(self):
+        for code in sorted(check_pins.RETRY_STATUSES):
             with self.subTest(code=code):
-                self.calls, self.slept = 0, []
-                self.run_retries(self.then([http_error(code)]))
+                self.calls = 0
+                self.slept.clear()
+                self.assertEqual(
+                    self.run_retries(self.then([http_error(code)])), (b"{}", {})
+                )
                 self.assertEqual(self.calls, 2, code)
+                self.assertEqual(self.slept, [check_pins.RETRY_DELAY], code)
 
     def test_a_plain_answer_is_not_retried(self):
         for code in (401, 403, 404, 416):
@@ -380,20 +382,51 @@ class Retries(unittest.TestCase):
         self.assertEqual(self.slept, [])
 
     def patched(self, *answers):
-        """Point `urlopen` at `answers` in turn and record every URL asked for."""
+        """Point the opener at `answers` in turn and record every URL asked for."""
         asked = []
         queue = list(answers)
+        opener = mock.Mock()
 
-        def urlopen(request, timeout=None):
+        def open_request(request, timeout=None):
             asked.append(request.full_url)
             answer = queue.pop(0)
             if isinstance(answer, Exception):
                 raise answer
             return answer
 
-        mock.patch.object(check_pins.urllib.request, "urlopen", urlopen).start()
+        def build_opener(*handlers):
+            self.handlers.extend(handlers)
+            return opener
+
+        opener.open.side_effect = open_request
+        mock.patch.object(
+            check_pins.urllib.request, "build_opener", build_opener
+        ).start()
         mock.patch.object(check_pins.time, "sleep", self.slept.append).start()
         return asked
+
+    def handler(self):
+        self.patched(Answer(b"{}"))
+        request = check_pins.urllib.request.Request("https://api.github.com/")
+        self.assertEqual(check_pins.retrieve(request, 20), (b"{}", {}))
+        self.assertEqual(len(self.handlers), 1)
+        return self.handlers[0]
+
+    def test_an_https_to_http_redirect_is_refused(self):
+        handler = self.handler()
+        request = check_pins.urllib.request.Request("https://api.github.com/")
+        with self.assertRaisesRegex(LookupError, "refused redirect to non-HTTPS"):
+            handler.redirect_request(
+                request, None, 302, "Found", {}, "http://api.github.com/"
+            )
+
+    def test_an_https_redirect_is_followed(self):
+        handler = self.handler()
+        request = check_pins.urllib.request.Request("https://api.github.com/")
+        redirect = handler.redirect_request(
+            request, None, 302, "Found", {}, "https://api.github.com/other"
+        )
+        self.assertEqual(redirect.full_url, "https://api.github.com/other")
 
     def test_the_github_lookup_is_retried(self):
         body = json.dumps({"object": {"type": "commit", "sha": PINNED}}).encode()

@@ -302,6 +302,11 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- The three retry copies in `Tools/check-pins.py`, `Tools/check-ruleset.py` and
+  `Tools/check-workflow-keys.py` now refuse an HTTPS-to-HTTP redirect before it is
+  followed, so a fixed HTTPS start URL cannot move a read to cleartext. Each self-test
+  now covers every status in `RETRY_STATUSES` and its refusal statuses, and
+  `Tools/test_retry_drift.py` still holds the copies equal, including the redirect guard.
 - `Tools/check-workflow-keys.py` now retries the workflow schema read instead of failing
   the audit on one flaky response. A connection that does not open, a timeout (including
   Python 3.8 `socket.timeout` during the read), HTTP 500, 502, 503, 504, 408, 425 or 429,

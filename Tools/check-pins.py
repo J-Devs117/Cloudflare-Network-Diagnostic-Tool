@@ -45,6 +45,9 @@ are never retried: a second attempt fails the same way, and retrying would only 
 reason. The last failure is raised unchanged, so the line still names the status that
 never cleared.
 
+A redirect away from HTTPS is refused before it is followed, so a fixed HTTPS lookup URL
+cannot move the read to cleartext.
+
 A 403 is not retried, but it has two meanings, and they need different fixes: a token that
 may not read the repository, and the request quota, which GitHub also answers with 403
 (rather than 429) for the 60-an-hour unauthenticated limit and for a secondary limit — the
@@ -218,12 +221,26 @@ def with_retries(action, attempts=ATTEMPTS, delay=RETRY_DELAY, sleep=None):
     raise AssertionError("attempts must be positive")  # pragma: no cover
 
 
-# qlty-ignore(bandit:B310): every lookup URL is a fixed HTTPS address.
+# qlty-ignore(bandit:B310): every lookup URL is fixed HTTPS and a redirect away is refused.
 def retrieve(request, timeout):
     """One request's body and headers, with a transient failure retried."""
 
+    class HTTPSOnlyRedirects(urllib.request.HTTPRedirectHandler):
+        """Follow a redirect only when it stays on HTTPS."""
+
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            source = urllib.parse.urlsplit(req.full_url).scheme
+            target = urllib.parse.urlsplit(
+                urllib.parse.urljoin(req.full_url, newurl)
+            )
+            if source == "https" and target.scheme != "https":
+                raise LookupError(f"refused redirect to non-HTTPS URL {newurl}")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    opener = urllib.request.build_opener(HTTPSOnlyRedirects())
+
     def ask():
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with opener.open(request, timeout=timeout) as response:
             return response.read(), response.headers
 
     return with_retries(ask)

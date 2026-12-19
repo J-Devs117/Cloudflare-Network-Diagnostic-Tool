@@ -31,7 +31,7 @@ passing — without a `Validate` run saying so:
     python3 Tools/test_check_verify_release.py
 
 Stdlib only, and no network: every case patches the module's `api` with a mapping, or
-fakes `urlopen` the way the other audits' self-tests do.
+fakes the opener the way the other audits' self-tests do.
 """
 
 import contextlib
@@ -104,6 +104,13 @@ class Server:
             if fragment in path:
                 return payload
         raise AssertionError(f"unexpected read: {path}")
+
+
+def fake_opener(*answers):
+    """An opener whose `open` raises or returns `answers` in turn."""
+    opener = mock.Mock()
+    opener.open.side_effect = list(answers)
+    return opener
 
 
 def runs(*entries):
@@ -425,7 +432,9 @@ class Unreadable(Audit, unittest.TestCase):
             {"x-ratelimit-remaining": "42"},
             io.BytesIO(b'{"message": "Resource not accessible by integration"}'),
         )
-        with mock.patch("urllib.request.urlopen", side_effect=[refused]):
+        with mock.patch(
+            "urllib.request.build_opener", return_value=fake_opener(refused)
+        ):
             status, out, err = self._invoke(["--repo", "o/r"])
 
         self.assertEqual(1, status)
@@ -442,7 +451,9 @@ class Unreadable(Audit, unittest.TestCase):
             {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1767225600"},
             io.BytesIO(b'{"message": "API rate limit exceeded"}'),
         )
-        with mock.patch("urllib.request.urlopen", side_effect=[limited]):
+        with mock.patch(
+            "urllib.request.build_opener", return_value=fake_opener(limited)
+        ):
             status, _out, err = self._invoke(["--repo", "o/r"])
 
         self.assertEqual(1, status)
