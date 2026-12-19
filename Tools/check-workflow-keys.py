@@ -71,6 +71,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import observed_at
+
 ROOT = Path(__file__).resolve().parent.parent
 RECORD = ROOT / "docs" / "Workflow-Keys.state"
 RULE = ROOT / "Tools" / "check-workflows.py"
@@ -412,7 +414,9 @@ def retrieve(request, timeout=TIMEOUT):
 
     def ask():
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read()
+            body = response.read()
+            observed_at.record(response.headers)
+            return body
 
     return with_retries(ask)
 
@@ -426,6 +430,7 @@ def fetch(url, token=None, timeout=TIMEOUT):
     try:
         return retrieve(request, timeout)
     except urllib.error.HTTPError as error:
+        observed_at.record(error.headers)
         raise LookupError(f"the schema answered HTTP {error.code}") from error
     except urllib.error.URLError as error:
         raise LookupError(f"cannot reach the schema: {error.reason}") from error
@@ -476,6 +481,7 @@ def usage():
 
 
 def main(argv=None):
+    observed_at.reset()
     arguments = sys.argv[1:] if argv is None else list(argv)
     try:
         options = parse_arguments(arguments)

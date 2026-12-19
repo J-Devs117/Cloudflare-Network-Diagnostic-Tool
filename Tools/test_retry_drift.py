@@ -16,7 +16,9 @@ This compares them instead, read as source rather than imported. The retry bound
 `check-pins.py` returns the response headers beside the body, because its 403
 classification reads `x-ratelimit-remaining` and `retry-after` from them, while the ruleset
 and key-audit copies default the timeout to their own `TIMEOUT` and the pins copy requires
-one. Type annotations and docstrings are not compared either, so the typed copy is held to
+one. All three record the response's `Date` header through `observed_at.record()` before
+the body is returned, so each audit stamps its observation time from its own API request.
+Type annotations and docstrings are not compared either, so the typed copy is held to
 the same code as the untyped ones. What is left is the retry itself.
 
 The comparison is handed strings, so the self-test also proves it catches drift: a copy
@@ -124,7 +126,8 @@ def body_read(node):
 
     `check-pins.py` returns the headers beside the body and the other two return the body
     alone, so that pair is reduced to its first element. A pair that is not
-    `(body, response.headers)` is left as written and shows up as drift.
+    `(body, response.headers)` is left as written and shows up as drift. Both copies call
+    `observed_at.record(response.headers)` before the return, and that call is compared.
     """
     clone = copy.deepcopy(node)
     for child in ast.walk(clone):
@@ -279,6 +282,8 @@ class ThisTree(unittest.TestCase):
             self.assertIn(wanted, retry)
         for wanted in ("urlopen", "with_retries"):
             self.assertIn(wanted, read)
+        for wanted in ("id='observed_at'", "attr='record'"):
+            self.assertIn(wanted, read)
 
 
 class Drift(unittest.TestCase):
@@ -320,13 +325,13 @@ class Drift(unittest.TestCase):
         found = drift(
             edited(
                 "check-ruleset.py",
-                "return response.read()",
-                "return response.headers, response.read()",
+                "return body",
+                "return response.headers, body",
             )
         )
         self.assertEqual(1, len(found), found)
         self.assertIn("check-ruleset.py's retrieve differs", found[0])
-        self.assertIn("response.headers, response.read()", found[0])
+        self.assertIn("return response.hea", found[0])
 
     def test_annotations_and_a_docstring_of_its_own_are_not_drift(self):
         sources = edited(
