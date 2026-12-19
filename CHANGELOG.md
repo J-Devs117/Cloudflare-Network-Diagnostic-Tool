@@ -14,26 +14,32 @@ entries have been removed. The first version in this repository is `1.0.0`.
 ## [Unreleased]
 
 ### Security
-- Node's `CNDT_DEBUG` diagnostic now escapes remote text to one ASCII line and caps it
-  at 1024 characters, matching Python. Python keeps at most one fallback diagnostic
-  worker when `select` cannot check stderr, so a full pipe cannot add one thread per
-  failed request. Documentation and the workflow checker now name the debug scope, the
-  DoH fallback message and the checkout v6+ credential file accurately.
+- Node's `CNDT_DEBUG` diagnostic now escapes remote text to one ASCII line, caps it at
+  1024 characters and writes it through a detached helper process that cannot hold the
+  process open: only one line is in flight, and a line that arrives while the previous
+  write is pending is dropped, so a stalled stderr reader cannot hold the reply or the
+  exit. Python keeps at most one fallback diagnostic worker when `select` cannot check
+  stderr, so a full pipe cannot add one thread per failed request. Documentation and the
+  workflow checker now name the debug scope, the DoH fallback message and the checkout
+  v6+ credential file accurately.
 - Python's `CNDT_DEBUG` diagnostic for a failed `doh_test` is now escaped to one ASCII
   line and written by `write_debug()`, so it cannot change the reply or stall the
   session. The exception text can quote a malformed status line a remote endpoint sent;
   escaping keeps it one record. A closed stderr pipe used to raise `BrokenPipeError`
   out of the handler, and the dispatcher answered `-32602` instead of the `Request
   failed` tool result. A full stderr pipe nobody drained could block the reply and
-  every later request. A descriptor `select` reports unwritable is skipped; where
-  `select` cannot check it, a daemon thread tries the write and is joined for 50 ms.
+  every later request. A descriptor `select` reports unwritable is skipped; one it reports
+  writable is written with `O_NONBLOCK` for that line and its flags restored at once, so
+  a pipe `select` misreports drops the line instead of waiting. Where `select` cannot
+  check it, a daemon thread tries the write and is joined for 50 ms.
 - `CNDT_DOH_TEST_ORIGIN` now grants nothing unless `CNDT_ENV=test` is also set, so a
   deployment's stray environment cannot open a loopback DoH origin. Both servers check it
   in `doh_test_origin()`/`dohTestOrigin()`, and every fixture session now sets both.
-- A `doh_test` request that never completes answers `Request failed` instead of the
-  transport's own text, which named the endpoint, the certificate and the platform. The
-  timeout, incomplete-body, resolver and blocked-target messages are unchanged, and the
-  detail is written to stderr only when `CNDT_DEBUG` is set.
+- A `doh_test` request that fails with an unexpected transport error answers `Request
+  failed` instead of the transport's own text, which named the endpoint, the
+  certificate and the platform. The timeout, incomplete-body, resolver and
+  blocked-target messages are unchanged, and the detail is written to stderr only when
+  `CNDT_DEBUG` is set.
 - `Tools/test_check_archive.py` now pins a tampered artefact, after `SHA256SUMS` is
   written, and an invalid checksum at the gate's CLI, beside the valid case.
 - `Tools/check-workflows.py` now fails an `actions/checkout` step that does not set
@@ -129,7 +135,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
 - `docs/Architecture.md` now records the hosting decision: the MCP servers run locally
   over stdio and are not hosted. A proposed HTTP endpoint that would expose the same
   tools was not placed on Vercel. The note gives the four reasons — this repository
-  already deploys a Worker there, an account already answers `/api/dns`, `/api/ssl`,
+  already deploys a Worker on Cloudflare, an account already answers `/api/dns`, `/api/ssl`,
   `/api/http` and `/api/health`, network-bound tools fit the free plan's CPU limit, and
   Vercel's Hobby plan is for non-commercial use only — and the `trace_route` gap that
   applies to either host.
