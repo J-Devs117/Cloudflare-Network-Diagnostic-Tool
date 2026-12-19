@@ -461,22 +461,48 @@ class ReportTest(unittest.TestCase):
         self.assertTrue(text.rstrip().endswith("state: complete"))
 
     def test_each_failed_proof_cause_reaches_the_log_and_summary(self):
-        old_issued = int((AT - timedelta(hours=4.0)).timestamp())
+        stale_issued = int((AT - timedelta(hours=4.0)).timestamp())
+        old_issued = int((AT - timedelta(hours=2.0)).timestamp())
         cases = (
             (
+                "recent stale",
                 "stale timestamp",
-                {"workflow_runs": [run(hours=0.05, proof_token=proof(old_issued))]},
+                {"workflow_runs": [run(hours=0.05, proof_token=proof(stale_issued))]},
                 SECRET,
             ),
             (
+                "old stale",
+                "stale timestamp",
+                {"workflow_runs": [run(hours=4.0, issued=old_issued)]},
+                SECRET,
+            ),
+            (
+                "recent wrong",
                 "wrong signature",
                 {"workflow_runs": [run(hours=0.05, secret=OTHER_SECRET)]},
                 SECRET,
             ),
-            ("missing secret", {"workflow_runs": [run(hours=0.05)]}, ""),
+            (
+                "old wrong",
+                "wrong signature",
+                {"workflow_runs": [run(hours=4.0, secret=OTHER_SECRET)]},
+                SECRET,
+            ),
+            (
+                "recent missing",
+                "missing secret",
+                {"workflow_runs": [run(hours=0.05)]},
+                "",
+            ),
+            (
+                "old missing",
+                "missing secret",
+                {"workflow_runs": [run(hours=4.0)]},
+                "",
+            ),
         )
-        for cause, body, secret in cases:
-            with self.subTest(cause=cause):
+        for label, cause, body, secret in cases:
+            with self.subTest(label=label):
                 folder = tempfile.TemporaryDirectory()
                 self.addCleanup(folder.cleanup)
                 path = Path(folder.name) / "summary.md"
