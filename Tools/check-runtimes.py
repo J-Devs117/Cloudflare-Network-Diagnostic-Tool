@@ -49,9 +49,10 @@ It asserts eleven things:
    workflow running an action commit no CI run tested;
 11. `.github/workflows/codeql.yml` pins `github/codeql-action/init` and
    `github/codeql-action/analyze` to the same commit. The two actions are released
-   together and the analyzer refuses a run whose steps disagree, but the daily pin audit
-   judges each pin against its own release comment — so a pair on two releases passes the
-   audit and fails the next CodeQL run.
+   together and the analyzer refuses a run whose steps disagree, but a per-pin verdict
+   judges each pin against its own release comment — so a pair on two releases reads as
+   two sound pins and fails the next CodeQL run. `Tools/check-pins.py` compares the pair
+   too; this rule is the one that needs no network, so it fails on every pull request.
 
 Every rule is pinned both ways by `Tools/test_check_runtimes.py`, which feeds mappings
 rather than files, so it needs no PyYAML; this tool parses the workflows when it runs and
@@ -413,9 +414,10 @@ def check_codeql_pair(workflow):
     """`codeql.yml`'s init and analyze steps must pin one commit.
 
     The two actions are released together and the analyzer refuses a run whose steps
-    disagree. `check-pins.py` judges each pin against its own release comment, so a pair
-    on two releases passes the daily audit — both comments resolve — and fails the next
-    CodeQL run, which nothing here reported.
+    disagree. `check-pins.py` judges each pin against its own release comment, so its
+    per-pin verdict reads a split pair as two sound pins — which is why the audit compares
+    the pair as well now. This rule is the one that runs on every pull request with no
+    network and no token, so a split pair is named before the daily audit would.
     """
     before = len(problems)
     if not isinstance(workflow, dict):

@@ -10,6 +10,19 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # One pull request for both codeql-action pins: init and analyze ship together, and
+    # `Tools/check-runtimes.py` fails a pair left on two commits. `groups` defaults to
+    # version updates, so a security update needs the second group or it arrives as its
+    # own pull request and splits the pair. `Tools/check-dependabot.py` reads both groups
+    # and fails when either stops covering both actions.
+    groups:
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
+      codeql-action-security:
+        applies-to: security-updates
+        patterns:
+          - "github/codeql-action*"
 
   # Neither package.json has a dependency today, but both lockfiles are committed, so
   # this is where a dependency would be added or bumped, and where an advisory would

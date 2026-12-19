@@ -136,7 +136,11 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   section agree, and the release notes exist and name that version.
 - `Tools/validate-json.py` — JSON syntax validation.
 - `Tools/check-dependabot.py` — `.github/dependabot.yml` parses and holds the keys
-  Dependabot needs.
+  Dependabot needs, and the `github-actions` entry groups both `github/codeql-action`
+  pins: one group for version updates and one for security updates, since `groups`
+  defaults to the first. Coverage is the rule rather than the group's name, and
+  `exclude-patterns` is read, so a group that excludes one of the two actions leaves it
+  out and fails just as a deleted group does.
 - `Tools/check-runtimes.py` and `Tools/test_check_runtimes.py` — the `validate` matrix is
   tied to the minimums `README.md` promises: a leg must run the exact Node minimum and a
   leg the exact Python minimum (the same leg may cover both), the setup steps must read the
@@ -155,8 +159,9 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   those rules cannot drift apart, and a mention with no pin at all fails rather than
   resolving to the newest release; `CHANGELOG.md` is skipped because it records what each
   release shipped with. `codeql.yml`'s `init` and `analyze` steps must carry one commit
-  as well: the two actions are released together, so a pair on two releases passes the
-  per-pin audit and fails the CodeQL run.
+  as well: the two actions are released together, so a pair on two releases reads as two
+  sound pins and fails the CodeQL run. `Tools/check-pins.py` compares the pair too, with
+  what the registry answered, and this rule is the one that runs on every pull request.
 - `ci.yml` defines its two matrices once: `validate` anchors the leg list with `&legs` and
   `core-checks` aliases it with `*legs`, so the six shared checks run on exactly the
   runtimes the other job does. GitHub Actions accepts YAML anchors and aliases (but not

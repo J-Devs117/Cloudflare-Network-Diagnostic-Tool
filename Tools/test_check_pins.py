@@ -13,7 +13,10 @@ the same way: a 503, 429 or the bare 400 Docker Hub sheds load with is asked aga
 404 or a body that does not parse is not, the attempts and their doubling pause are
 bounded, and both live lookups — the GitHub API and the registry — are shown to go
 through those retries, so a flaky registry cannot file an issue about a pin that was
-fine. A 403 is not retried but is read: a quota-exhausted one — `x-ratelimit-remaining:
+fine. The pair rule is pinned too: two subpaths of one repository on one commit pass and
+are printed, two commits fail and name both pins with their file and line, a third
+subpath joins the rule, and the whole run exits 1 with the pair counted while each pin's
+own release comment resolves. A 403 is not retried but is read: a quota-exhausted one — `x-ratelimit-remaining:
 0`, `retry-after`, or a body that says "rate limit" — is reported as a rate limit that
 judged nothing, so the `FAIL` line cannot read as a stale pin, while a permission 403
 keeps the plain status. `Validate` runs this as `Self-test the pin
@@ -578,25 +581,92 @@ class ImagePins(unittest.TestCase):
 SUMMARY = re.compile(r"^(\d+) pin\(s\) audited, (\d+) skipped, (\d+) problem\(s\)$", re.MULTILINE)
 
 
+def run_audit(pins, resolve_tag=None):
+    """Run the whole audit over `pins`, offline, and return (code, stdout, stderr).
+
+    `resolve_tag` stands in for the GitHub lookup when a pin's verdict should pass, so
+    what the run reports is the rule under test and nothing else.
+    """
+    out, err = io.StringIO(), io.StringIO()
+    original_pins = check_pins.pins_from_workflows
+    original_tag = check_pins.resolve_action_tag
+    check_pins.pins_from_workflows = lambda directory=None: pins
+    if resolve_tag is not None:
+        check_pins.resolve_action_tag = lambda action, tag, token=None: resolve_tag(action, tag)
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = check_pins.main([])
+    finally:
+        check_pins.pins_from_workflows = original_pins
+        check_pins.resolve_action_tag = original_tag
+    return code, out.getvalue(), err.getvalue()
+
+
+class Pairs(unittest.TestCase):
+    """A repository pinned at more than one subpath must carry one commit."""
+
+    def verdict(self, pins):
+        return check_pins.check_pairs(pins)
+
+    def test_two_subpaths_on_one_commit_pass(self):
+        passed, problems = self.verdict(
+            [
+                pin(f"github/codeql-action/init@{PINNED}", "v4.39.6", where="codeql.yml:91"),
+                pin(f"github/codeql-action/analyze@{PINNED}", "v4.39.6", where="codeql.yml:120"),
+            ]
+        )
+        self.assertEqual(problems, [])
+        self.assertEqual(
+            passed, [f"github/codeql-action is pinned to one commit by analyze, init: {PINNED}"]
+        )
+
+    def test_two_subpaths_on_two_commits_fail_and_name_both(self):
+        passed, problems = self.verdict(
+            [
+                pin(f"github/codeql-action/init@{PINNED}", "v4.39.6", where="codeql.yml:91"),
+                pin(f"github/codeql-action/analyze@{OTHER}", "v4.39.5", where="codeql.yml:120"),
+            ]
+        )
+        self.assertEqual(passed, [])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("on 2 commits", problems[0])
+        self.assertIn(f"init@{PINNED} (codeql.yml:91)", problems[0])
+        self.assertIn(f"analyze@{OTHER} (codeql.yml:120)", problems[0])
+
+    def test_a_third_subpath_joins_the_rule(self):
+        _, problems = self.verdict(
+            [
+                pin(f"github/codeql-action/init@{PINNED}"),
+                pin(f"github/codeql-action/analyze@{PINNED}"),
+                pin(f"github/codeql-action/upload-sarif@{OTHER}"),
+            ]
+        )
+        self.assertEqual(len(problems), 1)
+        self.assertIn("upload-sarif", problems[0])
+
+    def test_a_repository_pinned_at_one_subpath_is_not_a_pair(self):
+        self.assertEqual(
+            self.verdict(
+                [
+                    pin(f"github/codeql-action/init@{PINNED}"),
+                    pin(f"docker://rhysd/actionlint@sha256:{DIGEST}"),
+                ]
+            ),
+            ([], []),
+        )
+
+    def test_different_repositories_are_not_compared(self):
+        passed, problems = self.verdict(
+            [pin(f"actions/checkout@{PINNED}"), pin(f"actions/setup-node@{OTHER}")]
+        )
+        self.assertEqual((passed, problems), ([], []))
+
+
 class SkipReporting(unittest.TestCase):
     """A skip is named in the log, not only added to a total nobody can check."""
 
-    def audit(self, pins):
-        """Run the whole audit over `pins`, offline, and return (code, stdout, stderr)."""
-        out, err = io.StringIO(), io.StringIO()
-        original = check_pins.pins_from_workflows
-        check_pins.pins_from_workflows = lambda directory=None: pins
-        try:
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                code = check_pins.main([])
-        finally:
-            check_pins.pins_from_workflows = original
-        return code, out.getvalue(), err.getvalue()
-
     def test_a_skip_is_named_with_its_file_line_and_reason(self):
-        code, out, _ = self.audit(
-            [pin("./.github/workflows/ci.yml", where="probe.yml:7")]
-        )
+        code, out, _ = run_audit([pin("./.github/workflows/ci.yml", where="probe.yml:7")])
         self.assertEqual(code, 0)
         self.assertIn(
             "skip ./.github/workflows/ci.yml (probe.yml:7): local workflow, nothing to pin",
@@ -611,7 +681,7 @@ class SkipReporting(unittest.TestCase):
             # the run stays offline while still proving a failure does not swallow a skip.
             pin("actions/checkout@v4", "v4.4.0", where="one.yml:5"),
         ]
-        code, out, err = self.audit(pins)
+        code, out, err = run_audit(pins)
 
         summary = SUMMARY.search(out)
         self.assertIsNotNone(summary, out)
@@ -629,6 +699,48 @@ class SkipReporting(unittest.TestCase):
         )
         self.assertIn("not owner/repo", err)
         self.assertEqual(code, 1)
+
+
+class PairReporting(unittest.TestCase):
+    """The audit's exit code and summary carry a split pair, with the per-pin verdicts ok."""
+
+    def test_a_split_pair_fails_the_run_and_is_counted(self):
+        pins = [
+            pin(f"github/codeql-action/init@{PINNED}", "v4.39.6", where="codeql.yml:91"),
+            pin(f"github/codeql-action/analyze@{OTHER}", "v4.39.5", where="codeql.yml:120"),
+        ]
+        resolve = tags(
+            {
+                ("github/codeql-action/init", "v4.39.6"): PINNED,
+                ("github/codeql-action/analyze", "v4.39.5"): OTHER,
+            }
+        )
+        code, out, err = run_audit(pins, resolve)
+
+        # Each pin's own comment resolves, which is why the per-pin verdict cannot see it.
+        self.assertEqual(code, 1)
+        self.assertEqual(len([line for line in out.splitlines() if line.startswith("ok ")]), 2)
+        summary = SUMMARY.search(out)
+        self.assertIsNotNone(summary, out)
+        self.assertEqual(int(summary.group(1)), 2)
+        self.assertEqual(int(summary.group(3)), 1)
+        self.assertIn("github/codeql-action is on 2 commits", err)
+
+    def test_a_pair_on_one_commit_is_printed_as_passing(self):
+        pins = [
+            pin(f"github/codeql-action/init@{PINNED}", "v4.39.6", where="codeql.yml:91"),
+            pin(f"github/codeql-action/analyze@{PINNED}", "v4.39.6", where="codeql.yml:120"),
+        ]
+        resolve = tags(
+            {
+                ("github/codeql-action/init", "v4.39.6"): PINNED,
+                ("github/codeql-action/analyze", "v4.39.6"): PINNED,
+            }
+        )
+        code, out, _ = run_audit(pins, resolve)
+        self.assertEqual(code, 0)
+        self.assertIn("ok github/codeql-action is pinned to one commit by", out)
+        self.assertIn("0 problem(s)", out)
 
 
 if __name__ == "__main__":

@@ -14,6 +14,11 @@ entries have been removed. The first version in this repository is `1.0.0`.
 ## [Unreleased]
 
 ### Security
+- `github/codeql-action/init` and `github/codeql-action/analyze` move from v4.39.5 to
+  v4.39.7, so both steps stay on one commit. v4.39.7 carries the fix for
+  GHSA-r4rr-x8p7-qv2x, where registry and external repository tokens could leak through
+  later job steps, debug artifacts or the Actions cache. It also raises the default
+  CodeQL CLI bundle to 2.27.7 for GHSA-xxjw-29hm-5vc9.
 - Node's `CNDT_DEBUG` diagnostic now escapes remote text to one ASCII line and caps it
   at 1024 characters, matching Python. Python keeps at most one fallback diagnostic
   worker when `select` cannot check stderr, so a full pipe cannot add one thread per
@@ -44,6 +49,24 @@ entries have been removed. The first version in this repository is `1.0.0`.
   the token until this change. This takes the workflow-check count from 30 to 31.
 
 ### Added
+- `Tools/check-pins.py` compares the subpaths of one repository with each other, so the
+daily pin audit and the pull request pin review fail a split `github/codeql-action` pair
+and not only `Tools/check-runtimes.py`. Each pin is judged against its own release
+comment, and both comments resolving is exactly how a pair on two releases read as two
+sound pins, so the pair had to be a rule of its own: the subpaths of one repository ship
+in one release, so they must carry one commit, and a third such as `upload-sarif` joins the
+rule by being written. A passing pair is printed with its commit, a split one is a
+`FAIL` naming each pin with its file and line, and `Tools/test_check_pins.py` pins both
+offline, with the per-pin verdicts passing in the split case.
+- `.github/dependabot.yml` groups the CodeQL actions for security updates as well as
+  version updates, and `Tools/check-dependabot.py` fails when either group stops covering
+  both `github/codeql-action` pins. `groups` defaults to version updates, so a security
+  update would otherwise arrive as its own pull request and move one pin — the split
+  `Tools/check-runtimes.py` rule 11 refuses. It reads a group by its patterns and
+  excludes rather than by its name, and the actions from the workflows, so
+  a renamed group stays green while a deleted one, a mistyped `patterns`, a narrowed
+  pattern or an `exclude-patterns` entry that drops a pin fails before the bump lands.
+  `Tools/test_check_dependabot.py` pins each rule both ways.
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
   `infra/main-health-dispatch/` last started it with `workflow_dispatch`, and files one
   issue when that is older than three hours, rather than leaving the fault in the Worker's

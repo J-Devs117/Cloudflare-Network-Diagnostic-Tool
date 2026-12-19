@@ -30,6 +30,15 @@ Two traps it handles, because each looks like a mismatch when it is not:
 - release tags are often annotated: the ref then points at a tag object whose `object`
   is the commit, so the ref has to be dereferenced once before the comparison.
 
+A repository pinned at more than one subpath is one release: `github/codeql-action/init`
+and `.../analyze` ship together, and the analyzer refuses a run whose steps disagree. Each
+pin resolves against its own release comment, so the per-pin verdict reads a split pair as
+two sound pins — the reason `Tools/check-runtimes.py` has a rule for the pair. This audit
+makes the same comparison with what the registry answered: the subpaths of one repository
+must carry one commit, and a pair on two is a failure naming each pin with its file and
+line. A subpath added later is compared by being written, and a repository pinned once is
+not a pair and is not reported.
+
 A flaky registry is not a wrong pin, so both lookups go through `with_retries`: a
 connection that does not open, a timeout, and a status in `RETRY_STATUSES` — a 5xx, 408,
 425, 429, and the bare 400 Docker Hub answers instead of 429 while it sheds anonymous
@@ -193,6 +202,44 @@ def check_pin(pin, resolve_tag, resolve_image):
             f"{repo_of(action.group('action'))} is {resolved}"
         )
     return True, f"{comment} resolves to the pinned commit"
+
+
+def check_pairs(pins):
+    """`(passed, problems)` for every repository pinned at more than one subpath.
+
+    The subpaths of one repository are released together, so they must carry one commit:
+    `github/codeql-action/init` and `.../analyze` are the pair here, and a third such as
+    `upload-sarif` joins the rule by being written. Nothing is resolved: two different
+    SHAs are a split pair whatever the tags say, and that is the state the per-pin
+    verdict cannot see. Each line is ready to print.
+    """
+    grouped = {}
+    for pin in pins:
+        match = ACTION.match(pin.target)
+        if match is None:
+            continue  # an image or an unpinned reference has no subpath to compare
+        name = match.group("action")
+        subpath = name.split("/", 2)[2] if name.count("/") > 1 else ""
+        grouped.setdefault(repo_of(name), []).append((name, subpath, match.group("sha"), pin.where))
+
+    passed, problems = [], []
+    for repo, entries in sorted(grouped.items()):
+        subpaths = {subpath for _, subpath, _, _ in entries}
+        if len(subpaths) < 2:
+            continue
+        commits = {sha for _, _, sha, _ in entries}
+        # Named by subpath, since the repository is already the first word of the line.
+        names = ", ".join(sorted(subpath or repo for subpath in subpaths))
+        if len(commits) == 1:
+            passed.append(f"{repo} is pinned to one commit by {names}: {commits.pop()}")
+            continue
+        listed = "; ".join(f"{name}@{sha} ({where})" for name, _, sha, where in entries)
+        problems.append(
+            f"{repo} is on {len(commits)} commits across the workflows: {listed}; its "
+            "subpaths ship in one release, so a run whose steps disagree fails even "
+            "though each pin's release comment resolves"
+        )
+    return passed, problems
 
 
 def with_retries(action, attempts=ATTEMPTS, delay=RETRY_DELAY, sleep=None):
@@ -373,6 +420,13 @@ def main(argv):
         else:
             print(f"FAIL: {label} ({pin.where}): {message}", file=sys.stderr)
             failures += 1
+
+    passed, problems = check_pairs(pins)
+    for line in passed:
+        print(f"ok {line}")
+    for line in problems:
+        print(f"FAIL: {line}", file=sys.stderr)
+        failures += 1
 
     print(f"{checked} pin(s) audited, {skipped} skipped, {failures} problem(s)")
     return 1 if failures else 0

@@ -106,7 +106,12 @@ already installed the suite runs as it was started, and every other tool here is
 stdlib-only. It checks the keys Dependabot needs and reports unrecognized ones as warnings
 rather than failures (GitHub keeps adding keys), and it exists because GitHub reads
 `dependabot.yml` only from the default branch and says nothing when the file is malformed,
-so a typo would silently stop the action updates.
+so a typo would silently stop the action updates. It also holds the `github-actions` entry
+to grouping both `github/codeql-action` pins: one group for version updates and one for
+security updates, because `groups` defaults to the first. The actions are read from the
+workflows, so a third CodeQL step joins the rule by itself, and coverage is what is
+checked — deleting a group, renaming one, narrowing its patterns or excluding one of the
+two fails rather than splitting the next bump.
 
 `Tools/run-tests.py` runs every `Tools/test_*.py` and `Tools/check-*.py` by discovery, so
 `ci.yml` names the runner and not the suite; a file that cannot run there is named in its
@@ -389,9 +394,12 @@ second sentence that repeats a number cannot hide behind a correct first one.
 resolves to that commit — subpaths such as `github/codeql-action/init` are not part of
 the repository name, and an annotated release tag has to be dereferenced before it can
 be compared — and, for a `docker://image[:tag]@sha256:…` reference, asks Docker Hub
-whether the registry serves that digest, which Dependabot cannot update for you.
-`Tools/test_check_pins.py` pins those rules offline with fake registries and runs in
-`Validate` as `Self-test the pin check`.
+whether the registry serves that digest, which Dependabot cannot update for you. It also
+compares the subpaths of one repository with each other: `github/codeql-action/init` and
+`.../analyze` ship in one release, so a pair on two commits fails the audit and names
+both pins with their file and line, where the per-pin verdict alone reads them as two
+sound pins. `Tools/test_check_pins.py` pins those rules offline with fake registries and
+runs in `Validate` as `Self-test the pin check`.
 Both lookups are retried a bounded five times, with a doubling pause from five seconds,
 when the failure is one another attempt can survive: a connection that does not open, a
 timeout, or a status in `RETRY_STATUSES` — a 5xx, 408, 425, 429, or the bare 400 Docker
@@ -1277,7 +1285,9 @@ The actions in every workflow are pinned to commit SHAs, with the release they c
 from in a comment. `.github/dependabot.yml` raises a weekly `github-actions` pull
 request that moves the SHA and its comment together: take those, rather than editing
 a pin by hand or pointing it back at a tag, so an already cut tag keeps running the
-code it was tested with.
+code it was tested with. Both `github/codeql-action` pins arrive in one pull request,
+for a version update and for a security update alike, because the two actions ship
+together and `Tools/check-runtimes.py` fails a pair left on two commits.
 
 Those two linters are the exception: they are release tarballs rather than actions, and
 Dependabot's `github-actions` updater only rewrites `owner/repo@ref` action references, so
